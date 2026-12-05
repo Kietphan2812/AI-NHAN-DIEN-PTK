@@ -10,9 +10,9 @@ const STORAGE_KEYS = {
 const MAX_IMAGE_DIM = 1280;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
-const LIVE_IMAGE_DIM = 448;
+const LIVE_IMAGE_DIM = 720;
 const STUDY_LIVE_IMAGE_DIM = 960;
-const LIVE_IDLE_DELAY_MS = 1100;
+const LIVE_IDLE_DELAY_MS = 900;
 const LIVE_NO_CHANGE_DELAY_MS = 250;
 const LIVE_FORCE_REFRESH_MS = 15000;
 const LIVE_SCENE_DIFF_THRESHOLD = 9.0;
@@ -1065,7 +1065,7 @@ function startRealtimeContourLoop() {
     const currentSig = computeFrameSignature();
     if (state.cloudPinnedSignature) {
       const moved = frameDiffScore(currentSig, state.cloudPinnedSignature);
-      if (moved >= LIVE_SCENE_DIFF_THRESHOLD * 1.4) {
+      if (moved >= LIVE_SCENE_DIFF_THRESHOLD * 2.2) {
         state.cloudPinnedSignature = null;
         state.cloudTrackers = [];
       } else if (state.cloudTrackers.length > 0 && window.RealtimeVision?.updatePatchTrackers) {
@@ -1173,7 +1173,7 @@ async function startLiveScan() {
       const isStudy = state.domainMode === 'study';
       const captured = isStudy
         ? captureLiveVideoFrame(true, STUDY_LIVE_IMAGE_DIM, 0.8)
-        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.62);
+        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.76);
       state.lastSourceSize = {
         width: els.cameraVideo.videoWidth,
         height: els.cameraVideo.videoHeight,

@@ -74,7 +74,7 @@
           baseOptions: { modelAssetPath: EFFICIENTDET_MODEL_URL, delegate: 'CPU' },
           runningMode: 'VIDEO',
           scoreThreshold: 0.36,
-          maxResults: 6,
+          maxResults: 12,
         });
         detectorStatus = 'ready';
         if (onStatusChange) onStatusChange('ready');
@@ -419,7 +419,7 @@
             safetyNotes: '',
             source: 'realtime',
           });
-          if (items.length >= 4) break;
+          if (items.length >= 8) break;
         }
       } catch (err) {
         console.warn('detectForVideo skipped:', err);
@@ -427,9 +427,9 @@
     }
 
     // 2. Complement immediately with Salient Local-Contrast blobs for non-COCO objects (pen, lighter, parts...)
-    if (items.length < 4) {
+    if (items.length < 8) {
       const frame = snapshotGrayFrame(videoEl, 96);
-      const blobs = detectSalientBlobs(frame, existingBoxes, 4 - items.length);
+      const blobs = detectSalientBlobs(frame, existingBoxes, 8 - items.length);
       for (const blob of blobs) {
         items.push({
           index: items.length + 1,

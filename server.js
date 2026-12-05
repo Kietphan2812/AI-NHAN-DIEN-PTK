@@ -188,9 +188,7 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
     };
   }
 
-  const itemRequired = liveMode
-    ? ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse']
-    : ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse', 'uses'];
+  const itemRequired = ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse', 'uses'];
 
   const itemProperties = {
     objectName: { type: 'STRING' },
@@ -198,34 +196,14 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
     confidenceScore: { type: 'INTEGER' },
     box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
     shortUse: { type: 'STRING' },
+    uses: { type: 'ARRAY', items: { type: 'STRING' } },
   };
 
   if (!liveMode) {
-    itemProperties.uses = { type: 'ARRAY', items: { type: 'STRING' } };
     itemProperties.extractedText = { type: 'STRING' };
     itemProperties.howToUse = { type: 'STRING' };
     itemProperties.proInsights = { type: 'STRING' };
     itemProperties.safetyNotes = { type: 'STRING' };
-  }
-
-  if (liveMode) {
-    return {
-      type: 'OBJECT',
-      required: ['detectedDomain', 'items', 'summary'],
-      properties: {
-        detectedDomain: { type: 'STRING' },
-        items: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            required: itemRequired,
-            properties: itemProperties,
-          },
-        },
-        summary: { type: 'STRING' },
-        followUpTip: { type: 'STRING' },
-      },
-    };
   }
 
   return {
@@ -287,8 +265,11 @@ Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / chỗ trốn
   }
 
   if (liveMode) {
-    return `Bạn là AI thị giác đa lĩnh vực (${domainHint}). Hãy quét kỹ khung hình và liệt kê ĐẦY ĐỦ các đối tượng nổi bật nhất thấy được từ tiền cảnh đến hậu cảnh (tối đa 10 đối tượng). Trả lời JSON ngắn gọn tiếng Việt.
-BẮT BUỘC: mọi phần tử trong "items" phải có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên chuẩn hóa 0-1000 bám sát vật thể, ymin < ymax, xmin < xmax).${extra}`;
+    return `Bạn là AI thị giác đa lĩnh vực (${domainHint}) đang quét Live trực tiếp.
+Nếu ảnh có thanh trạng thái hoặc nút bấm điện thoại, bỏ qua các nút UI và nền tường/sàn trống; chỉ tập trung vào mọi đồ vật thật bên trong cảnh.
+Bước 1 — Điền mảng "sceneInventory": quét kỹ đủ 4 vùng (Tường/Trần: đèn, tranh, lịch, rèm, cửa; Trái/Giữa: bàn ghế, tủ, cột, thùng, bình nước, cây; Phải/Sau: vật nằm xa; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách, bút, đồ dùng...) và liệt kê TÊN TẤT CẢ vật thể nhìn thấy được (tối đa 16 món, KHÔNG được dừng sớm ở 3–4 món).
+Bước 2 — Với MỖI tên trong "sceneInventory", tạo đúng 1 phần tử tương ứng trong "items" kèm "box_2d": [ymin, xmin, ymax, xmax] (0-1000 bám sát vật thể, ymin < ymax, xmin < xmax), "shortUse" 1 câu ngắn và "uses" gồm 1–2 công dụng chi tiết ngắn gọn bằng tiếng Việt.
+Bước 3 — Điền "summary" tóm tắt ngắn gọn sau khi xong "items".${extra}`;
   }
 
   const detailRule = fastMode
@@ -791,19 +772,15 @@ async function callGeminiVision({
     run: async (candidateModel) => {
       const generationConfig = {
         temperature: isStudy || fastMode || liveMode ? 0.1 : 0.2,
-        maxOutputTokens: isStudy ? (liveMode ? 1400 : 2800) : liveMode ? 850 : fastMode ? 3200 : 4096,
+        maxOutputTokens: isStudy ? (liveMode ? 1400 : 2800) : liveMode ? 2200 : fastMode ? 3200 : 4096,
         responseMimeType: 'application/json',
         responseSchema: buildAnalysisSchema(liveMode, domainMode),
       };
 
-      if (isStudy) {
-        if (/^gemini-3\./i.test(candidateModel)) {
-          generationConfig.thinkingConfig = {
-            thinkingLevel: liveMode || fastMode ? 'LOW' : 'MEDIUM',
-          };
-        }
-      } else if (liveMode) {
-        generationConfig.mediaResolution = 'MEDIA_RESOLUTION_LOW';
+      if (isStudy && /^gemini-3\./i.test(candidateModel)) {
+        generationConfig.thinkingConfig = {
+          thinkingLevel: liveMode || fastMode ? 'LOW' : 'MEDIUM',
+        };
       }
 
       const rawText = await postGeminiGenerateContent({
