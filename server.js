@@ -4,7 +4,8 @@ const path = require('node:path');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
-const DEFAULT_MODEL = 'gemini-3.8-flash';
+const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+const FAST_MODEL = 'gemini-3.1-flash-lite';
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const MIME_TYPES = {
@@ -79,11 +80,25 @@ function readJsonBody(req) {
   });
 }
 
-function buildAnalysisPrompt(customPrompt) {
+function buildAnalysisPrompt(customPrompt, fastMode = false) {
   const extra =
     typeof customPrompt === 'string' && customPrompt.trim()
-      ? `\nCâu hỏi/ngữ cảnh thêm từ người dùng: "${customPrompt.trim()}"\nHãy giải đáp thêm điểm này trong phần mô tả hoặc hướng dẫn sử dụng.`
+      ? `\nCâu hỏi thêm: "${customPrompt.trim()}". Trả lời ngắn trong summary hoặc howToUse.`
       : '';
+
+  if (fastMode) {
+    return `Nhận diện nhanh đồ vật chính ở giữa ảnh, trả lời thật ngắn gọn bằng tiếng Việt dưới dạng JSON thuần:
+{
+  "objectName": "Tên đồ vật tiếng Việt (kèm tên tiếng Anh ngắn)",
+  "category": "Loại đồ vật",
+  "confidence": "Cao | Trung bình | Thấp",
+  "summary": "1 câu mô tả thật ngắn.",
+  "uses": ["Công dụng 1", "Công dụng 2"],
+  "howToUse": "1 câu hướng dẫn dùng nhanh.",
+  "safetyNotes": "1 câu lưu ý ngắn (hoặc 'Không có lưu ý đặc biệt').",
+  "followUpTip": ""
+}${extra}`;
+  }
 
   return `Bạn là chuyên gia nhận diện đồ vật qua hình ảnh. Hãy quan sát thật kỹ đồ vật chính trong ảnh và trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần hợp lệ (không bọc markdown) với đúng cấu trúc sau:
 {
@@ -130,7 +145,14 @@ function buildDemoResult(customPrompt) {
   };
 }
 
-async function callGeminiVision({ apiKey, model, imageBase64, mimeType, customPrompt }) {
+async function callGeminiVision({
+  apiKey,
+  model,
+  imageBase64,
+  mimeType,
+  customPrompt,
+  fastMode = false,
+}) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent`;
@@ -145,7 +167,7 @@ async function callGeminiVision({ apiKey, model, imageBase64, mimeType, customPr
       contents: [
         {
           parts: [
-            { text: buildAnalysisPrompt(customPrompt) },
+            { text: buildAnalysisPrompt(customPrompt, fastMode) },
             {
               inline_data: {
                 mime_type: mimeType,
@@ -156,7 +178,8 @@ async function callGeminiVision({ apiKey, model, imageBase64, mimeType, customPr
         },
       ],
       generationConfig: {
-        temperature: 0.2,
+        temperature: fastMode ? 0.1 : 0.2,
+        maxOutputTokens: fastMode ? 320 : 700,
         responseMimeType: 'application/json',
       },
     }),
@@ -250,7 +273,15 @@ function createAppServer() {
     if (req.method === 'POST' && urlPath === '/api/analyze') {
       try {
         const body = await readJsonBody(req);
-        const { imageBase64, mimeType, apiKeyOverride, modelOverride, customPrompt, demoMode } = body;
+        const {
+          imageBase64,
+          mimeType,
+          apiKeyOverride,
+          modelOverride,
+          customPrompt,
+          demoMode,
+          fastMode,
+        } = body;
 
         if (!imageBase64 || typeof imageBase64 !== 'string') {
           sendJson(res, 400, { ok: false, error: 'Thiếu dữ liệu ảnh (imageBase64).' });
@@ -283,9 +314,10 @@ function createAppServer() {
           return;
         }
 
+        const useFastMode = Boolean(fastMode);
         const model =
           (typeof modelOverride === 'string' && modelOverride.trim()) ||
-          (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
+          (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
 
         const result = await callGeminiVision({
           apiKey,
@@ -293,6 +325,7 @@ function createAppServer() {
           imageBase64,
           mimeType: safeMimeType,
           customPrompt,
+          fastMode: useFastMode,
         });
 
         sendJson(res, 200, {

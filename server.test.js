@@ -94,6 +94,7 @@ test('POST /api/analyze supports demoMode simulation', async () => {
         mimeType: 'image/jpeg',
         customPrompt: 'Nút này dùng làm gì?',
         demoMode: true,
+        fastMode: true,
       }),
     });
     assert.equal(res.status, 200);

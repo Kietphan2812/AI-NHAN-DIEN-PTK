@@ -38,6 +38,15 @@
               <div id="scanLaser" class="scan-laser hidden"></div>
             </div>
 
+            <div id="liveOverlay" class="live-overlay hidden" aria-live="polite">
+              <div class="live-overlay-top">
+                <span class="live-dot" aria-hidden="true"></span>
+                <span id="liveStatusText" class="live-status">Đang quét tự động...</span>
+              </div>
+              <div id="liveObjectText" class="live-object-name">Đưa đồ vật vào giữa khung hình</div>
+              <div id="liveUseText" class="live-object-use"></div>
+            </div>
+
             <div id="cameraPlaceholder" class="camera-placeholder">
               <p id="cameraMessage">
                 Nhấn <strong>Bật Camera</strong> hoặc chọn một bức ảnh đồ vật để bắt đầu phân tích.
@@ -49,8 +58,11 @@
           </div>
 
           <div class="controls-bar">
-            <button id="scanBtn" type="button" class="btn btn-primary btn-large" disabled>
-              Quét &amp; Phân tích
+            <button id="liveScanBtn" type="button" class="btn btn-live btn-large">
+              Quét tự động (Live)
+            </button>
+            <button id="scanBtn" type="button" class="btn btn-primary" disabled>
+              Chụp &amp; Quét
             </button>
             <button id="switchCameraBtn" type="button" class="btn btn-secondary" title="Đổi camera trước/sau">
               Đổi Camera
@@ -61,6 +73,13 @@
             <label class="btn btn-secondary file-upload-btn">
               Tải ảnh lên
               <input id="fileInput" type="file" accept="image/*" hidden />
+            </label>
+          </div>
+
+          <div class="speed-bar">
+            <label class="checkbox-field">
+              <input id="fastModeCheckbox" type="checkbox" checked />
+              <span>Chế độ Siêu nhanh (~1-2 giây, khuyên dùng khi quét Live)</span>
             </label>
           </div>
 
@@ -162,12 +181,12 @@
         </label>
 
         <label class="field">
-          <span>Model Gemini</span>
+          <span>Model Gemini (khi tắt chế độ Siêu nhanh)</span>
           <input
             id="modelInput"
             type="text"
-            value="gemini-3.8-flash"
-            placeholder="gemini-3.8-flash"
+            value="gemini-3.1-flash-lite"
+            placeholder="gemini-3.1-flash-lite"
           />
         </label>
 
