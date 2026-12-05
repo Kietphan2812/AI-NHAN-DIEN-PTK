@@ -11,6 +11,7 @@
       <video id="cameraVideo" autoplay playsinline muted></video>
       <img id="capturedPreview" alt="Ảnh đã chụp" class="hidden" />
 
+      <div id="focusRing" class="focus-ring hidden" aria-hidden="true"></div>
       <div class="viewfinder" aria-hidden="true">
         <span class="corner tl"></span>
         <span class="corner tr"></span>
@@ -45,6 +46,9 @@
           <span id="statusBadge" class="status-text">Đang tải...</span>
         </div>
         <div class="hud-top-actions">
+          <button id="zoomBtn" type="button" class="btn btn-glass btn-xs hidden" title="Thu phóng camera">
+            1x
+          </button>
           <button id="torchBtn" type="button" class="btn btn-glass btn-xs hidden" title="Bật/tắt đèn Flash">
             Flash
           </button>

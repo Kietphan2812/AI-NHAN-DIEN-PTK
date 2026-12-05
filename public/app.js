@@ -7,10 +7,10 @@ const STORAGE_KEYS = {
   history: 'ai_scanner_history',
 };
 
-const MAX_IMAGE_DIM = 1280;
+const MAX_IMAGE_DIM = 1600;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
-const LIVE_IMAGE_DIM = 720;
+const LIVE_IMAGE_DIM = 860;
 const STUDY_LIVE_IMAGE_DIM = 960;
 const LIVE_IDLE_DELAY_MS = 900;
 const LIVE_NO_CHANGE_DELAY_MS = 250;
@@ -34,6 +34,7 @@ const els = {
   capturedPreview: document.getElementById('capturedPreview'),
   cameraPlaceholder: document.getElementById('cameraPlaceholder'),
   cameraMessage: document.getElementById('cameraMessage'),
+  focusRing: document.getElementById('focusRing'),
   scanLaser: document.getElementById('scanLaser'),
   boxesOverlay: document.getElementById('boxesOverlay'),
   captureCanvas: document.getElementById('captureCanvas'),
@@ -42,6 +43,7 @@ const els = {
   liveScanBtn: document.getElementById('liveScanBtn'),
   scanBtn: document.getElementById('scanBtn'),
   switchCameraBtn: document.getElementById('switchCameraBtn'),
+  zoomBtn: document.getElementById('zoomBtn'),
   torchBtn: document.getElementById('torchBtn'),
   retakeBtn: document.getElementById('retakeBtn'),
   fileInput: document.getElementById('fileInput'),
@@ -133,6 +135,9 @@ const state = {
   realtimeRafId: null,
   lastRealtimeTick: 0,
   torchOn: false,
+  zoomSteps: [],
+  zoomStepIndex: 0,
+  focusResetTimer: null,
   domainMode: localStorage.getItem(STORAGE_KEYS.domainMode) || 'auto',
 };
 
@@ -158,7 +163,11 @@ function updateStatusBadge() {
     els.statusBadge.textContent = 'Demo';
     els.statusDot.classList.add('demo');
   } else if (state.hasServerApiKey || apiKey) {
-    els.statusBadge.textContent = 'Sẵn sàng';
+    const vh = els.cameraVideo?.videoHeight || 0;
+    const vw = els.cameraVideo?.videoWidth || 0;
+    const minSide = Math.min(vw, vh);
+    const resTag = minSide >= 1080 ? ' • FHD' : minSide >= 720 ? ' • HD' : '';
+    els.statusBadge.textContent = `Sẵn sàng${resTag}`;
     els.statusDot.classList.add('ready');
   } else {
     els.statusBadge.textContent = 'Thiếu Key';
@@ -179,8 +188,18 @@ async function checkServerHealth() {
 
 function stopCameraStream() {
   state.torchOn = false;
+  state.zoomSteps = [];
+  state.zoomStepIndex = 0;
+  if (state.focusResetTimer) {
+    clearTimeout(state.focusResetTimer);
+    state.focusResetTimer = null;
+  }
   els.torchBtn.classList.remove('btn-torch-on');
   els.torchBtn.classList.add('hidden');
+  if (els.zoomBtn) {
+    els.zoomBtn.classList.add('hidden');
+    els.zoomBtn.textContent = '1x';
+  }
   if (state.stream) {
     for (const track of state.stream.getTracks()) {
       track.stop();
@@ -197,6 +216,130 @@ function updateTorchSupport(stream) {
   if (!supported) {
     state.torchOn = false;
     els.torchBtn.classList.remove('btn-torch-on');
+  }
+}
+
+function updateZoomSupport(stream) {
+  if (!els.zoomBtn) return;
+  const track = stream?.getVideoTracks?.()[0];
+  const caps = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() : null;
+  const zoomCaps = caps?.zoom;
+  if (zoomCaps && typeof zoomCaps.min === 'number' && typeof zoomCaps.max === 'number' && zoomCaps.max > zoomCaps.min) {
+    const steps = [Math.max(zoomCaps.min, 1)];
+    if (zoomCaps.max >= 2) steps.push(2);
+    else steps.push(Number(zoomCaps.max.toFixed(1)));
+    if (zoomCaps.max >= 3.5) steps.push(3);
+    state.zoomSteps = [...new Set(steps)];
+    state.zoomStepIndex = 0;
+    els.zoomBtn.textContent = `${state.zoomSteps[0]}x`;
+    els.zoomBtn.classList.remove('hidden');
+  } else {
+    state.zoomSteps = [];
+    state.zoomStepIndex = 0;
+    els.zoomBtn.classList.add('hidden');
+  }
+}
+
+async function cycleCameraZoom() {
+  const track = state.stream?.getVideoTracks?.()[0];
+  if (!track || state.zoomSteps.length < 2) return;
+  state.zoomStepIndex = (state.zoomStepIndex + 1) % state.zoomSteps.length;
+  const nextZoom = state.zoomSteps[state.zoomStepIndex];
+  try {
+    await track.applyConstraints({ advanced: [{ zoom: nextZoom }] });
+    els.zoomBtn.textContent = `${nextZoom}x`;
+  } catch {
+    state.zoomStepIndex = 0;
+    els.zoomBtn.textContent = `${state.zoomSteps[0]}x`;
+  }
+}
+
+async function enhanceVideoTrackQuality(stream) {
+  const track = stream?.getVideoTracks?.()[0];
+  if (!track || typeof track.applyConstraints !== 'function') return;
+  const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+  const settings = typeof track.getSettings === 'function' ? track.getSettings() : {};
+
+  // Step resolution up to Full HD / 2K if the sensor supports higher detail than initial stream
+  try {
+    const maxW = caps?.width?.max || 1920;
+    const maxH = caps?.height?.max || 1440;
+    if ((settings.height || 0) < 1080 && maxH >= 1080) {
+      await track.applyConstraints({
+        width: { ideal: Math.min(2560, maxW) },
+        height: { ideal: Math.min(1440, maxH) },
+        frameRate: { ideal: 30 },
+      });
+    }
+  } catch {
+    // Keep base high-res stream when device strictly locks initial dimensions
+  }
+
+  // Enable continuous autofocus, auto exposure & white balance where hardware supports them
+  const adv = {};
+  if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+    adv.focusMode = 'continuous';
+  }
+  if (Array.isArray(caps?.exposureMode) && caps.exposureMode.includes('continuous')) {
+    adv.exposureMode = 'continuous';
+  }
+  if (Array.isArray(caps?.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) {
+    adv.whiteBalanceMode = 'continuous';
+  }
+  if (Object.keys(adv).length > 0) {
+    try {
+      await track.applyConstraints({ advanced: [adv] });
+    } catch {
+      // Ignore partial constraint rejection
+    }
+  }
+}
+
+function showFocusRingAt(clientX, clientY) {
+  if (!els.focusRing) return;
+  const rect = els.cameraVideo.getBoundingClientRect();
+  const x = clientX - rect.left;
+  const y = clientY - rect.top;
+  els.focusRing.style.left = `${x}px`;
+  els.focusRing.style.top = `${y}px`;
+  els.focusRing.classList.remove('hidden');
+  els.focusRing.style.animation = 'none';
+  void els.focusRing.offsetWidth;
+  els.focusRing.style.animation = '';
+  setTimeout(() => {
+    els.focusRing?.classList.add('hidden');
+  }, 850);
+}
+
+async function triggerTapFocus(clientX, clientY) {
+  const track = state.stream?.getVideoTracks?.()[0];
+  if (!track || els.cameraVideo.classList.contains('hidden')) return;
+  showFocusRingAt(clientX, clientY);
+
+  const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+  const rect = els.cameraVideo.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+  const ny = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+
+  const focusStep = {};
+  if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('single-shot')) {
+    focusStep.focusMode = 'single-shot';
+  }
+  if (caps?.pointsOfInterest) {
+    focusStep.pointsOfInterest = [{ x: nx, y: ny }];
+  }
+  if (Object.keys(focusStep).length === 0) return;
+
+  try {
+    await track.applyConstraints({ advanced: [focusStep] });
+    if (Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous')) {
+      if (state.focusResetTimer) clearTimeout(state.focusResetTimer);
+      state.focusResetTimer = setTimeout(() => {
+        track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      }, 1200);
+    }
+  } catch {
+    // Some cameras ignore manual tap focus while staying on continuous autofocus
   }
 }
 
@@ -232,14 +375,18 @@ async function startCamera() {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: state.facingMode },
-        width: { ideal: 1280 },
-        height: { ideal: 960 },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        frameRate: { ideal: 30 },
       },
       audio: false,
     });
     state.stream = stream;
+    await enhanceVideoTrackQuality(stream);
     updateTorchSupport(stream);
+    updateZoomSupport(stream);
     els.cameraVideo.srcObject = stream;
+    els.cameraVideo.onloadedmetadata = () => updateStatusBadge();
     els.cameraVideo.play().catch(() => {});
     els.cameraVideo.classList.remove('hidden');
     els.cameraPlaceholder.classList.add('hidden');
@@ -272,6 +419,8 @@ function resizeCanvasFromSource(sourceWidth, sourceHeight, drawFn, options = {})
   canvas.width = targetWidth;
   canvas.height = targetHeight;
   const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   drawFn(ctx, targetWidth, targetHeight);
 
   const dataUrl = canvas.toDataURL('image/jpeg', quality);
@@ -285,7 +434,7 @@ function captureLiveVideoFrame(fastMode, maxDimOverride, qualityOverride) {
     throw new Error('Camera chưa sẵn sàng.');
   }
   const maxDim = maxDimOverride || (fastMode ? FAST_IMAGE_DIM : MAX_IMAGE_DIM);
-  const quality = qualityOverride || (fastMode ? 0.72 : 0.85);
+  const quality = qualityOverride || (fastMode ? 0.72 : 0.9);
   return resizeCanvasFromSource(
     video.videoWidth,
     video.videoHeight,
@@ -294,7 +443,7 @@ function captureLiveVideoFrame(fastMode, maxDimOverride, qualityOverride) {
   );
 }
 
-function captureCurrentFrame(_fastMode) {
+async function captureCurrentFrame(_fastMode) {
   if (state.pendingUploadImage) {
     return state.pendingUploadImage;
   }
@@ -302,7 +451,34 @@ function captureCurrentFrame(_fastMode) {
   if (!video.videoWidth || !video.videoHeight) {
     throw new Error('Camera chưa sẵn sàng. Hãy bật camera hoặc tải ảnh lên.');
   }
-  const captured = captureLiveVideoFrame(false, MAX_IMAGE_DIM, 0.85);
+
+  let captured = null;
+  const track = state.stream?.getVideoTracks?.()[0];
+  if ('ImageCapture' in window && track && track.readyState === 'live') {
+    try {
+      const grabber = new window.ImageCapture(track);
+      const photoBlob = await Promise.race([grabber.takePhoto(), sleep(1400).then(() => null)]);
+      if (photoBlob && typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(photoBlob);
+        try {
+          captured = resizeCanvasFromSource(
+            bitmap.width,
+            bitmap.height,
+            (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+            { maxDim: MAX_IMAGE_DIM, quality: 0.9 }
+          );
+        } finally {
+          bitmap.close?.();
+        }
+      }
+    } catch {
+      // Fallback cleanly to high-res video frame capture
+    }
+  }
+
+  if (!captured) {
+    captured = captureLiveVideoFrame(false, MAX_IMAGE_DIM, 0.9);
+  }
   state.lastSourceSize = { width: captured.width, height: captured.height };
   els.capturedPreview.src = captured.dataUrl;
   els.capturedPreview.classList.remove('hidden');
@@ -988,7 +1164,7 @@ async function analyzeCurrentImage() {
   const settings = getSettings();
   let captured;
   try {
-    captured = captureCurrentFrame(settings.fastMode);
+    captured = await captureCurrentFrame(settings.fastMode);
   } catch (err) {
     showError(err.message);
     return;
@@ -1172,8 +1348,8 @@ async function startLiveScan() {
     try {
       const isStudy = state.domainMode === 'study';
       const captured = isStudy
-        ? captureLiveVideoFrame(true, STUDY_LIVE_IMAGE_DIM, 0.8)
-        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.76);
+        ? captureLiveVideoFrame(true, STUDY_LIVE_IMAGE_DIM, 0.84)
+        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.8);
       state.lastSourceSize = {
         width: els.cameraVideo.videoWidth,
         height: els.cameraVideo.videoHeight,
@@ -1387,7 +1563,13 @@ async function handleFollowUpSubmit(e) {
 }
 
 els.startCameraBtn.addEventListener('click', startCamera);
+if (els.zoomBtn) {
+  els.zoomBtn.addEventListener('click', cycleCameraZoom);
+}
 els.torchBtn.addEventListener('click', toggleTorch);
+els.cameraVideo.addEventListener('click', (e) => {
+  triggerTapFocus(e.clientX, e.clientY);
+});
 els.openSheetBtn.addEventListener('click', openResultSheet);
 els.openFromOverlayBtn.addEventListener('click', openResultSheet);
 els.closeSheetBtn.addEventListener('click', closeResultSheet);
