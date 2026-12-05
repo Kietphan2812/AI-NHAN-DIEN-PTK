@@ -312,6 +312,23 @@ test('parseAnalysisJsonSafely salvages truncated JSON without exposing raw brace
   assert.equal(studyPayload.items[1].gradeStatus, 'wrong');
   assert.equal(studyPayload.items[1].correctAnswer, 'Fe + 2HCl -> FeCl2 + H2');
   assert.equal(studyPayload.items[2].gradeStatus, 'none');
+
+  const manyItems = Array.from({ length: 15 }, (_, idx) => ({
+    objectName: `Vật thể ${idx + 1}`,
+    category: 'Gia dụng',
+    confidenceScore: 90,
+    box_2d: [10 + idx * 5, 20, 80 + idx * 5, 120],
+    shortUse: 'Mô tả ngắn',
+  }));
+  const roomPayload = parseAnalysisJsonSafely(
+    JSON.stringify({
+      detectedDomain: 'Đời sống',
+      summary: 'Đầy đủ 15 đồ vật.',
+      items: manyItems,
+    })
+  );
+  assert.equal(roomPayload.items.length, 15);
+  assert.equal(roomPayload.items[14].index, 15);
 });
 
 test('POST /api/analyze supports domainMode=study in demoMode with graded items', async () => {

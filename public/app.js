@@ -105,6 +105,14 @@ const BOX_COLORS = [
   '#06b6d4',
   '#ec4899',
   '#84cc16',
+  '#f97316',
+  '#14b8a6',
+  '#6366f1',
+  '#eab308',
+  '#f43f5e',
+  '#22d3ee',
+  '#c084fc',
+  '#4ade80',
 ];
 
 const state = {
@@ -286,7 +294,7 @@ function captureLiveVideoFrame(fastMode, maxDimOverride, qualityOverride) {
   );
 }
 
-function captureCurrentFrame(fastMode) {
+function captureCurrentFrame(_fastMode) {
   if (state.pendingUploadImage) {
     return state.pendingUploadImage;
   }
@@ -294,10 +302,7 @@ function captureCurrentFrame(fastMode) {
   if (!video.videoWidth || !video.videoHeight) {
     throw new Error('Camera chưa sẵn sàng. Hãy bật camera hoặc tải ảnh lên.');
   }
-  const captured =
-    state.domainMode === 'study'
-      ? captureLiveVideoFrame(false, MAX_IMAGE_DIM, 0.85)
-      : captureLiveVideoFrame(fastMode);
+  const captured = captureLiveVideoFrame(false, MAX_IMAGE_DIM, 0.85);
   state.lastSourceSize = { width: captured.width, height: captured.height };
   els.capturedPreview.src = captured.dataUrl;
   els.capturedPreview.classList.remove('hidden');
@@ -372,6 +377,7 @@ function renderBoundingBoxes() {
 
   const placedLabels = [];
   const minLabelY = 52;
+  const denseMode = items.length >= 6;
 
   items.forEach((item, idx) => {
     if (!Array.isArray(item.box_2d) || item.box_2d.length !== 4) return;
@@ -410,14 +416,11 @@ function renderBoundingBoxes() {
     boxBtn.addEventListener('click', () => selectDetectedItem(idx));
     els.boxesOverlay.appendChild(boxBtn);
 
-    const maxLabelX = Math.max(8, containerW - (isStudy ? 245 : 170));
-    const estW = isStudy ? 210 : 135;
-
     const labelBtn = document.createElement('button');
     labelBtn.type = 'button';
     labelBtn.className =
       'bbox-label' +
-      (gradeMeta ? ` study-badge ${gradeMeta.cls}` : '') +
+      (gradeMeta ? ` study-badge ${gradeMeta.cls}` : denseMode ? ' compact' : '') +
       (isSelected ? ' selected' : '');
     labelBtn.style.setProperty('--box-color', color);
 
@@ -450,18 +453,22 @@ function renderBoundingBoxes() {
         labelBtn.appendChild(mainSpan);
       }
     } else {
-      const scorePart = item.confidenceScore ? ` ${item.confidenceScore}%` : '';
+      const scorePart = !denseMode && item.confidenceScore ? ` ${item.confidenceScore}%` : '';
       labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
     }
 
-    const labelX = Math.max(8, Math.min(maxLabelX, left));
-    labelBtn.style.left = `${labelX}px`;
+    labelBtn.style.left = '8px';
     labelBtn.style.top = `${minLabelY}px`;
     labelBtn.addEventListener('click', () => selectDetectedItem(idx));
     els.boxesOverlay.appendChild(labelBtn);
 
-    const measuredH = Math.ceil(labelBtn.getBoundingClientRect().height) || (isStudy ? 44 : 26);
+    const rect = labelBtn.getBoundingClientRect();
+    const measuredW = Math.ceil(rect.width) || (isStudy ? 210 : 140);
+    const measuredH = Math.ceil(rect.height) || (isStudy ? 44 : 24);
+    const maxSafeX = Math.max(8, containerW - measuredW - 8);
     const maxSafeTop = Math.max(minLabelY, containerH - 125 - measuredH);
+
+    let labelX = Math.max(8, Math.min(maxSafeX, left));
     const preferredTop =
       top - measuredH - 4 >= minLabelY
         ? top - measuredH - 4
@@ -470,12 +477,60 @@ function renderBoundingBoxes() {
           : top + 4;
     let labelY = Math.max(minLabelY, Math.min(maxSafeTop, preferredTop));
 
-    for (const prev of placedLabels) {
-      if (Math.abs(labelX - prev.x) < estW && labelY < prev.bottom + 4 && labelY + measuredH > prev.top - 4) {
-        labelY = Math.min(maxSafeTop, prev.bottom + 4);
+    const overlaps = (x, y) =>
+      placedLabels.some(
+        (prev) =>
+          x < prev.right + 4 &&
+          x + measuredW > prev.left - 4 &&
+          y < prev.bottom + 4 &&
+          y + measuredH > prev.top - 4
+      );
+
+    if (overlaps(labelX, labelY)) {
+      const candidates = [
+        [labelX, top + 4],
+        [Math.min(maxSafeX, left + Math.max(0, width - measuredW)), preferredTop],
+        [Math.min(maxSafeX, left + Math.max(0, (width - measuredW) / 2)), top + Math.max(4, (height - measuredH) / 2)],
+        [labelX, bottom + 4],
+      ];
+      let resolved = false;
+      for (const [cx, cy] of candidates) {
+        const clampedX = Math.max(8, Math.min(maxSafeX, cx));
+        const clampedY = Math.max(minLabelY, Math.min(maxSafeTop, cy));
+        if (!overlaps(clampedX, clampedY)) {
+          labelX = clampedX;
+          labelY = clampedY;
+          resolved = true;
+          break;
+        }
+      }
+      if (!resolved) {
+        for (const prev of placedLabels) {
+          if (
+            labelX < prev.right + 4 &&
+            labelX + measuredW > prev.left - 4 &&
+            labelY < prev.bottom + 4 &&
+            labelY + measuredH > prev.top - 4
+          ) {
+            if (prev.bottom + 4 <= maxSafeTop) {
+              labelY = prev.bottom + 4;
+            } else if (prev.right + 6 <= maxSafeX) {
+              labelX = prev.right + 6;
+            } else if (prev.left - measuredW - 6 >= 8) {
+              labelX = prev.left - measuredW - 6;
+            }
+          }
+        }
       }
     }
-    placedLabels.push({ x: labelX, top: labelY, bottom: labelY + measuredH });
+
+    placedLabels.push({
+      left: labelX,
+      right: labelX + measuredW,
+      top: labelY,
+      bottom: labelY + measuredH,
+    });
+    labelBtn.style.left = `${labelX}px`;
     labelBtn.style.top = `${labelY}px`;
   });
 }
@@ -602,7 +657,9 @@ function renderDetectedItemsList(result) {
   els.detectedItemsSection.classList.remove('hidden');
   const gradedCount = items.filter(isStudyGradedItem).length;
   els.detectedCountLabel.textContent =
-    gradedCount > 0 ? `Đã giải ${items.length} câu` : `Đã nhận diện ${items.length} đồ vật`;
+    gradedCount > 0
+      ? `Đã giải ${items.length} câu`
+      : `Đã liệt kê đầy đủ ${items.length} đối tượng`;
 
   items.forEach((item, idx) => {
     const gradeMeta = getGradeStyleMeta(item);

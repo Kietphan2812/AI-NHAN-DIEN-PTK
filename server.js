@@ -208,13 +208,32 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
     itemProperties.safetyNotes = { type: 'STRING' };
   }
 
+  if (liveMode) {
+    return {
+      type: 'OBJECT',
+      required: ['detectedDomain', 'items', 'summary'],
+      properties: {
+        detectedDomain: { type: 'STRING' },
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: itemRequired,
+            properties: itemProperties,
+          },
+        },
+        summary: { type: 'STRING' },
+        followUpTip: { type: 'STRING' },
+      },
+    };
+  }
+
   return {
     type: 'OBJECT',
-    required: ['detectedDomain', 'summary', 'items'],
+    required: ['detectedDomain', 'sceneInventory', 'items', 'summary'],
     properties: {
       detectedDomain: { type: 'STRING' },
-      summary: { type: 'STRING' },
-      followUpTip: { type: 'STRING' },
+      sceneInventory: { type: 'ARRAY', items: { type: 'STRING' } },
       items: {
         type: 'ARRAY',
         items: {
@@ -223,6 +242,8 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
           properties: itemProperties,
         },
       },
+      summary: { type: 'STRING' },
+      followUpTip: { type: 'STRING' },
     },
   };
 }
@@ -266,23 +287,27 @@ Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / chỗ trốn
   }
 
   if (liveMode) {
-    return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 3 đối tượng nổi bật nhất trong ảnh. Trả lời JSON ngắn gọn tiếng Việt.
+    return `Bạn là AI thị giác đa lĩnh vực (${domainHint}). Hãy quét kỹ khung hình và liệt kê ĐẦY ĐỦ các đối tượng nổi bật nhất thấy được từ tiền cảnh đến hậu cảnh (tối đa 10 đối tượng). Trả lời JSON ngắn gọn tiếng Việt.
 BẮT BUỘC: mọi phần tử trong "items" phải có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên chuẩn hóa 0-1000 bám sát vật thể, ymin < ymax, xmin < xmax).${extra}`;
   }
 
-  const maxItems = fastMode ? 4 : 8;
   const detailRule = fastMode
-    ? 'Giữ mỗi câu trả lời súc tích, đi thẳng vào trọng tâm (1 câu/mục).'
-    : 'Giải thích đầy đủ, chuyên sâu theo đúng chuyên ngành.';
+    ? 'Giữ mô tả mỗi mục ngắn gọn 1 câu súc tích (howToUse/proInsights/safetyNotes để ngắn hoặc chuỗi rỗng nếu là vật dụng quen thuộc) để liệt kê đầy đủ hết toàn bộ danh sách.'
+    : 'Giải thích đầy đủ, chuyên sâu theo đúng chuyên ngành cho các đối tượng chính và ngắn gọn cho các vật phụ để vẫn liệt kê đủ toàn bộ ảnh.';
 
-  return `Bạn là chuyên gia AI đa lĩnh vực am hiểu mọi ngành nghề (đời sống, kỹ thuật, điện tử, cơ khí, toán/lý/hóa/văn/anh/tin học, y dược/mỹ phẩm, sinh học/cây cối/động vật, ẩm thực, tài liệu/dịch thuật, công nghệ thông tin).
-Chế độ lĩnh vực đang chọn: ${domainHint}.
-Hãy quan sát toàn bộ ảnh, tự nhận diện đúng lĩnh vực và phát hiện tối đa ${maxItems} đối tượng/vùng nội dung nổi bật nhất (đồ vật, bài tập, đoạn chữ, linh kiện, cây/con, sản phẩm...). ${detailRule}
-Quy tắc bắt buộc (trả lời bằng tiếng Việt):
-- Mọi đối tượng trong "items" BẮT BUỘC phải có "box_2d": [ymin, xmin, ymax, xmax] gồm 4 số nguyên chuẩn hóa từ 0 đến 1000 bám sát rìa đối tượng (ymin < ymax, xmin < xmax).
-- Nếu trong ảnh là bài tập, công thức, màn hình code hoặc văn bản: hãy đọc chữ vào "extractedText", tóm tắt đề/lỗi vào "shortUse", nêu hướng dẫn giải chi tiết/cách sửa vào "howToUse" và "proInsights".
-- "followUpTip": để chuỗi rỗng nếu ảnh đã rõ; chỉ điền nếu ảnh mờ/thiếu sáng.
-- Nếu không thấy đối tượng rõ ràng, trả về items là [] và giải thích trong summary.${extra}`;
+  return `Bạn là chuyên gia AI thị giác máy tính siêu tỉ mỉ chuyên kiểm kê toàn bộ mọi đối tượng trong ảnh (${domainHint}).
+Nếu ảnh có giao diện nút bấm/thanh pin điện thoại (ảnh chụp màn hình), hãy bỏ qua các nút UI đó và chỉ quét khung cảnh thực tế bên trong.
+
+Bước 1 — Điền mảng "sceneInventory":
+Quét có hệ thống từ TRÊN XUỐNG DƯỚI, từ TRÁI SANG PHẢI qua 4 vùng (Trần/Tường: đèn, rèm, tranh, lịch, đồng hồ, cửa; Trái/Giữa: bàn ghế, tủ, tượng/cột gỗ, thùng, bình nước, cây cối; Phải/Phía sau: đồ vật nằm xa hoặc khuất một phần; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách vở, bút, đồ dùng nhỏ...) và liệt kê TÊN TẤT CẢ mọi đồ vật/nội dung nhìn thấy được (tối đa 25 mục, TUYỆT ĐỐI KHÔNG BỎ SÓT món nào dù nhỏ hay ở rìa ảnh).
+
+Bước 2 — Điền mảng "items":
+Với MỖI tên đã liệt kê trong "sceneInventory", bắt buộc tạo đúng 1 phần tử tương ứng trong "items" (đầy đủ 1:1 theo thứ tự, KHÔNG được cắt bớt chỉ còn 3–4 món) kèm "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám sát vật thể đó, ymin < ymax, xmin < xmax). ${detailRule}
+- Nếu trong ảnh có bài tập, công thức, code hoặc văn bản: đọc chữ vào "extractedText", tóm tắt vào "shortUse", nêu cách giải/sửa vào "howToUse" và "proInsights".
+- "followUpTip": để chuỗi rỗng nếu ảnh rõ; chỉ điền nếu ảnh mờ/thiếu sáng.
+- Chỉ trả về items là [] nếu ảnh hoàn toàn trống trơn.
+
+Bước 3 — Điền "summary" tóm tắt ngắn gọn bức ảnh sau khi đã liệt kê xong toàn bộ "items".${extra}`;
 }
 
 function normalizeBox2d(rawBox) {
@@ -354,7 +379,7 @@ function normalizeAnalysisPayload(parsed) {
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
   const items = rawItems
     .filter((item) => item && typeof item === 'object')
-    .slice(0, 8)
+    .slice(0, 25)
     .map((item, idx) => {
       const scoreNum = Number(item.confidenceScore);
       const confidenceScore = Number.isFinite(scoreNum)
@@ -766,7 +791,7 @@ async function callGeminiVision({
     run: async (candidateModel) => {
       const generationConfig = {
         temperature: isStudy || fastMode || liveMode ? 0.1 : 0.2,
-        maxOutputTokens: isStudy ? (liveMode ? 1400 : 2800) : liveMode ? 450 : fastMode ? 1000 : 2048,
+        maxOutputTokens: isStudy ? (liveMode ? 1400 : 2800) : liveMode ? 850 : fastMode ? 3200 : 4096,
         responseMimeType: 'application/json',
         responseSchema: buildAnalysisSchema(liveMode, domainMode),
       };
@@ -789,13 +814,13 @@ async function callGeminiVision({
           contents: [
             {
               parts: [
-                { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode, liveMode) },
                 {
                   inline_data: {
                     mime_type: mimeType,
                     data: imageBase64,
                   },
                 },
+                { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode, liveMode) },
               ],
             },
           ],
