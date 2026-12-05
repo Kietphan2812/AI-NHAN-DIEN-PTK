@@ -319,7 +319,12 @@ function salvageCompleteItemObjects(text) {
 function parseAnalysisJsonSafely(rawText) {
   const cleaned = stripMarkdownFences(rawText);
   try {
-    return normalizeAnalysisPayload(JSON.parse(cleaned));
+    const rawParsed = JSON.parse(cleaned);
+    const target = Array.isArray(rawParsed)
+      ? rawParsed.find((entry) => entry && typeof entry === 'object' && Array.isArray(entry.items)) ||
+        (rawParsed[0] && typeof rawParsed[0] === 'object' ? rawParsed[0] : { items: rawParsed })
+      : rawParsed;
+    return normalizeAnalysisPayload(target || {});
   } catch {
     const items = salvageCompleteItemObjects(cleaned);
     const detectedDomain = extractStringField(cleaned, 'detectedDomain');

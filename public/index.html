@@ -19,7 +19,7 @@
         <div id="scanLaser" class="scan-laser hidden"></div>
       </div>
 
-      <div id="boxesOverlay" class="boxes-overlay" aria-label="Khung nhận diện đối tượng"></div>
+      <div id="boxesOverlay" class="boxes-overlay" aria-label="Đường viền nhận diện đối tượng"></div>
 
       <div id="cameraPlaceholder" class="camera-placeholder">
         <div class="placeholder-glass">
@@ -39,23 +39,23 @@
       </div>
 
       <header class="hud-top">
-        <div class="hud-brand">
-          <span class="brand-dot" aria-hidden="true">◉</span>
+        <div class="hud-brand" title="Trạng thái AI">
+          <span id="statusDot" class="status-dot" aria-hidden="true"></span>
           <span class="hud-title">AI Omni</span>
-          <span id="statusBadge" class="status-pill">Đang kiểm tra...</span>
+          <span id="statusBadge" class="status-text">Đang tải...</span>
         </div>
         <div class="hud-top-actions">
-          <button id="torchBtn" type="button" class="btn btn-glass btn-sm hidden" title="Bật/tắt đèn Flash">
+          <button id="torchBtn" type="button" class="btn btn-glass btn-xs hidden" title="Bật/tắt đèn Flash">
             Flash
           </button>
-          <button id="switchCameraBtn" type="button" class="btn btn-glass btn-sm" title="Đổi camera trước/sau">
+          <button id="switchCameraBtn" type="button" class="btn btn-glass btn-xs" title="Đổi camera trước/sau">
             Đổi Cam
           </button>
-          <label class="btn btn-glass btn-sm file-upload-btn" title="Chọn ảnh từ máy">
+          <label class="btn btn-glass btn-xs file-upload-btn" title="Chọn ảnh từ máy">
             Ảnh
             <input id="fileInput" type="file" accept="image/*" hidden />
           </label>
-          <button id="openSettingsBtn" type="button" class="btn btn-glass btn-sm">
+          <button id="openSettingsBtn" type="button" class="btn btn-glass btn-xs">
             Cài đặt
           </button>
         </div>
@@ -65,41 +65,29 @@
         <div id="errorBanner" class="alert alert-error hidden"></div>
 
         <div id="liveOverlay" class="live-overlay hidden" aria-live="polite">
-          <div class="live-overlay-head">
-            <div class="live-overlay-top">
-              <span id="livePulseDot" class="live-dot" aria-hidden="true"></span>
-              <span id="liveStatusText" class="live-status">Đang quét tự động...</span>
-            </div>
-            <button id="openFromOverlayBtn" type="button" class="btn btn-glass btn-xs">
-              Xem chi tiết ⌃
+          <div class="live-overlay-row">
+            <span id="livePulseDot" class="live-dot" aria-hidden="true"></span>
+            <span id="liveObjectText" class="live-object-name">Đưa camera tới đồ vật</span>
+            <button id="openFromOverlayBtn" type="button" class="btn btn-glass btn-xxs">
+              Chi tiết ⌃
             </button>
           </div>
-          <div id="liveObjectText" class="live-object-name">Đưa camera tới bất kỳ thứ gì</div>
-          <div id="liveUseText" class="live-object-use"></div>
-        </div>
-
-        <div id="domainChips" class="domain-chips" role="group" aria-label="Chọn lĩnh vực phân tích">
-          <button type="button" class="domain-chip active" data-domain="auto">Tự động</button>
-          <button type="button" class="domain-chip" data-domain="objects">Đồ vật</button>
-          <button type="button" class="domain-chip" data-domain="study">Học tập</button>
-          <button type="button" class="domain-chip" data-domain="tech">Kỹ thuật</button>
-          <button type="button" class="domain-chip" data-domain="health">Thuốc &amp; Mỹ phẩm</button>
-          <button type="button" class="domain-chip" data-domain="nature">Thực phẩm &amp; Cây</button>
-          <button type="button" class="domain-chip" data-domain="text">Dịch chữ</button>
+          <div id="liveStatusText" class="live-status">Đang khởi động...</div>
         </div>
 
         <div class="hud-controls">
-          <button id="liveScanBtn" type="button" class="btn btn-glass-live">
+          <button id="liveScanBtn" type="button" class="btn btn-glass btn-live-toggle">
             Quét Live
           </button>
-          <button id="scanBtn" type="button" class="btn btn-glass-shutter" disabled>
+          <button id="scanBtn" type="button" class="btn btn-glass btn-shutter" disabled>
             Chụp &amp; Quét
           </button>
           <button id="retakeBtn" type="button" class="btn btn-glass hidden">
-            Quay lại Cam
+            Quay lại
           </button>
-          <button id="openSheetBtn" type="button" class="btn btn-glass">
-            Chi tiết <span id="sheetCountBadge" class="count-pill hidden">0</span>
+          <button id="openSheetBtn" type="button" class="btn btn-glass btn-sheet-toggle">
+            <span id="activeDomainLabel">Tự động</span>
+            <span id="sheetCountBadge" class="count-pill hidden">0</span>
           </button>
         </div>
       </div>
@@ -108,12 +96,12 @@
         <div class="sheet-handle-bar">
           <div class="sheet-grip" aria-hidden="true"></div>
           <div class="sheet-header">
-            <h2>Chi tiết &amp; Công cụ</h2>
+            <h2>Chi tiết &amp; Lĩnh vực</h2>
             <div class="sheet-header-actions">
-              <button id="speakBtn" type="button" class="btn btn-glass btn-sm hidden" title="Đọc kết quả">
+              <button id="speakBtn" type="button" class="btn btn-glass btn-xs hidden" title="Đọc kết quả">
                 Đọc
               </button>
-              <button id="closeSheetBtn" type="button" class="btn btn-glass btn-sm">
+              <button id="closeSheetBtn" type="button" class="btn btn-glass btn-xs">
                 Thu gọn
               </button>
             </div>
@@ -122,10 +110,24 @@
 
         <div class="sheet-scroll">
           <div class="sheet-options-box">
+            <div>
+              <div class="prompt-label">Chọn lĩnh vực phân tích</div>
+              <div id="domainChips" class="domain-chips" role="group" aria-label="Chọn lĩnh vực phân tích">
+                <button type="button" class="domain-chip active" data-domain="auto">Tự động (Tất cả)</button>
+                <button type="button" class="domain-chip" data-domain="objects">Đồ vật</button>
+                <button type="button" class="domain-chip" data-domain="study">Học tập</button>
+                <button type="button" class="domain-chip" data-domain="tech">Kỹ thuật</button>
+                <button type="button" class="domain-chip" data-domain="health">Thuốc &amp; Mỹ phẩm</button>
+                <button type="button" class="domain-chip" data-domain="nature">Thực phẩm &amp; Cây</button>
+                <button type="button" class="domain-chip" data-domain="text">Dịch chữ</button>
+              </div>
+            </div>
+
             <label class="checkbox-field">
               <input id="fastModeCheckbox" type="checkbox" checked />
-              <span>Chế độ Siêu nhanh (~1-2 giây, khuyên dùng khi quét Live)</span>
+              <span>Chế độ Siêu nhanh (~1-2 giây)</span>
             </label>
+
             <div class="prompt-row">
               <input
                 id="customPromptInput"
@@ -200,7 +202,7 @@
                   type="text"
                   placeholder="Ví dụ: Giải chi tiết hơn, thành phần có an toàn không..."
                 />
-                <button id="followupSendBtn" type="submit" class="btn btn-glass-accent btn-sm">
+                <button id="followupSendBtn" type="submit" class="btn btn-glass-accent btn-xs">
                   Hỏi AI
                 </button>
               </form>
@@ -211,7 +213,7 @@
           <div class="history-section">
             <div class="history-header">
               <h3>Lịch sử quét gần đây</h3>
-              <button id="clearHistoryBtn" type="button" class="btn btn-ghost btn-sm hidden">
+              <button id="clearHistoryBtn" type="button" class="btn btn-ghost btn-xs hidden">
                 Xoá lịch sử
               </button>
             </div>
@@ -227,7 +229,7 @@
       <form method="dialog" class="settings-form" id="settingsForm">
         <div class="dialog-header">
           <h3>Cài đặt AI</h3>
-          <button type="button" id="closeSettingsBtn" class="btn btn-ghost btn-sm">Đóng</button>
+          <button type="button" id="closeSettingsBtn" class="btn btn-ghost btn-xs">Đóng</button>
         </div>
 
         <label class="field">

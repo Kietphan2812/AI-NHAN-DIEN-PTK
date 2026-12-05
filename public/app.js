@@ -11,11 +11,12 @@ const MAX_IMAGE_DIM = 1024;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
 const LIVE_IDLE_DELAY_MS = 850;
-const LIVE_NO_CHANGE_DELAY_MS = 550;
-const LIVE_FORCE_REFRESH_MS = 6500;
-const LIVE_SCENE_DIFF_THRESHOLD = 6;
+const LIVE_NO_CHANGE_DELAY_MS = 450;
+const LIVE_FORCE_REFRESH_MS = 12000;
+const LIVE_SCENE_DIFF_THRESHOLD = 3.2;
 
 const els = {
+  statusDot: document.getElementById('statusDot'),
   statusBadge: document.getElementById('statusBadge'),
   openSettingsBtn: document.getElementById('openSettingsBtn'),
   settingsDialog: document.getElementById('settingsDialog'),
@@ -48,11 +49,11 @@ const els = {
   livePulseDot: document.getElementById('livePulseDot'),
   liveStatusText: document.getElementById('liveStatusText'),
   liveObjectText: document.getElementById('liveObjectText'),
-  liveUseText: document.getElementById('liveUseText'),
   openFromOverlayBtn: document.getElementById('openFromOverlayBtn'),
   resultSheet: document.getElementById('resultSheet'),
   openSheetBtn: document.getElementById('openSheetBtn'),
   closeSheetBtn: document.getElementById('closeSheetBtn'),
+  activeDomainLabel: document.getElementById('activeDomainLabel'),
   sheetCountBadge: document.getElementById('sheetCountBadge'),
 
   errorBanner: document.getElementById('errorBanner'),
@@ -137,16 +138,16 @@ function getSettings() {
 
 function updateStatusBadge() {
   const { apiKey, demoMode } = getSettings();
-  els.statusBadge.classList.remove('ready', 'demo');
+  els.statusDot.classList.remove('ready', 'demo');
 
   if (demoMode) {
-    els.statusBadge.textContent = 'Chế độ Demo';
-    els.statusBadge.classList.add('demo');
+    els.statusBadge.textContent = 'Demo';
+    els.statusDot.classList.add('demo');
   } else if (state.hasServerApiKey || apiKey) {
-    els.statusBadge.textContent = 'AI sẵn sàng';
-    els.statusBadge.classList.add('ready');
+    els.statusBadge.textContent = 'Sẵn sàng';
+    els.statusDot.classList.add('ready');
   } else {
-    els.statusBadge.textContent = 'Chưa có API Key';
+    els.statusBadge.textContent = 'Thiếu Key';
   }
 }
 
@@ -342,9 +343,9 @@ function renderBoundingBoxes() {
   els.boxesOverlay.appendChild(svg);
 
   const placedLabels = [];
-  const minLabelY = 66;
-  const maxLabelY = Math.max(minLabelY + 20, containerH - 210);
-  const maxLabelX = Math.max(8, containerW - 185);
+  const minLabelY = 54;
+  const maxLabelY = Math.max(minLabelY + 24, containerH - 140);
+  const maxLabelX = Math.max(8, containerW - 165);
 
   const activeMediaEl =
     !els.capturedPreview.classList.contains('hidden') && els.capturedPreview.naturalWidth
@@ -355,7 +356,7 @@ function renderBoundingBoxes() {
 
   items.forEach((item, idx) => {
     let polyNorm = Array.isArray(item.polygon) && item.polygon.length >= 3 ? item.polygon : null;
-    if ((!polyNorm || polyNorm.length <= 5) && item.box_2d && window.RealtimeVision) {
+    if ((!polyNorm || polyNorm.length <= 6) && item.box_2d && window.RealtimeVision) {
       polyNorm = activeMediaEl
         ? window.RealtimeVision.refinePolygon(activeMediaEl, item.box_2d)
         : window.RealtimeVision.box2dToSmoothOctagon(item.box_2d);
@@ -545,10 +546,8 @@ function updateOverlaySummary(result, statusLabel, isLive) {
   els.liveStatusText.textContent = statusLabel;
   els.liveObjectText.textContent =
     items.length > 1
-      ? items.map((it) => `#${it.index} ${it.objectName}`).join('  |  ')
+      ? items.map((it) => `#${it.index} ${it.objectName}`).join(' • ')
       : result.objectName || 'Không xác định';
-  els.liveUseText.textContent =
-    (result.uses && result.uses[0]) || result.summary || '';
 }
 
 function selectDetectedItem(idx, shouldOpenSheet = true) {
@@ -804,21 +803,20 @@ function startRealtimeContourLoop() {
     if (!state.liveRunning) return;
     state.realtimeRafId = requestAnimationFrame(tick);
 
-    if (now - state.lastRealtimeTick < 75) return;
+    if (now - state.lastRealtimeTick < 65) return;
     state.lastRealtimeTick = now;
 
     if (els.resultSheet.classList.contains('open')) return;
     const video = els.cameraVideo;
     if (!video.videoWidth || !video.videoHeight || video.classList.contains('hidden')) return;
 
-    // If camera panned noticeably since last Cloud AI snapshot, unpin cloud overlay immediately
     const currentSig = computeFrameSignature();
     if (state.cloudPinnedSignature) {
       const moved = frameDiffScore(currentSig, state.cloudPinnedSignature);
       if (moved >= LIVE_SCENE_DIFF_THRESHOLD) {
         state.cloudPinnedSignature = null;
       } else {
-        return; // Keep rich Gemini Omni result while holding steady
+        return; // Keep richer Gemini Omni result while holding steady
       }
     }
 
@@ -844,7 +842,7 @@ function startRealtimeContourLoop() {
     renderResult(realtimeResult, { mode: 'realtime', model: 'Edge AI tức thì' });
     updateOverlaySummary(
       realtimeResult,
-      `Tức thì • ${items.length} đối tượng (đang đồng bộ AI đa ngành...)`,
+      `Tức thì 15fps • ${items.length} đối tượng`,
       true
     );
   };
@@ -1000,18 +998,37 @@ function speakLastResult() {
   window.speechSynthesis.speak(utterance);
 }
 
+const DOMAIN_SHORT_LABELS = {
+  auto: 'Tự động',
+  objects: 'Đồ vật',
+  study: 'Học tập',
+  tech: 'Kỹ thuật',
+  health: 'Thuốc',
+  nature: 'Thực vật',
+  text: 'Dịch chữ',
+};
+
+function updateDomainShortLabel() {
+  if (els.activeDomainLabel) {
+    els.activeDomainLabel.textContent = DOMAIN_SHORT_LABELS[state.domainMode] || 'Tự động';
+  }
+}
+
 function initDomainChips() {
+  updateDomainShortLabel();
   const buttons = els.domainChips.querySelectorAll('.domain-chip');
   for (const btn of buttons) {
     btn.classList.toggle('active', btn.dataset.domain === state.domainMode);
     btn.addEventListener('click', () => {
       state.domainMode = btn.dataset.domain || 'auto';
       localStorage.setItem(STORAGE_KEYS.domainMode, state.domainMode);
+      updateDomainShortLabel();
       for (const b of buttons) {
         b.classList.toggle('active', b === btn);
       }
       if (state.liveRunning) {
         state.lastLiveSignature = null;
+        state.cloudPinnedSignature = null;
       }
     });
   }
@@ -1145,3 +1162,10 @@ els.clearHistoryBtn.addEventListener('click', () => {
 initDomainChips();
 checkServerHealth();
 renderHistory();
+if (window.RealtimeVision) {
+  window.RealtimeVision.initRealtimeDetector((status) => {
+    if (state.liveRunning && status === 'loading') {
+      els.liveStatusText.textContent = 'Đang tải bộ bám nhanh + AI đa ngành...';
+    }
+  });
+}
