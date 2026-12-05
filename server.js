@@ -208,7 +208,8 @@ async function callGeminiVision({ apiKey, model, imageBase64, mimeType, customPr
 }
 
 function serveStaticFile(reqPath, res) {
-  const cleanPath = reqPath === '/' ? '/index.html' : reqPath.split('?')[0];
+  const pathOnly = (reqPath || '/').split('?')[0] || '/';
+  const cleanPath = pathOnly === '/' ? '/index.html' : pathOnly;
   const resolvedPath = path.resolve(PUBLIC_DIR, `.${cleanPath}`);
   if (resolvedPath !== PUBLIC_DIR && !resolvedPath.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -218,10 +219,11 @@ function serveStaticFile(reqPath, res) {
 
   fs.readFile(resolvedPath, (err, data) => {
     if (err) {
-      res.writeHead(err.code === 'ENOENT' ? 404 : 500, {
+      const notFound = err.code === 'ENOENT' || err.code === 'EISDIR';
+      res.writeHead(notFound ? 404 : 500, {
         'Content-Type': 'text/plain; charset=utf-8',
       });
-      res.end(err.code === 'ENOENT' ? 'Not Found' : 'Internal Server Error');
+      res.end(notFound ? 'Not Found' : 'Internal Server Error');
       return;
     }
     const ext = path.extname(resolvedPath).toLowerCase();

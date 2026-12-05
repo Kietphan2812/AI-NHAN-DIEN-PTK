@@ -26,12 +26,16 @@ test('GET /api/health returns service status and default model', async () => {
   });
 });
 
-test('GET / serves index.html and static assets', async () => {
+test('GET / serves index.html and static assets including root with query params', async () => {
   await withServer(async (baseUrl) => {
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /AI Object Scanner/);
+
+    const queryRes = await fetch(`${baseUrl}/?fbclid=test123`);
+    assert.equal(queryRes.status, 200);
+    assert.match(await queryRes.text(), /AI Object Scanner/);
 
     const jsRes = await fetch(`${baseUrl}/app.js`);
     assert.equal(jsRes.status, 200);
