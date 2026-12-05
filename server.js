@@ -97,6 +97,46 @@ const DOMAIN_PRESETS = {
   text: 'Đọc chữ (OCR), dịch ngoại ngữ, giải thích biển báo, nhãn mác & tài liệu',
 };
 
+function buildAnalysisSchema(liveMode) {
+  const itemRequired = liveMode
+    ? ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse']
+    : ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse', 'uses'];
+
+  const itemProperties = {
+    objectName: { type: 'STRING' },
+    category: { type: 'STRING' },
+    confidenceScore: { type: 'INTEGER' },
+    box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
+    shortUse: { type: 'STRING' },
+    uses: { type: 'ARRAY', items: { type: 'STRING' } },
+  };
+
+  if (!liveMode) {
+    itemProperties.extractedText = { type: 'STRING' };
+    itemProperties.howToUse = { type: 'STRING' };
+    itemProperties.proInsights = { type: 'STRING' };
+    itemProperties.safetyNotes = { type: 'STRING' };
+  }
+
+  return {
+    type: 'OBJECT',
+    required: ['detectedDomain', 'summary', 'items'],
+    properties: {
+      detectedDomain: { type: 'STRING' },
+      summary: { type: 'STRING' },
+      followUpTip: { type: 'STRING' },
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          required: itemRequired,
+          properties: itemProperties,
+        },
+      },
+    },
+  };
+}
+
 function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto', liveMode = false) {
   const domainHint = DOMAIN_PRESETS[domainMode] || DOMAIN_PRESETS.auto;
   const extra =
@@ -105,22 +145,8 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
       : '';
 
   if (liveMode) {
-    return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 4 đối tượng/vùng nổi bật nhất trong ảnh. Trả lời JSON thuần ngắn gọn tiếng Việt:
-{
-  "detectedDomain": "Tên lĩnh vực",
-  "summary": "1 câu tóm tắt thật ngắn.",
-  "items": [
-    {
-      "objectName": "Tên tiếng Việt (kèm tiếng Anh ngắn)",
-      "category": "Loại",
-      "confidenceScore": 92,
-      "polygon": [[y1,x1],[y2,x2],[y3,x3],[y4,x4],[y5,x5],[y6,x6],[y7,x7],[y8,x8]],
-      "shortUse": "1 câu công dụng/ý nghĩa cốt lõi.",
-      "uses": ["Công dụng 1", "Công dụng 2"]
-    }
-  ]
-}
-"polygon" gồm 6-12 điểm [y, x] (0-1000) chạy men theo đúng đường viền thật của vật thể (không vẽ khung chữ nhật thô).${extra}`;
+    return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 4 đối tượng/vùng nổi bật nhất trong ảnh. Trả lời JSON ngắn gọn tiếng Việt.
+BẮT BUỘC: mọi phần tử trong "items" phải có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên chuẩn hóa 0-1000 bám sát vật thể, ymin < ymax, xmin < xmax).${extra}`;
   }
 
   const maxItems = fastMode ? 4 : 8;
@@ -131,29 +157,10 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
   return `Bạn là chuyên gia AI đa lĩnh vực am hiểu mọi ngành nghề (đời sống, kỹ thuật, điện tử, cơ khí, toán/lý/hóa/văn/anh/tin học, y dược/mỹ phẩm, sinh học/cây cối/động vật, ẩm thực, tài liệu/dịch thuật, công nghệ thông tin).
 Chế độ lĩnh vực đang chọn: ${domainHint}.
 Hãy quan sát toàn bộ ảnh, tự nhận diện đúng lĩnh vực và phát hiện tối đa ${maxItems} đối tượng/vùng nội dung nổi bật nhất (đồ vật, bài tập, đoạn chữ, linh kiện, cây/con, sản phẩm...). ${detailRule}
-Trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần hợp lệ (không bọc markdown):
-{
-  "detectedDomain": "Tên lĩnh vực nhận diện được (ví dụ: Kỹ thuật điện tử, Toán học / Học tập, Dược phẩm & Chăm sóc sức khỏe, Thực vật học, Đồ gia dụng...)",
-  "summary": "1-2 câu tóm tắt tổng quan nội dung trong ảnh.",
-  "followUpTip": "Gợi ý chụp rõ hơn nếu mờ/thiếu chữ, ngược lại để chuỗi rỗng.",
-  "items": [
-    {
-      "objectName": "Tên gọi chuẩn (kèm tên tiếng Anh / tên khoa học / mã hiệu nếu nhận ra)",
-      "category": "Nhóm / chuyên ngành cụ thể",
-      "confidenceScore": 90,
-      "polygon": [[y1,x1],[y2,x2],[y3,x3],[y4,x4],[y5,x5],[y6,x6],[y7,x7],[y8,x8]],
-      "extractedText": "Chữ, ký hiệu, công thức, mã linh kiện hoặc nhãn đọc được trên đối tượng (nếu không có để chuỗi rỗng).",
-      "shortUse": "1 câu tóm tắt bản chất, công dụng hoặc đáp án cốt lõi.",
-      "uses": ["Công dụng / ý nghĩa / nội dung chính 1", "Ý chính 2"],
-      "howToUse": "Cách sử dụng / hướng dẫn giải / cách xử lý hoặc chăm sóc.",
-      "proInsights": "Kiến thức chuyên sâu theo ngành (nguyên lý hoạt động, thành phần chính, giải thích bản chất, dinh dưỡng hoặc ngữ cảnh).",
-      "safetyNotes": "Lưu ý an toàn, bảo quản hoặc cảnh báo (nếu là thuốc/y tế/nấm lạ/điện áp cao, nhắc rõ thông tin chỉ mang tính tham khảo)."
-    }
-  ]
-}
-Quy tắc bắt buộc:
-- "polygon" phải là mảng 6 đến 12 điểm [y, x] chuẩn hóa từ 0 đến 1000 bám dọc theo đường viền hình dáng thật của đối tượng.
+Quy tắc bắt buộc (trả lời bằng tiếng Việt):
+- Mọi đối tượng trong "items" BẮT BUỘC phải có "box_2d": [ymin, xmin, ymax, xmax] gồm 4 số nguyên chuẩn hóa từ 0 đến 1000 bám sát rìa đối tượng (ymin < ymax, xmin < xmax).
 - Nếu trong ảnh là bài tập, công thức, màn hình code hoặc văn bản: hãy đọc chữ vào "extractedText", tóm tắt đề/lỗi vào "shortUse", nêu hướng dẫn giải chi tiết/cách sửa vào "howToUse" và "proInsights".
+- "followUpTip": để chuỗi rỗng nếu ảnh đã rõ; chỉ điền nếu ảnh mờ/thiếu sáng.
 - Nếu không thấy đối tượng rõ ràng, trả về items là [] và giải thích trong summary.${extra}`;
 }
 
@@ -532,6 +539,7 @@ async function callGeminiVision({
             temperature: fastMode || liveMode ? 0.1 : 0.2,
             maxOutputTokens: liveMode ? 750 : fastMode ? 1200 : 2048,
             responseMimeType: 'application/json',
+            responseSchema: buildAnalysisSchema(liveMode),
           },
         },
       });

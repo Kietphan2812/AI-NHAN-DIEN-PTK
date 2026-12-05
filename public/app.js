@@ -13,7 +13,7 @@ const MAX_HISTORY_ITEMS = 6;
 const LIVE_IDLE_DELAY_MS = 850;
 const LIVE_NO_CHANGE_DELAY_MS = 450;
 const LIVE_FORCE_REFRESH_MS = 12000;
-const LIVE_SCENE_DIFF_THRESHOLD = 3.2;
+const LIVE_SCENE_DIFF_THRESHOLD = 5.0;
 
 const els = {
   statusDot: document.getElementById('statusDot'),
@@ -767,6 +767,18 @@ async function analyzeCurrentImage() {
     updateOverlaySummary(data.result, statusText, false);
     saveToHistory(captured.dataUrl, data.result, meta);
     openResultSheet();
+
+    if (window.RealtimeVision && items.length > 0 && !els.capturedPreview.classList.contains('hidden')) {
+      els.capturedPreview
+        .decode()
+        .catch(() => {})
+        .then(() => window.RealtimeVision.refineItemsWithMagicTouch(els.capturedPreview, items))
+        .then((refined) => {
+          if (refined && state.lastResult === data.result) {
+            renderBoundingBoxes();
+          }
+        });
+    }
   } catch (err) {
     els.resultLoading.classList.add('hidden');
     if (!state.lastResult) {
@@ -1164,7 +1176,9 @@ checkServerHealth();
 renderHistory();
 if (window.RealtimeVision) {
   window.RealtimeVision.initRealtimeDetector((status) => {
-    if (state.liveRunning && status === 'loading') {
+    if (status === 'ready') {
+      window.RealtimeVision.initSegmenter();
+    } else if (state.liveRunning && status === 'loading') {
       els.liveStatusText.textContent = 'Đang tải bộ bám nhanh + AI đa ngành...';
     }
   });
