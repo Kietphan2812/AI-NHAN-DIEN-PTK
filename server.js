@@ -7,10 +7,10 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const FAST_MODEL = 'gemini-3.1-flash-lite';
 const FALLBACK_MODELS = [
-  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
 ];
 const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -104,7 +104,7 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
       ? `\nYêu cầu/câu hỏi riêng của người dùng: "${customPrompt.trim()}". Hãy trả lời trực tiếp và chính xác điểm này.`
       : '';
 
-  const maxItems = fastMode ? 6 : 8;
+  const maxItems = fastMode ? 4 : 8;
   const detailRule = fastMode
     ? 'Giữ mỗi câu trả lời súc tích, đi thẳng vào trọng tâm (1 câu/mục).'
     : 'Giải thích đầy đủ, chuyên sâu theo đúng chuyên ngành.';
@@ -203,6 +203,105 @@ function stripMarkdownFences(text) {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim();
+}
+
+function extractStringField(text, fieldName) {
+  const regex = new RegExp(`"${fieldName}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`);
+  const match = text.match(regex);
+  if (!match) return '';
+  try {
+    return JSON.parse(`"${match[1]}"`);
+  } catch {
+    return match[1];
+  }
+}
+
+function salvageCompleteItemObjects(text) {
+  const itemsStart = text.indexOf('"items"');
+  if (itemsStart === -1) return [];
+  const arrayStart = text.indexOf('[', itemsStart);
+  if (arrayStart === -1) return [];
+
+  const items = [];
+  let inString = false;
+  let escape = false;
+  let depth = 0;
+  let objStart = -1;
+
+  for (let i = arrayStart + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && objStart !== -1) {
+        const slice = text.slice(objStart, i + 1);
+        try {
+          items.push(JSON.parse(slice));
+        } catch {
+          // Ignore malformed partial object
+        }
+        objStart = -1;
+      }
+    } else if (ch === ']' && depth === 0) {
+      break;
+    }
+  }
+  return items;
+}
+
+function parseAnalysisJsonSafely(rawText) {
+  const cleaned = stripMarkdownFences(rawText);
+  try {
+    return normalizeAnalysisPayload(JSON.parse(cleaned));
+  } catch {
+    const items = salvageCompleteItemObjects(cleaned);
+    const detectedDomain = extractStringField(cleaned, 'detectedDomain');
+    const summary = extractStringField(cleaned, 'summary');
+    const followUpTip = extractStringField(cleaned, 'followUpTip');
+
+    if (items.length > 0 || summary || detectedDomain) {
+      return normalizeAnalysisPayload({
+        detectedDomain: detectedDomain || 'Đa lĩnh vực',
+        summary: summary || 'Đã nhận diện nhanh từ khung hình.',
+        followUpTip,
+        items,
+      });
+    }
+
+    const looksLikeBrokenJson = cleaned.startsWith('{') || cleaned.startsWith('[');
+    return {
+      detectedDomain: 'Tổng quát',
+      objectName: looksLikeBrokenJson ? 'Chưa đọc trọn vẹn phản hồi AI' : 'Kết quả phân tích',
+      category: 'Tổng quát',
+      confidence: 'Trung bình',
+      summary: looksLikeBrokenJson
+        ? 'Phản hồi AI bị cắt ngang giữa chừng. Hãy thử quét lại hoặc giữ máy ổn định hơn.'
+        : cleaned,
+      extractedText: '',
+      uses: [],
+      howToUse: '',
+      proInsights: '',
+      safetyNotes: '',
+      followUpTip: '',
+      items: [],
+    };
+  }
 }
 
 function buildDemoResult(customPrompt) {
@@ -357,31 +456,13 @@ async function callGeminiVision({
           ],
           generationConfig: {
             temperature: fastMode ? 0.1 : 0.2,
-            maxOutputTokens: fastMode ? 950 : 1800,
+            maxOutputTokens: fastMode ? 1200 : 2048,
             responseMimeType: 'application/json',
           },
         },
       });
 
-      try {
-        const parsed = JSON.parse(stripMarkdownFences(rawText));
-        return normalizeAnalysisPayload(parsed);
-      } catch {
-        return {
-          detectedDomain: 'Tổng quát',
-          objectName: 'Kết quả phân tích',
-          category: 'Tổng quát',
-          confidence: 'Trung bình',
-          summary: rawText,
-          extractedText: '',
-          uses: [],
-          howToUse: '',
-          proInsights: '',
-          safetyNotes: '',
-          followUpTip: '',
-          items: [],
-        };
-      }
+      return parseAnalysisJsonSafely(rawText);
     },
   });
 }
@@ -639,4 +720,5 @@ module.exports = {
   buildModelCandidates,
   isTransientModelError,
   runWithModelFallback,
+  parseAnalysisJsonSafely,
 };

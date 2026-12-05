@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { createAppServer, runWithModelFallback } = require('./server');
+const { createAppServer, runWithModelFallback, parseAnalysisJsonSafely } = require('./server');
 
 async function withServer(run) {
   const server = createAppServer();
@@ -31,11 +31,11 @@ test('GET / serves index.html and static assets including root with query params
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /AI Object Scanner/);
+    assert.match(html, /AI Omni Scanner/);
 
     const queryRes = await fetch(`${baseUrl}/?fbclid=test123`);
     assert.equal(queryRes.status, 200);
-    assert.match(await queryRes.text(), /AI Object Scanner/);
+    assert.match(await queryRes.text(), /AI Omni Scanner/);
 
     const jsRes = await fetch(`${baseUrl}/app.js`);
     assert.equal(jsRes.status, 200);
@@ -180,4 +180,17 @@ test('runWithModelFallback does not retry on 401 auth failure', async () => {
     /API key not valid/
   );
   assert.deepEqual(tried, ['gemini-3.1-flash-lite']);
+});
+
+test('parseAnalysisJsonSafely salvages truncated JSON without exposing raw braces', () => {
+  const truncated =
+    '{"detectedDomain":"Kỹ thuật","summary":"Bàn làm việc có chuột máy tính.","items":[{"objectName":"Chuột","category":"Điện tử","confidenceScore":92,"box_2d":[10,20,30,40],"shortUse":"Điều khiển con trỏ","uses":["Di chuyển"]},{"objectName":"Bàn phím","shortUse":"Bị cắt giữa ch';
+  const recovered = parseAnalysisJsonSafely(truncated);
+  assert.equal(recovered.detectedDomain, 'Kỹ thuật');
+  assert.equal(recovered.items.length, 1);
+  assert.equal(recovered.items[0].objectName, 'Chuột');
+
+  const completelyBroken = '{"detectedDomain":"Đời sống","sum';
+  const safeFallback = parseAnalysisJsonSafely(completelyBroken);
+  assert.equal(safeFallback.summary.startsWith('{'), false);
 });

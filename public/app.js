@@ -40,13 +40,20 @@ const els = {
   torchBtn: document.getElementById('torchBtn'),
   retakeBtn: document.getElementById('retakeBtn'),
   fileInput: document.getElementById('fileInput'),
+  fileInputPlaceholder: document.getElementById('fileInputPlaceholder'),
   fastModeCheckbox: document.getElementById('fastModeCheckbox'),
   domainChips: document.getElementById('domainChips'),
   customPromptInput: document.getElementById('customPromptInput'),
   liveOverlay: document.getElementById('liveOverlay'),
+  livePulseDot: document.getElementById('livePulseDot'),
   liveStatusText: document.getElementById('liveStatusText'),
   liveObjectText: document.getElementById('liveObjectText'),
   liveUseText: document.getElementById('liveUseText'),
+  openFromOverlayBtn: document.getElementById('openFromOverlayBtn'),
+  resultSheet: document.getElementById('resultSheet'),
+  openSheetBtn: document.getElementById('openSheetBtn'),
+  closeSheetBtn: document.getElementById('closeSheetBtn'),
+  sheetCountBadge: document.getElementById('sheetCountBadge'),
 
   errorBanner: document.getElementById('errorBanner'),
   resultEmpty: document.getElementById('resultEmpty'),
@@ -183,7 +190,7 @@ async function toggleTorch() {
     await track.applyConstraints({ advanced: [{ torch: next }] });
     state.torchOn = next;
     els.torchBtn.classList.toggle('btn-torch-on', next);
-    els.torchBtn.textContent = next ? 'Tắt Flash' : 'Đèn Flash';
+    els.torchBtn.textContent = next ? 'Tắt Flash' : 'Flash';
   } catch {
     showError('Thiết bị hoặc trình duyệt này không hỗ trợ bật đèn Flash.');
   }
@@ -471,7 +478,28 @@ function renderDetectedItemsList(result) {
   });
 }
 
-function selectDetectedItem(idx) {
+function openResultSheet() {
+  els.resultSheet.classList.add('open');
+}
+
+function closeResultSheet() {
+  els.resultSheet.classList.remove('open');
+}
+
+function updateOverlaySummary(result, statusLabel, isLive) {
+  const items = Array.isArray(result.items) ? result.items : [];
+  els.liveOverlay.classList.remove('hidden');
+  els.livePulseDot.classList.toggle('idle', !isLive);
+  els.liveStatusText.textContent = statusLabel;
+  els.liveObjectText.textContent =
+    items.length > 1
+      ? items.map((it) => `#${it.index} ${it.objectName}`).join('  |  ')
+      : result.objectName || 'Không xác định';
+  els.liveUseText.textContent =
+    (result.uses && result.uses[0]) || result.summary || '';
+}
+
+function selectDetectedItem(idx, shouldOpenSheet = true) {
   if (!state.lastResult || !Array.isArray(state.lastResult.items)) return;
   if (idx < 0 || idx >= state.lastResult.items.length) return;
   state.selectedItemIndex = idx;
@@ -479,6 +507,9 @@ function selectDetectedItem(idx) {
   renderSelectedItemDetails(state.lastResult.items[idx], state.lastResult, meta);
   renderDetectedItemsList(state.lastResult);
   renderBoundingBoxes();
+  if (shouldOpenSheet) {
+    openResultSheet();
+  }
 }
 
 function renderResult(result, meta) {
@@ -493,7 +524,12 @@ function renderResult(result, meta) {
   els.followupAnswerBox.textContent = '';
   els.speakBtn.classList.toggle('hidden', !('speechSynthesis' in window));
 
-  const primaryItem = Array.isArray(result.items) && result.items.length > 0 ? result.items[0] : null;
+  const items = Array.isArray(result.items) ? result.items : [];
+  const badgeCount = items.length > 0 ? items.length : 1;
+  els.sheetCountBadge.textContent = String(badgeCount);
+  els.sheetCountBadge.classList.remove('hidden');
+
+  const primaryItem = items.length > 0 ? items[0] : null;
   renderSelectedItemDetails(primaryItem, result, meta);
   renderDetectedItemsList(result);
   renderBoundingBoxes();
@@ -584,6 +620,8 @@ function renderHistory() {
       els.cameraPlaceholder.classList.add('hidden');
       els.retakeBtn.classList.remove('hidden');
       renderResult(entry.result, entry.meta || { mode: 'gemini', model: state.serverModel });
+      updateOverlaySummary(entry.result, `Lịch sử • ${entry.createdAt}`, false);
+      openResultSheet();
     });
 
     els.historyList.appendChild(btn);
@@ -663,11 +701,20 @@ async function analyzeCurrentImage() {
   els.resultContent.classList.add('hidden');
   els.resultLoading.classList.remove('hidden');
 
+  const t0 = performance.now();
   try {
     const data = await requestAnalysis(captured);
     const meta = { mode: data.mode, model: data.model };
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    const items = Array.isArray(data.result.items) ? data.result.items : [];
+    const statusText =
+      items.length > 1
+        ? `Hoàn tất (${secs}s) • ${items.length} đối tượng`
+        : `Hoàn tất (${secs}s)`;
     renderResult(data.result, meta);
+    updateOverlaySummary(data.result, statusText, false);
     saveToHistory(captured.dataUrl, data.result, meta);
+    openResultSheet();
   } catch (err) {
     els.resultLoading.classList.add('hidden');
     if (!state.lastResult) {
@@ -683,8 +730,11 @@ async function analyzeCurrentImage() {
 function stopLiveScan() {
   state.liveRunning = false;
   els.liveScanBtn.classList.remove('active');
-  els.liveScanBtn.textContent = 'Quét tự động (Live)';
-  els.liveOverlay.classList.add('hidden');
+  els.liveScanBtn.textContent = 'Quét Live';
+  els.livePulseDot.classList.add('idle');
+  if (!state.lastResult) {
+    els.liveOverlay.classList.add('hidden');
+  }
   els.scanLaser.classList.add('hidden');
 }
 
@@ -705,9 +755,11 @@ async function startLiveScan() {
   state.liveRunning = true;
   state.lastLiveSignature = null;
   state.lastLiveScanAt = 0;
+  closeResultSheet();
   els.liveScanBtn.classList.add('active');
   els.liveScanBtn.textContent = 'Dừng Live';
   els.liveOverlay.classList.remove('hidden');
+  els.livePulseDot.classList.remove('idle');
   els.liveStatusText.textContent = 'Đang bật quét trực tiếp...';
 
   while (state.liveRunning) {
@@ -743,18 +795,13 @@ async function startLiveScan() {
       state.lastLiveScanAt = Date.now();
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       const items = Array.isArray(data.result.items) ? data.result.items : [];
-      els.liveStatusText.textContent =
+      const liveStatus =
         items.length > 1
-          ? `Quét tự động (${secs}s) • ${items.length} đồ vật`
-          : `Quét tự động (${secs}s)`;
-      els.liveObjectText.textContent =
-        items.length > 1
-          ? items.map((it) => `#${it.index} ${it.objectName}`).join('  |  ')
-          : data.result.objectName || 'Không xác định';
-      els.liveUseText.textContent =
-        (data.result.uses && data.result.uses[0]) || data.result.summary || '';
+          ? `Quét Live (${secs}s) • ${items.length} đối tượng`
+          : `Quét Live (${secs}s)`;
 
       renderResult(data.result, { mode: data.mode, model: data.model });
+      updateOverlaySummary(data.result, liveStatus, true);
       hideError();
     } catch (err) {
       if (!state.liveRunning) break;
@@ -779,6 +826,8 @@ function handleFileUpload(file) {
   if (!file) return;
   stopLiveScan();
   clearBoundingBoxes();
+  closeResultSheet();
+  els.liveOverlay.classList.add('hidden');
   hideError();
   const reader = new FileReader();
   reader.onload = () => {
@@ -893,6 +942,9 @@ async function handleFollowUpSubmit(e) {
 
 els.startCameraBtn.addEventListener('click', startCamera);
 els.torchBtn.addEventListener('click', toggleTorch);
+els.openSheetBtn.addEventListener('click', openResultSheet);
+els.openFromOverlayBtn.addEventListener('click', openResultSheet);
+els.closeSheetBtn.addEventListener('click', closeResultSheet);
 els.followupForm.addEventListener('submit', handleFollowUpSubmit);
 els.liveScanBtn.addEventListener('click', () => {
   if (state.liveRunning) {
@@ -915,6 +967,7 @@ els.switchCameraBtn.addEventListener('click', () => {
 els.retakeBtn.addEventListener('click', () => {
   state.pendingUploadImage = null;
   clearBoundingBoxes();
+  closeResultSheet();
   if (state.stream) {
     els.capturedPreview.classList.add('hidden');
     els.cameraVideo.classList.remove('hidden');
@@ -929,6 +982,12 @@ window.addEventListener('resize', () => {
 });
 
 els.fileInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  handleFileUpload(file);
+  e.target.value = '';
+});
+
+els.fileInputPlaceholder.addEventListener('change', (e) => {
   const file = e.target.files?.[0];
   handleFileUpload(file);
   e.target.value = '';
