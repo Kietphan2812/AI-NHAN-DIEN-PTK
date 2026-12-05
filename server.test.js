@@ -190,6 +190,12 @@ test('parseAnalysisJsonSafely salvages truncated JSON without exposing raw brace
   assert.equal(recovered.items.length, 1);
   assert.equal(recovered.items[0].objectName, 'Chuột');
 
+  const withPoly = parseAnalysisJsonSafely(
+    '{"detectedDomain":"Đời sống","summary":"Cốc nước","items":[{"objectName":"Cốc","category":"Gia dụng","confidenceScore":94,"polygon":[[100,200],[100,400],[350,420],[350,180]],"shortUse":"Đựng nước"}]}'
+  );
+  assert.equal(withPoly.items[0].polygon.length, 4);
+  assert.deepEqual(withPoly.items[0].box_2d, [100, 180, 350, 420]);
+
   const completelyBroken = '{"detectedDomain":"Đời sống","sum';
   const safeFallback = parseAnalysisJsonSafely(completelyBroken);
   assert.equal(safeFallback.summary.startsWith('{'), false);

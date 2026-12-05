@@ -114,6 +114,9 @@ const state = {
   liveRunning: false,
   lastLiveSignature: null,
   lastLiveScanAt: 0,
+  cloudPinnedSignature: null,
+  realtimeRafId: null,
+  lastRealtimeTick: 0,
   torchOn: false,
   domainMode: localStorage.getItem(STORAGE_KEYS.domainMode) || 'auto',
 };
@@ -226,6 +229,9 @@ async function startCamera() {
     els.cameraVideo.classList.remove('hidden');
     els.cameraPlaceholder.classList.add('hidden');
     els.scanBtn.disabled = false;
+    if (window.RealtimeVision) {
+      window.RealtimeVision.initRealtimeDetector();
+    }
     return true;
   } catch (err) {
     els.cameraPlaceholder.classList.remove('hidden');
@@ -329,36 +335,82 @@ function renderBoundingBoxes() {
   const offsetX = (containerW - renderedW) / 2;
   const offsetY = (containerH - renderedH) / 2;
 
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('class', 'contour-svg');
+  svg.setAttribute('viewBox', `0 0 ${containerW} ${containerH}`);
+  els.boxesOverlay.appendChild(svg);
+
+  const placedLabels = [];
+  const minLabelY = 66;
+  const maxLabelY = Math.max(minLabelY + 20, containerH - 210);
+  const maxLabelX = Math.max(8, containerW - 185);
+
+  const activeMediaEl =
+    !els.capturedPreview.classList.contains('hidden') && els.capturedPreview.naturalWidth
+      ? els.capturedPreview
+      : !els.cameraVideo.classList.contains('hidden') && els.cameraVideo.videoWidth
+        ? els.cameraVideo
+        : null;
+
   items.forEach((item, idx) => {
-    if (!Array.isArray(item.box_2d) || item.box_2d.length !== 4) return;
-    const [ymin, xmin, ymax, xmax] = item.box_2d;
-    const left = (xmin / 1000) * renderedW + offsetX;
-    const top = (ymin / 1000) * renderedH + offsetY;
-    const width = ((xmax - xmin) / 1000) * renderedW;
-    const height = ((ymax - ymin) / 1000) * renderedH;
-    if (width < 8 || height < 8) return;
+    let polyNorm = Array.isArray(item.polygon) && item.polygon.length >= 3 ? item.polygon : null;
+    if ((!polyNorm || polyNorm.length <= 5) && item.box_2d && window.RealtimeVision) {
+      polyNorm = activeMediaEl
+        ? window.RealtimeVision.refinePolygon(activeMediaEl, item.box_2d)
+        : window.RealtimeVision.box2dToSmoothOctagon(item.box_2d);
+    }
+    if (!polyNorm || polyNorm.length < 3) return;
+
+    const screenPts = polyNorm.map(([y, x]) => ({
+      x: (x / 1000) * renderedW + offsetX,
+      y: (y / 1000) * renderedH + offsetY,
+    }));
+
+    const pathD = window.RealtimeVision
+      ? window.RealtimeVision.buildSmoothClosedSvgPath(screenPts)
+      : '';
+    if (!pathD) return;
 
     const color = BOX_COLORS[idx % BOX_COLORS.length];
-    const boxBtn = document.createElement('button');
-    boxBtn.type = 'button';
-    boxBtn.className = 'bbox-item' + (idx === state.selectedItemIndex ? ' selected' : '');
-    boxBtn.style.setProperty('--box-color', color);
-    boxBtn.style.left = `${left}px`;
-    boxBtn.style.top = `${top}px`;
-    boxBtn.style.width = `${width}px`;
-    boxBtn.style.height = `${height}px`;
-    boxBtn.title = `#${item.index || idx + 1} ${item.objectName}`;
+    const isSelected = idx === state.selectedItemIndex;
 
-    const label = document.createElement('span');
-    label.className = 'bbox-label' + (top < 26 ? ' inside-top' : '');
+    const pathEl = document.createElementNS(svgNS, 'path');
+    pathEl.setAttribute('d', pathD);
+    pathEl.setAttribute('class', 'contour-path' + (isSelected ? ' selected' : ''));
+    pathEl.style.setProperty('--box-color', color);
+    pathEl.addEventListener('click', () => selectDetectedItem(idx));
+    svg.appendChild(pathEl);
+
+    // Find top-left anchor inside visible screen bounds
+    let anchorX = Infinity;
+    let anchorY = Infinity;
+    for (const pt of screenPts) {
+      if (pt.y < anchorY) anchorY = pt.y;
+      if (pt.x < anchorX) anchorX = pt.x;
+    }
+
+    let labelX = Math.max(8, Math.min(maxLabelX, anchorX));
+    let labelY = Math.max(minLabelY, Math.min(maxLabelY, anchorY - 12));
+
+    // Nudge vertically if overlapping an already-placed label
+    for (const prev of placedLabels) {
+      if (Math.abs(labelX - prev.x) < 130 && Math.abs(labelY - prev.y) < 26) {
+        labelY = Math.min(maxLabelY, prev.y + 28);
+      }
+    }
+    placedLabels.push({ x: labelX, y: labelY });
+
+    const labelBtn = document.createElement('button');
+    labelBtn.type = 'button';
+    labelBtn.className = 'contour-label' + (isSelected ? ' selected' : '');
+    labelBtn.style.setProperty('--box-color', color);
+    labelBtn.style.left = `${labelX}px`;
+    labelBtn.style.top = `${labelY}px`;
     const scorePart = item.confidenceScore ? ` ${item.confidenceScore}%` : '';
-    label.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
-
-    boxBtn.appendChild(label);
-    boxBtn.addEventListener('click', () => {
-      selectDetectedItem(idx);
-    });
-    els.boxesOverlay.appendChild(boxBtn);
+    labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
+    labelBtn.addEventListener('click', () => selectDetectedItem(idx));
+    els.boxesOverlay.appendChild(labelBtn);
   });
 }
 
@@ -654,7 +706,7 @@ function frameDiffScore(sigA, sigB) {
   return total / sigA.length;
 }
 
-async function requestAnalysis(captured) {
+async function requestAnalysis(captured, options = {}) {
   state.lastCapturedImage = captured;
   const settings = getSettings();
   const response = await fetch('/api/analyze', {
@@ -669,6 +721,7 @@ async function requestAnalysis(captured) {
       demoMode: settings.demoMode,
       fastMode: settings.fastMode,
       domainMode: state.domainMode,
+      liveMode: Boolean(options.liveMode),
     }),
   });
 
@@ -729,6 +782,11 @@ async function analyzeCurrentImage() {
 
 function stopLiveScan() {
   state.liveRunning = false;
+  state.cloudPinnedSignature = null;
+  if (state.realtimeRafId) {
+    cancelAnimationFrame(state.realtimeRafId);
+    state.realtimeRafId = null;
+  }
   els.liveScanBtn.classList.remove('active');
   els.liveScanBtn.textContent = 'Quét Live';
   els.livePulseDot.classList.add('idle');
@@ -736,6 +794,62 @@ function stopLiveScan() {
     els.liveOverlay.classList.add('hidden');
   }
   els.scanLaser.classList.add('hidden');
+}
+
+function startRealtimeContourLoop() {
+  if (!window.RealtimeVision) return;
+  window.RealtimeVision.initRealtimeDetector();
+
+  const tick = (now) => {
+    if (!state.liveRunning) return;
+    state.realtimeRafId = requestAnimationFrame(tick);
+
+    if (now - state.lastRealtimeTick < 75) return;
+    state.lastRealtimeTick = now;
+
+    if (els.resultSheet.classList.contains('open')) return;
+    const video = els.cameraVideo;
+    if (!video.videoWidth || !video.videoHeight || video.classList.contains('hidden')) return;
+
+    // If camera panned noticeably since last Cloud AI snapshot, unpin cloud overlay immediately
+    const currentSig = computeFrameSignature();
+    if (state.cloudPinnedSignature) {
+      const moved = frameDiffScore(currentSig, state.cloudPinnedSignature);
+      if (moved >= LIVE_SCENE_DIFF_THRESHOLD) {
+        state.cloudPinnedSignature = null;
+      } else {
+        return; // Keep rich Gemini Omni result while holding steady
+      }
+    }
+
+    const items = window.RealtimeVision.detectFrameWithContours(video, now);
+    if (items.length === 0) return;
+
+    state.lastSourceSize = { width: video.videoWidth, height: video.videoHeight };
+    const realtimeResult = {
+      detectedDomain: 'Nhận diện tức thì',
+      objectName: items[0].objectName,
+      category: items[0].category,
+      confidence: items[0].confidence,
+      summary: items.map((it) => `#${it.index} ${it.objectName}`).join(' • '),
+      extractedText: '',
+      uses: items[0].uses,
+      howToUse: '',
+      proInsights: '',
+      safetyNotes: '',
+      followUpTip: '',
+      items,
+    };
+
+    renderResult(realtimeResult, { mode: 'realtime', model: 'Edge AI tức thì' });
+    updateOverlaySummary(
+      realtimeResult,
+      `Tức thì • ${items.length} đối tượng (đang đồng bộ AI đa ngành...)`,
+      true
+    );
+  };
+
+  state.realtimeRafId = requestAnimationFrame(tick);
 }
 
 async function startLiveScan() {
@@ -754,16 +868,19 @@ async function startLiveScan() {
 
   state.liveRunning = true;
   state.lastLiveSignature = null;
+  state.cloudPinnedSignature = null;
   state.lastLiveScanAt = 0;
   closeResultSheet();
   els.liveScanBtn.classList.add('active');
   els.liveScanBtn.textContent = 'Dừng Live';
   els.liveOverlay.classList.remove('hidden');
   els.livePulseDot.classList.remove('idle');
-  els.liveStatusText.textContent = 'Đang bật quét trực tiếp...';
+  els.liveStatusText.textContent = 'Đang bật quét tức thì + AI đa lĩnh vực...';
+
+  startRealtimeContourLoop();
 
   while (state.liveRunning) {
-    if (!els.cameraVideo.videoWidth) {
+    if (!els.cameraVideo.videoWidth || els.resultSheet.classList.contains('open')) {
       await sleep(350);
       continue;
     }
@@ -773,39 +890,43 @@ async function startLiveScan() {
     const elapsed = Date.now() - state.lastLiveScanAt;
 
     if (state.lastLiveSignature && diff < LIVE_SCENE_DIFF_THRESHOLD && elapsed < LIVE_FORCE_REFRESH_MS) {
-      els.liveStatusText.textContent = 'Giữ ổn định — lia máy sang vật khác để quét tiếp';
       await sleep(LIVE_NO_CHANGE_DELAY_MS);
       continue;
     }
 
     const t0 = performance.now();
     els.scanLaser.classList.remove('hidden');
-    els.liveStatusText.textContent = 'Đang nhận diện...';
 
     try {
-      const captured = captureLiveVideoFrame(getSettings().fastMode);
+      const captured = captureLiveVideoFrame(true);
       state.lastSourceSize = {
         width: els.cameraVideo.videoWidth,
         height: els.cameraVideo.videoHeight,
       };
-      const data = await requestAnalysis(captured);
+      const data = await requestAnalysis(captured, { liveMode: true });
       if (!state.liveRunning) break;
 
       state.lastLiveSignature = sig;
       state.lastLiveScanAt = Date.now();
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       const items = Array.isArray(data.result.items) ? data.result.items : [];
-      const liveStatus =
-        items.length > 1
-          ? `Quét Live (${secs}s) • ${items.length} đối tượng`
-          : `Quét Live (${secs}s)`;
 
-      renderResult(data.result, { mode: data.mode, model: data.model });
-      updateOverlaySummary(data.result, liveStatus, true);
+      // Only overwrite screen if user hasn't already panned away mid-request
+      const postSig = computeFrameSignature();
+      const pannedMidFlight = frameDiffScore(postSig, sig) >= LIVE_SCENE_DIFF_THRESHOLD * 1.4;
+      if (!pannedMidFlight) {
+        state.cloudPinnedSignature = postSig;
+        const liveStatus =
+          items.length > 1
+            ? `AI đa ngành (${secs}s) • ${items.length} đối tượng`
+            : `AI đa ngành (${secs}s)`;
+        renderResult(data.result, { mode: data.mode, model: data.model });
+        updateOverlaySummary(data.result, liveStatus, true);
+      }
       hideError();
     } catch (err) {
       if (!state.liveRunning) break;
-      els.liveStatusText.textContent = 'Tạm lỗi kết nối, đang thử lại...';
+      els.liveStatusText.textContent = 'Tạm lỗi kết nối, vẫn đang bám khung tức thì...';
       showError(err.message);
       if (err.message && err.message.includes('GEMINI_API_KEY')) {
         stopLiveScan();

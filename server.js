@@ -97,12 +97,31 @@ const DOMAIN_PRESETS = {
   text: 'Đọc chữ (OCR), dịch ngoại ngữ, giải thích biển báo, nhãn mác & tài liệu',
 };
 
-function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto') {
+function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto', liveMode = false) {
   const domainHint = DOMAIN_PRESETS[domainMode] || DOMAIN_PRESETS.auto;
   const extra =
     typeof customPrompt === 'string' && customPrompt.trim()
       ? `\nYêu cầu/câu hỏi riêng của người dùng: "${customPrompt.trim()}". Hãy trả lời trực tiếp và chính xác điểm này.`
       : '';
+
+  if (liveMode) {
+    return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 4 đối tượng/vùng nổi bật nhất trong ảnh. Trả lời JSON thuần ngắn gọn tiếng Việt:
+{
+  "detectedDomain": "Tên lĩnh vực",
+  "summary": "1 câu tóm tắt thật ngắn.",
+  "items": [
+    {
+      "objectName": "Tên tiếng Việt (kèm tiếng Anh ngắn)",
+      "category": "Loại",
+      "confidenceScore": 92,
+      "polygon": [[y1,x1],[y2,x2],[y3,x3],[y4,x4],[y5,x5],[y6,x6],[y7,x7],[y8,x8]],
+      "shortUse": "1 câu công dụng/ý nghĩa cốt lõi.",
+      "uses": ["Công dụng 1", "Công dụng 2"]
+    }
+  ]
+}
+"polygon" gồm 6-12 điểm [y, x] (0-1000) chạy men theo đúng đường viền thật của vật thể (không vẽ khung chữ nhật thô).${extra}`;
+  }
 
   const maxItems = fastMode ? 4 : 8;
   const detailRule = fastMode
@@ -122,7 +141,7 @@ Trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần hợp 
       "objectName": "Tên gọi chuẩn (kèm tên tiếng Anh / tên khoa học / mã hiệu nếu nhận ra)",
       "category": "Nhóm / chuyên ngành cụ thể",
       "confidenceScore": 90,
-      "box_2d": [ymin, xmin, ymax, xmax],
+      "polygon": [[y1,x1],[y2,x2],[y3,x3],[y4,x4],[y5,x5],[y6,x6],[y7,x7],[y8,x8]],
       "extractedText": "Chữ, ký hiệu, công thức, mã linh kiện hoặc nhãn đọc được trên đối tượng (nếu không có để chuỗi rỗng).",
       "shortUse": "1 câu tóm tắt bản chất, công dụng hoặc đáp án cốt lõi.",
       "uses": ["Công dụng / ý nghĩa / nội dung chính 1", "Ý chính 2"],
@@ -133,7 +152,7 @@ Trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần hợp 
   ]
 }
 Quy tắc bắt buộc:
-- "box_2d" phải là mảng 4 số nguyên [ymin, xmin, ymax, xmax] chuẩn hóa từ 0 đến 1000 theo đúng vị trí đối tượng trong ảnh (ymin < ymax, xmin < xmax).
+- "polygon" phải là mảng 6 đến 12 điểm [y, x] chuẩn hóa từ 0 đến 1000 bám dọc theo đường viền hình dáng thật của đối tượng.
 - Nếu trong ảnh là bài tập, công thức, màn hình code hoặc văn bản: hãy đọc chữ vào "extractedText", tóm tắt đề/lỗi vào "shortUse", nêu hướng dẫn giải chi tiết/cách sửa vào "howToUse" và "proInsights".
 - Nếu không thấy đối tượng rõ ràng, trả về items là [] và giải thích trong summary.${extra}`;
 }
@@ -143,6 +162,35 @@ function normalizeBox2d(rawBox) {
   const nums = rawBox.map((n) => Math.max(0, Math.min(1000, Math.round(Number(n)))));
   if (nums.some((n) => Number.isNaN(n))) return null;
   const [ymin, xmin, ymax, xmax] = nums;
+  if (ymax <= ymin || xmax <= xmin) return null;
+  return [ymin, xmin, ymax, xmax];
+}
+
+function normalizePolygon(rawPoly) {
+  if (!Array.isArray(rawPoly) || rawPoly.length < 3) return null;
+  const pts = [];
+  for (const pt of rawPoly) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const y = Math.max(0, Math.min(1000, Math.round(Number(pt[0]))));
+    const x = Math.max(0, Math.min(1000, Math.round(Number(pt[1]))));
+    if (Number.isNaN(y) || Number.isNaN(x)) continue;
+    pts.push([y, x]);
+  }
+  return pts.length >= 3 ? pts : null;
+}
+
+function polygonToBox2d(polygon) {
+  if (!polygon || polygon.length < 3) return null;
+  let ymin = 1000;
+  let xmin = 1000;
+  let ymax = 0;
+  let xmax = 0;
+  for (const [y, x] of polygon) {
+    if (y < ymin) ymin = y;
+    if (x < xmin) xmin = x;
+    if (y > ymax) ymax = y;
+    if (x > xmax) xmax = x;
+  }
   if (ymax <= ymin || xmax <= xmin) return null;
   return [ymin, xmin, ymax, xmax];
 }
@@ -164,13 +212,16 @@ function normalizeAnalysisPayload(parsed) {
         ? Math.max(1, Math.min(99, Math.round(scoreNum)))
         : 85;
       const uses = Array.isArray(item.uses) ? item.uses.filter(Boolean) : [];
+      const polygon = normalizePolygon(item.polygon);
+      const box2d = normalizeBox2d(item.box_2d) || polygonToBox2d(polygon);
       return {
         index: idx + 1,
         objectName: item.objectName || `Đồ vật #${idx + 1}`,
         category: item.category || 'Đồ vật',
         confidenceScore,
         confidence: confidenceLabelFromScore(confidenceScore),
-        box_2d: normalizeBox2d(item.box_2d),
+        box_2d: box2d,
+        polygon,
         extractedText: typeof item.extractedText === 'string' ? item.extractedText.trim() : '',
         shortUse: item.shortUse || uses[0] || '',
         uses,
@@ -319,7 +370,16 @@ function buildDemoResult(customPrompt) {
         objectName: 'Đồ vật mẫu số 1 (Demo)',
         category: 'Thiết bị / Đời sống',
         confidenceScore: 91,
-        box_2d: [160, 140, 620, 560],
+        polygon: [
+          [180, 260],
+          [165, 420],
+          [240, 540],
+          [440, 560],
+          [600, 460],
+          [620, 270],
+          [500, 150],
+          [290, 150],
+        ],
         extractedText: 'DEMO-01',
         shortUse: 'Minh họa khung nhận diện số #1 và công dụng chính.',
         uses: [
@@ -334,7 +394,15 @@ function buildDemoResult(customPrompt) {
         objectName: 'Nội dung mẫu số 2 (Demo)',
         category: 'Học tập / Tài liệu',
         confidenceScore: 84,
-        box_2d: [380, 580, 820, 890],
+        polygon: [
+          [400, 660],
+          [380, 810],
+          [490, 890],
+          [730, 880],
+          [820, 740],
+          [790, 600],
+          [590, 570],
+        ],
         extractedText: '',
         shortUse: 'Minh họa nhận diện nhiều đối tượng khác lĩnh vực trong cùng 1 khung hình.',
         uses: ['Hiển thị song song nhiều đối tượng', 'Có thể hỏi nối tiếp ngay bên dưới kết quả'],
@@ -433,6 +501,7 @@ async function callGeminiVision({
   customPrompt,
   fastMode = false,
   domainMode = 'auto',
+  liveMode = false,
 }) {
   return runWithModelFallback({
     primaryModel: model,
@@ -444,7 +513,7 @@ async function callGeminiVision({
           contents: [
             {
               parts: [
-                { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode) },
+                { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode, liveMode) },
                 {
                   inline_data: {
                     mime_type: mimeType,
@@ -455,8 +524,8 @@ async function callGeminiVision({
             },
           ],
           generationConfig: {
-            temperature: fastMode ? 0.1 : 0.2,
-            maxOutputTokens: fastMode ? 1200 : 2048,
+            temperature: fastMode || liveMode ? 0.1 : 0.2,
+            maxOutputTokens: liveMode ? 750 : fastMode ? 1200 : 2048,
             responseMimeType: 'application/json',
           },
         },
@@ -560,6 +629,7 @@ function createAppServer() {
           demoMode,
           fastMode,
           domainMode,
+          liveMode,
         } = body;
 
         if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -606,6 +676,7 @@ function createAppServer() {
           customPrompt,
           fastMode: useFastMode,
           domainMode: typeof domainMode === 'string' ? domainMode : 'auto',
+          liveMode: Boolean(liveMode),
         });
 
         sendJson(res, 200, {
