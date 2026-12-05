@@ -1,0 +1,13 @@
+{
+  "name": "ai-object-scanner",
+  "version": "1.0.0",
+  "description": "Web AI quet do vat bang camera va phan tich ten, cong dung voi Gemini API",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

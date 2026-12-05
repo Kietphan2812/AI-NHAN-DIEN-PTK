@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Object Scanner — Quét &amp; Phân Tích Đồ Vật</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">◉</div>
+          <div>
+            <h1>AI Object Scanner</h1>
+            <p class="subtitle">Quét đồ vật bằng camera để biết tên gì &amp; dùng làm gì</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="statusBadge" class="status-pill">Đang kiểm tra...</span>
+          <button id="openSettingsBtn" type="button" class="btn btn-secondary">
+            Cài đặt AI
+          </button>
+        </div>
+      </header>
+
+      <main class="main-grid">
+        <section class="card scanner-card">
+          <div class="viewport-wrapper" id="viewportWrapper">
+            <video id="cameraVideo" autoplay playsinline muted></video>
+            <img id="capturedPreview" alt="Ảnh đồ vật đã chụp" class="hidden" />
+
+            <div class="viewfinder" aria-hidden="true">
+              <span class="corner tl"></span>
+              <span class="corner tr"></span>
+              <span class="corner bl"></span>
+              <span class="corner br"></span>
+              <div id="scanLaser" class="scan-laser hidden"></div>
+            </div>
+
+            <div id="cameraPlaceholder" class="camera-placeholder">
+              <p id="cameraMessage">
+                Nhấn <strong>Bật Camera</strong> hoặc chọn một bức ảnh đồ vật để bắt đầu phân tích.
+              </p>
+              <button id="startCameraBtn" type="button" class="btn btn-primary">
+                Bật Camera
+              </button>
+            </div>
+          </div>
+
+          <div class="controls-bar">
+            <button id="scanBtn" type="button" class="btn btn-primary btn-large" disabled>
+              Quét &amp; Phân tích
+            </button>
+            <button id="switchCameraBtn" type="button" class="btn btn-secondary" title="Đổi camera trước/sau">
+              Đổi Camera
+            </button>
+            <button id="retakeBtn" type="button" class="btn btn-secondary hidden">
+              Mở lại Camera
+            </button>
+            <label class="btn btn-secondary file-upload-btn">
+              Tải ảnh lên
+              <input id="fileInput" type="file" accept="image/*" hidden />
+            </label>
+          </div>
+
+          <div class="prompt-row">
+            <label for="customPromptInput" class="prompt-label">Câu hỏi thêm (tuỳ chọn)</label>
+            <input
+              id="customPromptInput"
+              type="text"
+              placeholder="Ví dụ: Đồ vật này dùng trong trường hợp nào? Nút màu đỏ để làm gì?"
+            />
+          </div>
+        </section>
+
+        <section class="card result-card">
+          <div class="result-header">
+            <h2>Kết quả phân tích</h2>
+            <button id="speakBtn" type="button" class="btn btn-ghost hidden" title="Đọc kết quả bằng giọng nói">
+              Đọc kết quả
+            </button>
+          </div>
+
+          <div id="errorBanner" class="alert alert-error hidden"></div>
+
+          <div id="resultEmpty" class="result-empty">
+            <p>Đưa đồ vật vào giữa khung hình rồi nhấn <strong>Quét &amp; Phân tích</strong>.</p>
+            <ul>
+              <li>Hỗ trợ camera trước/sau trên điện thoại &amp; webcam máy tính.</li>
+              <li>Có thể tải ảnh có sẵn từ máy nếu không dùng camera.</li>
+              <li>Chưa có API key? Bạn có thể bật <strong>Chế độ Demo</strong> trong Cài đặt.</li>
+            </ul>
+          </div>
+
+          <div id="resultLoading" class="result-loading hidden">
+            <div class="spinner"></div>
+            <p>AI đang quan sát và phân tích đồ vật...</p>
+          </div>
+
+          <article id="resultContent" class="result-content hidden">
+            <div class="badges-row">
+              <span id="resCategory" class="badge badge-category"></span>
+              <span id="resConfidence" class="badge badge-confidence"></span>
+              <span id="resMode" class="badge badge-mode"></span>
+            </div>
+
+            <h3 id="resObjectName" class="object-title"></h3>
+            <p id="resSummary" class="object-summary"></p>
+
+            <div class="info-block">
+              <h4>Dùng để làm gì?</h4>
+              <ul id="resUses" class="uses-list"></ul>
+            </div>
+
+            <div id="howToUseBlock" class="info-block">
+              <h4>Cách sử dụng cơ bản</h4>
+              <p id="resHowToUse"></p>
+            </div>
+
+            <div id="safetyBlock" class="info-block">
+              <h4>Lưu ý an toàn &amp; bảo quản</h4>
+              <p id="resSafety"></p>
+            </div>
+
+            <div id="tipBlock" class="alert alert-tip hidden">
+              <strong>Mẹo chụp nét hơn:</strong> <span id="resTip"></span>
+            </div>
+          </article>
+
+          <div class="history-section">
+            <div class="history-header">
+              <h3>Lịch sử quét gần đây</h3>
+              <button id="clearHistoryBtn" type="button" class="btn btn-ghost btn-sm hidden">
+                Xoá lịch sử
+              </button>
+            </div>
+            <div id="historyList" class="history-list">
+              <p class="history-empty">Chưa có lượt quét nào.</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="settingsDialog" class="settings-dialog">
+      <form method="dialog" class="settings-form" id="settingsForm">
+        <div class="dialog-header">
+          <h3>Cài đặt AI</h3>
+          <button type="button" id="closeSettingsBtn" class="btn btn-ghost btn-sm">Đóng</button>
+        </div>
+
+        <label class="field">
+          <span>Gemini API Key (tuỳ chọn nếu server đã có .env)</span>
+          <input
+            id="apiKeyInput"
+            type="password"
+            autocomplete="off"
+            placeholder="AQ... hoặc AIza..."
+          />
+          <small>Key chỉ lưu tạm trong phiên trình duyệt hiện tại (sessionStorage).</small>
+        </label>
+
+        <label class="field">
+          <span>Model Gemini</span>
+          <input
+            id="modelInput"
+            type="text"
+            value="gemini-3.8-flash"
+            placeholder="gemini-3.8-flash"
+          />
+        </label>
+
+        <label class="checkbox-field">
+          <input id="demoModeCheckbox" type="checkbox" />
+          <span>Bật Chế độ Demo (trả về dữ liệu mẫu, không gọi API thật)</span>
+        </label>
+
+        <div class="dialog-actions">
+          <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
+        </div>
+      </form>
+    </dialog>
+
+    <canvas id="captureCanvas" class="hidden"></canvas>
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,103 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { createAppServer } = require('./server');
+
+async function withServer(run) {
+  const server = createAppServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  try {
+    await run(baseUrl, address.port);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test('GET /api/health returns service status and default model', async () => {
+  await withServer(async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(typeof body.hasServerApiKey, 'boolean');
+    assert.ok(body.model);
+  });
+});
+
+test('GET / serves index.html and static assets', async () => {
+  await withServer(async (baseUrl) => {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /AI Object Scanner/);
+
+    const jsRes = await fetch(`${baseUrl}/app.js`);
+    assert.equal(jsRes.status, 200);
+  });
+});
+
+test('GET path traversal outside public directory is blocked', async () => {
+  await withServer(async (_baseUrl, port) => {
+    const statusCode = await new Promise((resolve, reject) => {
+      const req = http.get({ host: '127.0.0.1', port, path: '/../server.js' }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+    });
+    assert.equal(statusCode, 403);
+  });
+});
+
+test('POST /api/analyze validates missing imageBase64 and missing API key', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+
+  try {
+    await withServer(async (baseUrl) => {
+      const missingImg = await fetch(`${baseUrl}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(missingImg.status, 400);
+
+      const missingKey = await fetch(`${baseUrl}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/jpeg' }),
+      });
+      assert.equal(missingKey.status, 400);
+      const keyBody = await missingKey.json();
+      assert.equal(keyBody.code, 'MISSING_API_KEY');
+    });
+  } finally {
+    if (prevKey !== undefined) {
+      process.env.GEMINI_API_KEY = prevKey;
+    }
+  }
+});
+
+test('POST /api/analyze supports demoMode simulation', async () => {
+  await withServer(async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: 'AAAA',
+        mimeType: 'image/jpeg',
+        customPrompt: 'Nút này dùng làm gì?',
+        demoMode: true,
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.mode, 'demo');
+    assert.ok(body.result.objectName);
+    assert.ok(Array.isArray(body.result.uses));
+    assert.ok(body.result.uses.length > 0);
+  });
+});
