@@ -4,15 +4,21 @@ const path = require('node:path');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
-const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
-const FAST_MODEL = 'gemini-3.1-flash-lite';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+const FAST_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_MODELS = [
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
+  'gemini-3.7-flash',
+  'gemini-3.1-flash-lite',
   'gemini-3.5-flash',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
 ];
 const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+const TRANSIENT_COOLDOWN_MS = 60 * 1000;
+const modelCooldowns = new Map();
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const MIME_TYPES = {
@@ -108,10 +114,10 @@ function buildAnalysisSchema(liveMode) {
     confidenceScore: { type: 'INTEGER' },
     box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
     shortUse: { type: 'STRING' },
-    uses: { type: 'ARRAY', items: { type: 'STRING' } },
   };
 
   if (!liveMode) {
+    itemProperties.uses = { type: 'ARRAY', items: { type: 'STRING' } };
     itemProperties.extractedText = { type: 'STRING' };
     itemProperties.howToUse = { type: 'STRING' };
     itemProperties.proInsights = { type: 'STRING' };
@@ -145,7 +151,7 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
       : '';
 
   if (liveMode) {
-    return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 4 đối tượng/vùng nổi bật nhất trong ảnh. Trả lời JSON ngắn gọn tiếng Việt.
+    return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 3 đối tượng nổi bật nhất trong ảnh. Trả lời JSON ngắn gọn tiếng Việt.
 BẮT BUỘC: mọi phần tử trong "items" phải có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên chuẩn hóa 0-1000 bám sát vật thể, ymin < ymax, xmin < xmax).${extra}`;
   }
 
@@ -443,18 +449,52 @@ function isTransientModelError(err) {
   return /high demand|overloaded|try again|unavailable|resource exhausted|rate limit|quota/i.test(msg);
 }
 
-async function runWithModelFallback({ primaryModel, run }) {
-  const candidates = buildModelCandidates(primaryModel);
+function resetModelCooldowns(cooldownMap = modelCooldowns) {
+  cooldownMap.clear();
+}
+
+function isQuotaExhaustedError(err) {
+  if (!err) return false;
+  if (err.upstreamStatus === 429) return true;
+  return /resource exhausted|rate limit|quota/i.test(String(err.message || ''));
+}
+
+function orderCandidatesByCooldown(candidates, cooldownMap = modelCooldowns, now = Date.now()) {
+  const fresh = [];
+  const cooled = [];
+  for (const candidate of candidates) {
+    const until = cooldownMap.get(candidate) || 0;
+    if (until > now) {
+      cooled.push(candidate);
+    } else {
+      if (until) cooldownMap.delete(candidate);
+      fresh.push(candidate);
+    }
+  }
+  return fresh.length > 0 ? fresh : cooled;
+}
+
+async function runWithModelFallback({
+  primaryModel,
+  run,
+  cooldownMap = modelCooldowns,
+  nowFn = Date.now,
+}) {
+  const rawCandidates = buildModelCandidates(primaryModel);
+  const candidates = orderCandidatesByCooldown(rawCandidates, cooldownMap, nowFn());
   let lastTransientErr = null;
 
   for (const candidateModel of candidates) {
     try {
       const data = await run(candidateModel);
+      cooldownMap.delete(candidateModel);
       return { data, usedModel: candidateModel };
     } catch (err) {
       if (!isTransientModelError(err)) {
         throw err;
       }
+      const duration = isQuotaExhaustedError(err) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS;
+      cooldownMap.set(candidateModel, nowFn() + duration);
       lastTransientErr = err;
     }
   }
@@ -537,9 +577,10 @@ async function callGeminiVision({
           ],
           generationConfig: {
             temperature: fastMode || liveMode ? 0.1 : 0.2,
-            maxOutputTokens: liveMode ? 750 : fastMode ? 1200 : 2048,
+            maxOutputTokens: liveMode ? 450 : fastMode ? 1000 : 2048,
             responseMimeType: 'application/json',
             responseSchema: buildAnalysisSchema(liveMode),
+            ...(liveMode ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}),
           },
         },
       });
@@ -804,5 +845,6 @@ module.exports = {
   buildModelCandidates,
   isTransientModelError,
   runWithModelFallback,
+  resetModelCooldowns,
   parseAnalysisJsonSafely,
 };

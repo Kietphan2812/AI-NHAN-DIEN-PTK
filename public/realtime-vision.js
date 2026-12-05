@@ -4,7 +4,7 @@
   const MEDIAPIPE_BUNDLE_URL =
     'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
   const EFFICIENTDET_MODEL_URL =
-    'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite';
+    'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite';
 
   const COCO_VI_MAP = {
     person: ['Người', 'Con người', 'Chủ thể trong khung hình.'],
@@ -70,21 +70,12 @@
       try {
         const visionPkg = await import(MEDIAPIPE_BUNDLE_URL);
         const fileset = await visionPkg.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
-        try {
-          detectorInstance = await visionPkg.ObjectDetector.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: EFFICIENTDET_MODEL_URL, delegate: 'GPU' },
-            runningMode: 'VIDEO',
-            scoreThreshold: 0.36,
-            maxResults: 6,
-          });
-        } catch {
-          detectorInstance = await visionPkg.ObjectDetector.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: EFFICIENTDET_MODEL_URL, delegate: 'CPU' },
-            runningMode: 'VIDEO',
-            scoreThreshold: 0.36,
-            maxResults: 6,
-          });
-        }
+        detectorInstance = await visionPkg.ObjectDetector.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: EFFICIENTDET_MODEL_URL, delegate: 'CPU' },
+          runningMode: 'VIDEO',
+          scoreThreshold: 0.36,
+          maxResults: 6,
+        });
         detectorStatus = 'ready';
         if (onStatusChange) onStatusChange('ready');
         return detectorInstance;

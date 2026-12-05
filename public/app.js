@@ -10,10 +10,12 @@ const STORAGE_KEYS = {
 const MAX_IMAGE_DIM = 1024;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
-const LIVE_IDLE_DELAY_MS = 300;
+const LIVE_IMAGE_DIM = 448;
+const LIVE_IDLE_DELAY_MS = 1100;
 const LIVE_NO_CHANGE_DELAY_MS = 250;
-const LIVE_FORCE_REFRESH_MS = 8500;
-const LIVE_SCENE_DIFF_THRESHOLD = 6.5;
+const LIVE_FORCE_REFRESH_MS = 15000;
+const LIVE_SCENE_DIFF_THRESHOLD = 9.0;
+const LIVE_MIDFLIGHT_PAN_THRESHOLD = 24;
 
 const els = {
   statusDot: document.getElementById('statusDot'),
@@ -106,7 +108,7 @@ const state = {
   stream: null,
   facingMode: 'environment',
   hasServerApiKey: false,
-  serverModel: 'gemini-3.1-flash-lite',
+  serverModel: 'gemini-3.5-flash-lite',
   pendingUploadImage: null, // { base64, mimeType, dataUrl } when user picks a file
   lastCapturedImage: null,
   lastResult: null,
@@ -266,16 +268,18 @@ function resizeCanvasFromSource(sourceWidth, sourceHeight, drawFn, options = {})
   return { base64, mimeType: 'image/jpeg', dataUrl, width: targetWidth, height: targetHeight };
 }
 
-function captureLiveVideoFrame(fastMode) {
+function captureLiveVideoFrame(fastMode, maxDimOverride, qualityOverride) {
   const video = els.cameraVideo;
   if (!video.videoWidth || !video.videoHeight) {
     throw new Error('Camera chưa sẵn sàng.');
   }
+  const maxDim = maxDimOverride || (fastMode ? FAST_IMAGE_DIM : MAX_IMAGE_DIM);
+  const quality = qualityOverride || (fastMode ? 0.72 : 0.85);
   return resizeCanvasFromSource(
     video.videoWidth,
     video.videoHeight,
     (ctx, w, h) => ctx.drawImage(video, 0, 0, w, h),
-    fastMode ? { maxDim: FAST_IMAGE_DIM, quality: 0.72 } : { maxDim: MAX_IMAGE_DIM, quality: 0.85 }
+    { maxDim, quality }
   );
 }
 
@@ -905,7 +909,7 @@ async function startLiveScan() {
     els.scanLaser.classList.remove('hidden');
 
     try {
-      const captured = captureLiveVideoFrame(true);
+      const captured = captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.62);
       state.lastSourceSize = {
         width: els.cameraVideo.videoWidth,
         height: els.cameraVideo.videoHeight,
@@ -920,7 +924,7 @@ async function startLiveScan() {
 
       // Only overwrite screen if user hasn't already panned away mid-request
       const postSig = computeFrameSignature();
-      const pannedMidFlight = frameDiffScore(postSig, sig) >= LIVE_SCENE_DIFF_THRESHOLD * 1.4;
+      const pannedMidFlight = frameDiffScore(postSig, sig) >= LIVE_MIDFLIGHT_PAN_THRESHOLD;
       if (!pannedMidFlight) {
         state.cloudPinnedSignature = postSig;
         const liveStatus =

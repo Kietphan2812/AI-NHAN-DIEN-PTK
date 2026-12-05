@@ -1,7 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { createAppServer, runWithModelFallback, parseAnalysisJsonSafely } = require('./server');
+const {
+  createAppServer,
+  runWithModelFallback,
+  resetModelCooldowns,
+  parseAnalysisJsonSafely,
+} = require('./server');
 
 async function withServer(run) {
   const server = createAppServer();
@@ -141,6 +146,7 @@ test('POST /api/followup validates question and supports demoMode', async () => 
 });
 
 test('runWithModelFallback switches model on transient high-demand errors', async () => {
+  resetModelCooldowns();
   const tried = [];
   const { data, usedModel } = await runWithModelFallback({
     primaryModel: 'gemini-3.1-flash-lite',
@@ -164,6 +170,7 @@ test('runWithModelFallback switches model on transient high-demand errors', asyn
 });
 
 test('runWithModelFallback does not retry on 401 auth failure', async () => {
+  resetModelCooldowns();
   const tried = [];
   await assert.rejects(
     () =>
@@ -180,6 +187,62 @@ test('runWithModelFallback does not retry on 401 auth failure', async () => {
     /API key not valid/
   );
   assert.deepEqual(tried, ['gemini-3.1-flash-lite']);
+});
+
+test('runWithModelFallback cools down 429 quota-exhausted models and skips them on next calls', async () => {
+  const cooldownMap = new Map();
+  let fakeNow = 1_000_000;
+  const firstTried = [];
+
+  const first = await runWithModelFallback({
+    primaryModel: 'gemini-3.1-flash-lite',
+    cooldownMap,
+    nowFn: () => fakeNow,
+    run: async (model) => {
+      firstTried.push(model);
+      if (model === 'gemini-3.1-flash-lite') {
+        const err = new Error('Quota exceeded');
+        err.upstreamStatus = 429;
+        throw err;
+      }
+      return { hit: model };
+    },
+  });
+
+  assert.deepEqual(firstTried, ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']);
+  assert.equal(first.usedModel, 'gemini-3.5-flash-lite');
+
+  // 10 seconds later: 3.1-flash-lite is skipped immediately
+  fakeNow += 10_000;
+  const secondTried = [];
+  const second = await runWithModelFallback({
+    primaryModel: 'gemini-3.1-flash-lite',
+    cooldownMap,
+    nowFn: () => fakeNow,
+    run: async (model) => {
+      secondTried.push(model);
+      return { hit: model };
+    },
+  });
+
+  assert.deepEqual(secondTried, ['gemini-3.5-flash-lite']);
+  assert.equal(second.usedModel, 'gemini-3.5-flash-lite');
+
+  // After 11 minutes (> 10 min quota cooldown): primary model is tried again
+  fakeNow += 11 * 60 * 1000;
+  const thirdTried = [];
+  const third = await runWithModelFallback({
+    primaryModel: 'gemini-3.1-flash-lite',
+    cooldownMap,
+    nowFn: () => fakeNow,
+    run: async (model) => {
+      thirdTried.push(model);
+      return { hit: model };
+    },
+  });
+
+  assert.deepEqual(thirdTried, ['gemini-3.1-flash-lite']);
+  assert.equal(third.usedModel, 'gemini-3.1-flash-lite');
 });
 
 test('parseAnalysisJsonSafely salvages truncated JSON without exposing raw braces', () => {
