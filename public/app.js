@@ -336,67 +336,48 @@ function renderBoundingBoxes() {
   const offsetX = (containerW - renderedW) / 2;
   const offsetY = (containerH - renderedH) / 2;
 
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg');
-  svg.setAttribute('class', 'contour-svg');
-  svg.setAttribute('viewBox', `0 0 ${containerW} ${containerH}`);
-  els.boxesOverlay.appendChild(svg);
-
   const placedLabels = [];
-  const minLabelY = 54;
-  const maxLabelY = Math.max(minLabelY + 24, containerH - 140);
-  const maxLabelX = Math.max(8, containerW - 165);
-
-  const activeMediaEl =
-    !els.capturedPreview.classList.contains('hidden') && els.capturedPreview.naturalWidth
-      ? els.capturedPreview
-      : !els.cameraVideo.classList.contains('hidden') && els.cameraVideo.videoWidth
-        ? els.cameraVideo
-        : null;
+  const minLabelY = 52;
+  const maxLabelY = Math.max(minLabelY + 24, containerH - 135);
+  const maxLabelX = Math.max(8, containerW - 170);
 
   items.forEach((item, idx) => {
-    let polyNorm = Array.isArray(item.polygon) && item.polygon.length >= 3 ? item.polygon : null;
-    if ((!polyNorm || polyNorm.length <= 6) && item.box_2d && window.RealtimeVision) {
-      polyNorm = activeMediaEl
-        ? window.RealtimeVision.refinePolygon(activeMediaEl, item.box_2d)
-        : window.RealtimeVision.box2dToSmoothOctagon(item.box_2d);
-    }
-    if (!polyNorm || polyNorm.length < 3) return;
+    if (!Array.isArray(item.box_2d) || item.box_2d.length !== 4) return;
+    const [ymin, xmin, ymax, xmax] = item.box_2d;
 
-    const screenPts = polyNorm.map(([y, x]) => ({
-      x: (x / 1000) * renderedW + offsetX,
-      y: (y / 1000) * renderedH + offsetY,
-    }));
+    const rawLeft = (xmin / 1000) * renderedW + offsetX;
+    const rawTop = (ymin / 1000) * renderedH + offsetY;
+    const rawRight = (xmax / 1000) * renderedW + offsetX;
+    const rawBottom = (ymax / 1000) * renderedH + offsetY;
 
-    const pathD = window.RealtimeVision
-      ? window.RealtimeVision.buildSmoothClosedSvgPath(screenPts)
-      : '';
-    if (!pathD) return;
+    const left = Math.max(3, rawLeft);
+    const top = Math.max(3, rawTop);
+    const right = Math.min(containerW - 3, rawRight);
+    const bottom = Math.min(containerH - 3, rawBottom);
+    const width = right - left;
+    const height = bottom - top;
+    if (width < 10 || height < 10) return;
 
     const color = BOX_COLORS[idx % BOX_COLORS.length];
     const isSelected = idx === state.selectedItemIndex;
 
-    const pathEl = document.createElementNS(svgNS, 'path');
-    pathEl.setAttribute('d', pathD);
-    pathEl.setAttribute('class', 'contour-path' + (isSelected ? ' selected' : ''));
-    pathEl.style.setProperty('--box-color', color);
-    pathEl.addEventListener('click', () => selectDetectedItem(idx));
-    svg.appendChild(pathEl);
+    const boxBtn = document.createElement('button');
+    boxBtn.type = 'button';
+    boxBtn.className = 'bbox-item' + (isSelected ? ' selected' : '');
+    boxBtn.style.setProperty('--box-color', color);
+    boxBtn.style.left = `${left}px`;
+    boxBtn.style.top = `${top}px`;
+    boxBtn.style.width = `${width}px`;
+    boxBtn.style.height = `${height}px`;
+    boxBtn.title = `#${item.index || idx + 1} ${item.objectName}`;
+    boxBtn.addEventListener('click', () => selectDetectedItem(idx));
+    els.boxesOverlay.appendChild(boxBtn);
 
-    // Find top-left anchor inside visible screen bounds
-    let anchorX = Infinity;
-    let anchorY = Infinity;
-    for (const pt of screenPts) {
-      if (pt.y < anchorY) anchorY = pt.y;
-      if (pt.x < anchorX) anchorX = pt.x;
-    }
+    let labelX = Math.max(8, Math.min(maxLabelX, left));
+    let labelY = Math.max(minLabelY, Math.min(maxLabelY, top > minLabelY + 24 ? top - 14 : top + 4));
 
-    let labelX = Math.max(8, Math.min(maxLabelX, anchorX));
-    let labelY = Math.max(minLabelY, Math.min(maxLabelY, anchorY - 12));
-
-    // Nudge vertically if overlapping an already-placed label
     for (const prev of placedLabels) {
-      if (Math.abs(labelX - prev.x) < 130 && Math.abs(labelY - prev.y) < 26) {
+      if (Math.abs(labelX - prev.x) < 135 && Math.abs(labelY - prev.y) < 26) {
         labelY = Math.min(maxLabelY, prev.y + 28);
       }
     }
@@ -404,7 +385,7 @@ function renderBoundingBoxes() {
 
     const labelBtn = document.createElement('button');
     labelBtn.type = 'button';
-    labelBtn.className = 'contour-label' + (isSelected ? ' selected' : '');
+    labelBtn.className = 'bbox-label' + (isSelected ? ' selected' : '');
     labelBtn.style.setProperty('--box-color', color);
     labelBtn.style.left = `${labelX}px`;
     labelBtn.style.top = `${labelY}px`;
@@ -767,18 +748,6 @@ async function analyzeCurrentImage() {
     updateOverlaySummary(data.result, statusText, false);
     saveToHistory(captured.dataUrl, data.result, meta);
     openResultSheet();
-
-    if (window.RealtimeVision && items.length > 0 && !els.capturedPreview.classList.contains('hidden')) {
-      els.capturedPreview
-        .decode()
-        .catch(() => {})
-        .then(() => window.RealtimeVision.refineItemsWithMagicTouch(els.capturedPreview, items))
-        .then((refined) => {
-          if (refined && state.lastResult === data.result) {
-            renderBoundingBoxes();
-          }
-        });
-    }
   } catch (err) {
     els.resultLoading.classList.add('hidden');
     if (!state.lastResult) {
@@ -1176,9 +1145,7 @@ checkServerHealth();
 renderHistory();
 if (window.RealtimeVision) {
   window.RealtimeVision.initRealtimeDetector((status) => {
-    if (status === 'ready') {
-      window.RealtimeVision.initSegmenter();
-    } else if (state.liveRunning && status === 'loading') {
+    if (state.liveRunning && status === 'loading') {
       els.liveStatusText.textContent = 'Đang tải bộ bám nhanh + AI đa ngành...';
     }
   });
