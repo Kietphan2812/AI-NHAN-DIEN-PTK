@@ -10,10 +10,10 @@ const STORAGE_KEYS = {
 const MAX_IMAGE_DIM = 1024;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
-const LIVE_IDLE_DELAY_MS = 850;
-const LIVE_NO_CHANGE_DELAY_MS = 450;
-const LIVE_FORCE_REFRESH_MS = 12000;
-const LIVE_SCENE_DIFF_THRESHOLD = 5.0;
+const LIVE_IDLE_DELAY_MS = 300;
+const LIVE_NO_CHANGE_DELAY_MS = 250;
+const LIVE_FORCE_REFRESH_MS = 8500;
+const LIVE_SCENE_DIFF_THRESHOLD = 6.5;
 
 const els = {
   statusDot: document.getElementById('statusDot'),
@@ -116,6 +116,7 @@ const state = {
   lastLiveSignature: null,
   lastLiveScanAt: 0,
   cloudPinnedSignature: null,
+  cloudTrackers: [],
   realtimeRafId: null,
   lastRealtimeTick: 0,
   torchOn: false,
@@ -513,6 +514,11 @@ function renderDetectedItemsList(result) {
 }
 
 function openResultSheet() {
+  if (state.lastResult) {
+    renderResult(state.lastResult, state.lastMeta || { mode: 'gemini', model: state.serverModel }, {
+      keepSelection: true,
+    });
+  }
   els.resultSheet.classList.add('open');
 }
 
@@ -544,10 +550,22 @@ function selectDetectedItem(idx, shouldOpenSheet = true) {
   }
 }
 
-function renderResult(result, meta) {
+function renderResult(result, meta, options = {}) {
   state.lastResult = result;
   state.lastMeta = meta;
-  state.selectedItemIndex = 0;
+  if (!options.keepSelection) {
+    state.selectedItemIndex = 0;
+  }
+
+  const items = Array.isArray(result.items) ? result.items : [];
+  const badgeCount = items.length > 0 ? items.length : 1;
+  els.sheetCountBadge.textContent = String(badgeCount);
+  els.sheetCountBadge.classList.remove('hidden');
+
+  if (options.boxesOnly) {
+    renderBoundingBoxes();
+    return;
+  }
 
   els.resultEmpty.classList.add('hidden');
   els.resultLoading.classList.add('hidden');
@@ -556,12 +574,7 @@ function renderResult(result, meta) {
   els.followupAnswerBox.textContent = '';
   els.speakBtn.classList.toggle('hidden', !('speechSynthesis' in window));
 
-  const items = Array.isArray(result.items) ? result.items : [];
-  const badgeCount = items.length > 0 ? items.length : 1;
-  els.sheetCountBadge.textContent = String(badgeCount);
-  els.sheetCountBadge.classList.remove('hidden');
-
-  const primaryItem = items.length > 0 ? items[0] : null;
+  const primaryItem = items[state.selectedItemIndex] || items[0] || null;
   renderSelectedItemDetails(primaryItem, result, meta);
   renderDetectedItemsList(result);
   renderBoundingBoxes();
@@ -763,6 +776,7 @@ async function analyzeCurrentImage() {
 function stopLiveScan() {
   state.liveRunning = false;
   state.cloudPinnedSignature = null;
+  state.cloudTrackers = [];
   if (state.realtimeRafId) {
     cancelAnimationFrame(state.realtimeRafId);
     state.realtimeRafId = null;
@@ -784,7 +798,7 @@ function startRealtimeContourLoop() {
     if (!state.liveRunning) return;
     state.realtimeRafId = requestAnimationFrame(tick);
 
-    if (now - state.lastRealtimeTick < 65) return;
+    if (now - state.lastRealtimeTick < 55) return;
     state.lastRealtimeTick = now;
 
     if (els.resultSheet.classList.contains('open')) return;
@@ -794,10 +808,24 @@ function startRealtimeContourLoop() {
     const currentSig = computeFrameSignature();
     if (state.cloudPinnedSignature) {
       const moved = frameDiffScore(currentSig, state.cloudPinnedSignature);
-      if (moved >= LIVE_SCENE_DIFF_THRESHOLD) {
+      if (moved >= LIVE_SCENE_DIFF_THRESHOLD * 1.4) {
         state.cloudPinnedSignature = null;
+        state.cloudTrackers = [];
+      } else if (state.cloudTrackers.length > 0 && window.RealtimeVision?.updatePatchTrackers) {
+        const tracked = window.RealtimeVision.updatePatchTrackers(video, state.cloudTrackers);
+        if (tracked.lost) {
+          state.cloudPinnedSignature = null;
+          state.cloudTrackers = [];
+        } else {
+          state.lastSourceSize = { width: video.videoWidth, height: video.videoHeight };
+          if (state.lastResult) {
+            state.lastResult.items = tracked.items;
+          }
+          renderBoundingBoxes();
+          return;
+        }
       } else {
-        return; // Keep richer Gemini Omni result while holding steady
+        return;
       }
     }
 
@@ -820,10 +848,10 @@ function startRealtimeContourLoop() {
       items,
     };
 
-    renderResult(realtimeResult, { mode: 'realtime', model: 'Edge AI tức thì' });
+    renderResult(realtimeResult, { mode: 'realtime', model: 'Edge AI tức thì' }, { boxesOnly: true });
     updateOverlaySummary(
       realtimeResult,
-      `Tức thì 15fps • ${items.length} đối tượng`,
+      `Tức thì 20fps • ${items.length} đối tượng`,
       true
     );
   };
@@ -901,6 +929,12 @@ async function startLiveScan() {
             : `AI đa ngành (${secs}s)`;
         renderResult(data.result, { mode: data.mode, model: data.model });
         updateOverlaySummary(data.result, liveStatus, true);
+        if (window.RealtimeVision?.createPatchTrackers) {
+          state.cloudTrackers = window.RealtimeVision.createPatchTrackers(
+            els.cameraVideo,
+            data.result.items || []
+          );
+        }
       }
       hideError();
     } catch (err) {
