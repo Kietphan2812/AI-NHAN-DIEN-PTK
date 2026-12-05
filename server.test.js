@@ -268,4 +268,70 @@ test('parseAnalysisJsonSafely salvages truncated JSON without exposing raw brace
   const completelyBroken = '{"detectedDomain":"Đời sống","sum';
   const safeFallback = parseAnalysisJsonSafely(completelyBroken);
   assert.equal(safeFallback.summary.startsWith('{'), false);
+
+  const studyPayload = parseAnalysisJsonSafely(
+    JSON.stringify({
+      detectedDomain: 'Học tập — Toán & Hóa',
+      summary: 'Đã chấm 3 câu.',
+      items: [
+        {
+          objectName: 'Câu 1: x = 2',
+          category: 'Toán học',
+          confidenceScore: 96,
+          box_2d: [100, 100, 200, 500],
+          questionLabel: 'Câu 1',
+          studentAnswer: 'x = 2',
+          correctAnswer: 'x = 2',
+          gradeStatus: 'correct',
+          shortUse: 'Chính xác.',
+        },
+        {
+          objectName: 'Câu 2: Cân bằng Fe + HCl',
+          category: 'Hóa học',
+          confidenceScore: 94,
+          box_2d: [250, 100, 380, 600],
+          questionLabel: 'Câu 2',
+          studentAnswer: 'Fe + HCl -> FeCl + H2',
+          correctAnswer: 'Fe + 2HCl -> FeCl2 + H2',
+          gradeStatus: 'wrong',
+          shortUse: 'Sai hệ số và hóa trị sắt.',
+        },
+        {
+          objectName: 'Câu 3',
+          category: 'Toán',
+          confidenceScore: 90,
+          box_2d: [420, 100, 550, 700],
+          gradeStatus: 'INVALID_VAL',
+          shortUse: 'Test fallback status',
+        },
+      ],
+    })
+  );
+  assert.equal(studyPayload.items[0].gradeStatus, 'correct');
+  assert.equal(studyPayload.items[0].questionLabel, 'Câu 1');
+  assert.equal(studyPayload.items[1].gradeStatus, 'wrong');
+  assert.equal(studyPayload.items[1].correctAnswer, 'Fe + 2HCl -> FeCl2 + H2');
+  assert.equal(studyPayload.items[2].gradeStatus, 'none');
+});
+
+test('POST /api/analyze supports domainMode=study in demoMode with graded items', async () => {
+  await withServer(async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: 'AAAA',
+        mimeType: 'image/jpeg',
+        domainMode: 'study',
+        demoMode: true,
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.result.items.length, 2);
+    assert.equal(body.result.items[0].gradeStatus, 'correct');
+    assert.equal(body.result.items[1].gradeStatus, 'wrong');
+    assert.ok(body.result.items[1].correctAnswer);
+  });
 });

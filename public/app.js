@@ -7,15 +7,17 @@ const STORAGE_KEYS = {
   history: 'ai_scanner_history',
 };
 
-const MAX_IMAGE_DIM = 1024;
+const MAX_IMAGE_DIM = 1280;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
 const LIVE_IMAGE_DIM = 448;
+const STUDY_LIVE_IMAGE_DIM = 960;
 const LIVE_IDLE_DELAY_MS = 1100;
 const LIVE_NO_CHANGE_DELAY_MS = 250;
 const LIVE_FORCE_REFRESH_MS = 15000;
 const LIVE_SCENE_DIFF_THRESHOLD = 9.0;
 const LIVE_MIDFLIGHT_PAN_THRESHOLD = 24;
+const STUDY_MIDFLIGHT_PAN_THRESHOLD = 34;
 
 const els = {
   statusDot: document.getElementById('statusDot'),
@@ -70,6 +72,7 @@ const els = {
   resMode: document.getElementById('resMode'),
   resObjectName: document.getElementById('resObjectName'),
   resSummary: document.getElementById('resSummary'),
+  studyGradeBanner: document.getElementById('studyGradeBanner'),
   detectedItemsSection: document.getElementById('detectedItemsSection'),
   detectedCountLabel: document.getElementById('detectedCountLabel'),
   detectedItemsList: document.getElementById('detectedItemsList'),
@@ -291,7 +294,10 @@ function captureCurrentFrame(fastMode) {
   if (!video.videoWidth || !video.videoHeight) {
     throw new Error('Camera chưa sẵn sàng. Hãy bật camera hoặc tải ảnh lên.');
   }
-  const captured = captureLiveVideoFrame(fastMode);
+  const captured =
+    state.domainMode === 'study'
+      ? captureLiveVideoFrame(false, MAX_IMAGE_DIM, 0.85)
+      : captureLiveVideoFrame(fastMode);
   state.lastSourceSize = { width: captured.width, height: captured.height };
   els.capturedPreview.src = captured.dataUrl;
   els.capturedPreview.classList.remove('hidden');
@@ -324,6 +330,29 @@ function getActiveMediaDimensions() {
   return state.lastSourceSize;
 }
 
+function isStudyGradedItem(item) {
+  return Boolean(
+    item &&
+      (item.gradeStatus === 'correct' ||
+        item.gradeStatus === 'wrong' ||
+        item.gradeStatus === 'solved')
+  );
+}
+
+function getGradeStyleMeta(item) {
+  if (!item) return null;
+  if (item.gradeStatus === 'correct') {
+    return { cls: 'grade-correct', color: '#22c55e', badgeText: '✓ ĐÚNG' };
+  }
+  if (item.gradeStatus === 'wrong') {
+    return { cls: 'grade-wrong', color: '#ef4444', badgeText: '✗ SAI' };
+  }
+  if (item.gradeStatus === 'solved') {
+    return { cls: 'grade-solved', color: '#10b981', badgeText: '✓ ĐÁP ÁN' };
+  }
+  return null;
+}
+
 function renderBoundingBoxes() {
   clearBoundingBoxes();
   const result = state.lastResult;
@@ -343,8 +372,6 @@ function renderBoundingBoxes() {
 
   const placedLabels = [];
   const minLabelY = 52;
-  const maxLabelY = Math.max(minLabelY + 24, containerH - 135);
-  const maxLabelX = Math.max(8, containerW - 170);
 
   items.forEach((item, idx) => {
     if (!Array.isArray(item.box_2d) || item.box_2d.length !== 4) return;
@@ -363,12 +390,17 @@ function renderBoundingBoxes() {
     const height = bottom - top;
     if (width < 10 || height < 10) return;
 
-    const color = BOX_COLORS[idx % BOX_COLORS.length];
+    const gradeMeta = getGradeStyleMeta(item);
+    const color = gradeMeta ? gradeMeta.color : BOX_COLORS[idx % BOX_COLORS.length];
     const isSelected = idx === state.selectedItemIndex;
+    const isStudy = Boolean(gradeMeta);
 
     const boxBtn = document.createElement('button');
     boxBtn.type = 'button';
-    boxBtn.className = 'bbox-item' + (isSelected ? ' selected' : '');
+    boxBtn.className =
+      'bbox-item' +
+      (gradeMeta ? ` ${gradeMeta.cls}` : '') +
+      (isSelected ? ' selected' : '');
     boxBtn.style.setProperty('--box-color', color);
     boxBtn.style.left = `${left}px`;
     boxBtn.style.top = `${top}px`;
@@ -378,27 +410,122 @@ function renderBoundingBoxes() {
     boxBtn.addEventListener('click', () => selectDetectedItem(idx));
     els.boxesOverlay.appendChild(boxBtn);
 
-    let labelX = Math.max(8, Math.min(maxLabelX, left));
-    let labelY = Math.max(minLabelY, Math.min(maxLabelY, top > minLabelY + 24 ? top - 14 : top + 4));
-
-    for (const prev of placedLabels) {
-      if (Math.abs(labelX - prev.x) < 135 && Math.abs(labelY - prev.y) < 26) {
-        labelY = Math.min(maxLabelY, prev.y + 28);
-      }
-    }
-    placedLabels.push({ x: labelX, y: labelY });
+    const maxLabelX = Math.max(8, containerW - (isStudy ? 245 : 170));
+    const estW = isStudy ? 210 : 135;
 
     const labelBtn = document.createElement('button');
     labelBtn.type = 'button';
-    labelBtn.className = 'bbox-label' + (isSelected ? ' selected' : '');
+    labelBtn.className =
+      'bbox-label' +
+      (gradeMeta ? ` study-badge ${gradeMeta.cls}` : '') +
+      (isSelected ? ' selected' : '');
     labelBtn.style.setProperty('--box-color', color);
+
+    if (gradeMeta) {
+      const qPrefix = item.questionLabel ? `${item.questionLabel} ` : `#${item.index || idx + 1} `;
+      const mainSpan = document.createElement('span');
+      mainSpan.className = 'study-badge-main';
+
+      if (item.gradeStatus === 'wrong') {
+        const stu = item.studentAnswer ? `: "${item.studentAnswer}"` : '';
+        mainSpan.textContent = `${qPrefix}✗ SAI${stu}`;
+        labelBtn.appendChild(mainSpan);
+        if (item.correctAnswer) {
+          const subSpan = document.createElement('span');
+          subSpan.className = 'study-badge-sub';
+          subSpan.textContent = '→ Đúng: ';
+          const fixSpan = document.createElement('span');
+          fixSpan.className = 'study-badge-fix';
+          fixSpan.textContent = item.correctAnswer;
+          subSpan.appendChild(fixSpan);
+          labelBtn.appendChild(subSpan);
+        }
+      } else if (item.gradeStatus === 'correct') {
+        const ans = item.correctAnswer || item.studentAnswer || item.objectName || '';
+        mainSpan.textContent = `${qPrefix}✓ ĐÚNG: ${ans}`;
+        labelBtn.appendChild(mainSpan);
+      } else {
+        const ans = item.correctAnswer || item.objectName || '';
+        mainSpan.textContent = `${qPrefix}✓ Đáp án: ${ans}`;
+        labelBtn.appendChild(mainSpan);
+      }
+    } else {
+      const scorePart = item.confidenceScore ? ` ${item.confidenceScore}%` : '';
+      labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
+    }
+
+    const labelX = Math.max(8, Math.min(maxLabelX, left));
     labelBtn.style.left = `${labelX}px`;
-    labelBtn.style.top = `${labelY}px`;
-    const scorePart = item.confidenceScore ? ` ${item.confidenceScore}%` : '';
-    labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
+    labelBtn.style.top = `${minLabelY}px`;
     labelBtn.addEventListener('click', () => selectDetectedItem(idx));
     els.boxesOverlay.appendChild(labelBtn);
+
+    const measuredH = Math.ceil(labelBtn.getBoundingClientRect().height) || (isStudy ? 44 : 26);
+    const maxSafeTop = Math.max(minLabelY, containerH - 125 - measuredH);
+    const preferredTop =
+      top - measuredH - 4 >= minLabelY
+        ? top - measuredH - 4
+        : bottom + 4 <= maxSafeTop
+          ? bottom + 4
+          : top + 4;
+    let labelY = Math.max(minLabelY, Math.min(maxSafeTop, preferredTop));
+
+    for (const prev of placedLabels) {
+      if (Math.abs(labelX - prev.x) < estW && labelY < prev.bottom + 4 && labelY + measuredH > prev.top - 4) {
+        labelY = Math.min(maxSafeTop, prev.bottom + 4);
+      }
+    }
+    placedLabels.push({ x: labelX, top: labelY, bottom: labelY + measuredH });
+    labelBtn.style.top = `${labelY}px`;
   });
+}
+
+function renderStudyGradeBanner(item) {
+  const banner = els.studyGradeBanner;
+  if (!banner) return;
+  const gradeMeta = getGradeStyleMeta(item);
+  if (!gradeMeta) {
+    banner.className = 'study-grade-banner hidden';
+    banner.innerHTML = '';
+    return;
+  }
+
+  banner.className = `study-grade-banner ${gradeMeta.cls}`;
+  banner.innerHTML = '';
+
+  const verdict = document.createElement('div');
+  verdict.className = 'study-grade-verdict';
+  const labelTitle = item.questionLabel ? `${item.questionLabel}: ` : '';
+  if (item.gradeStatus === 'correct') {
+    verdict.textContent = `${labelTitle}✓ BÀI LÀM ĐÚNG`;
+  } else if (item.gradeStatus === 'wrong') {
+    verdict.textContent = `${labelTitle}✗ BÀI LÀM SAI`;
+  } else {
+    verdict.textContent = `${labelTitle}✓ ĐÁP ÁN CHÍNH XÁC`;
+  }
+  banner.appendChild(verdict);
+
+  if (item.studentAnswer) {
+    const stuLine = document.createElement('div');
+    stuLine.className = 'study-grade-line';
+    stuLine.textContent = 'Bài làm nhận diện: ';
+    const stuVal = document.createElement('span');
+    stuVal.className = item.gradeStatus === 'wrong' ? 'study-ans-bad' : 'study-ans-good';
+    stuVal.textContent = item.studentAnswer;
+    stuLine.appendChild(stuVal);
+    banner.appendChild(stuLine);
+  }
+
+  if (item.correctAnswer) {
+    const corLine = document.createElement('div');
+    corLine.className = 'study-grade-line';
+    corLine.textContent = 'Đáp án đúng: ';
+    const corVal = document.createElement('span');
+    corVal.className = 'study-ans-good';
+    corVal.textContent = item.correctAnswer;
+    corLine.appendChild(corVal);
+    banner.appendChild(corLine);
+  }
 }
 
 function renderSelectedItemDetails(item, fallbackResult, meta) {
@@ -419,6 +546,8 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
     item && fallbackResult.summary && fallbackResult.items.length > 1
       ? `${item.shortUse ? item.shortUse + ' — ' : ''}${fallbackResult.summary}`
       : fallbackResult.summary || active.shortUse || '';
+
+  renderStudyGradeBanner(item);
 
   const extracted = active.extractedText || fallbackResult.extractedText || '';
   if (extracted) {
@@ -471,18 +600,24 @@ function renderDetectedItemsList(result) {
   }
 
   els.detectedItemsSection.classList.remove('hidden');
-  els.detectedCountLabel.textContent = `Đã nhận diện ${items.length} đồ vật`;
+  const gradedCount = items.filter(isStudyGradedItem).length;
+  els.detectedCountLabel.textContent =
+    gradedCount > 0 ? `Đã giải ${items.length} câu` : `Đã nhận diện ${items.length} đồ vật`;
 
   items.forEach((item, idx) => {
-    const color = BOX_COLORS[idx % BOX_COLORS.length];
+    const gradeMeta = getGradeStyleMeta(item);
+    const color = gradeMeta ? gradeMeta.color : BOX_COLORS[idx % BOX_COLORS.length];
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'detected-item-btn' + (idx === state.selectedItemIndex ? ' selected' : '');
+    btn.className =
+      'detected-item-btn' +
+      (gradeMeta ? ` ${gradeMeta.cls}` : '') +
+      (idx === state.selectedItemIndex ? ' selected' : '');
     btn.style.setProperty('--item-color', color);
 
     const numBadge = document.createElement('span');
     numBadge.className = 'item-num-badge';
-    numBadge.textContent = `#${item.index || idx + 1}`;
+    numBadge.textContent = item.questionLabel || `#${item.index || idx + 1}`;
 
     const body = document.createElement('div');
     body.className = 'item-btn-body';
@@ -492,18 +627,33 @@ function renderDetectedItemsList(result) {
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'item-btn-name';
-    nameSpan.textContent = item.objectName || `Đồ vật #${idx + 1}`;
+    nameSpan.textContent = gradeMeta
+      ? item.correctAnswer || item.objectName || `Câu #${idx + 1}`
+      : item.objectName || `Đồ vật #${idx + 1}`;
 
     const scoreSpan = document.createElement('span');
-    scoreSpan.className = 'item-btn-score';
-    scoreSpan.textContent = item.confidenceScore ? `${item.confidenceScore}%` : item.category || '';
+    scoreSpan.className =
+      'item-btn-score' +
+      (gradeMeta
+        ? item.gradeStatus === 'wrong'
+          ? ' study-ans-bad'
+          : ' study-ans-good'
+        : '');
+    scoreSpan.textContent = gradeMeta
+      ? gradeMeta.badgeText
+      : item.confidenceScore
+        ? `${item.confidenceScore}%`
+        : item.category || '';
 
     topRow.appendChild(nameSpan);
     topRow.appendChild(scoreSpan);
 
     const useDiv = document.createElement('div');
     useDiv.className = 'item-btn-use';
-    useDiv.textContent = item.shortUse || (item.uses && item.uses[0]) || '';
+    useDiv.textContent =
+      gradeMeta && item.gradeStatus === 'wrong' && item.studentAnswer
+        ? `Ghi: "${item.studentAnswer}" • ${item.shortUse || ''}`
+        : item.shortUse || (item.uses && item.uses[0]) || '';
 
     body.appendChild(topRow);
     body.appendChild(useDiv);
@@ -535,6 +685,48 @@ function updateOverlaySummary(result, statusLabel, isLive) {
   els.liveOverlay.classList.remove('hidden');
   els.livePulseDot.classList.toggle('idle', !isLive);
   els.liveStatusText.textContent = statusLabel;
+
+  const gradedItems = items.filter(isStudyGradedItem);
+  if (gradedItems.length > 0) {
+    els.liveObjectText.textContent = '';
+    let correctCount = 0;
+    let wrongCount = 0;
+    let solvedCount = 0;
+    gradedItems.forEach((it) => {
+      if (it.gradeStatus === 'correct') correctCount += 1;
+      else if (it.gradeStatus === 'wrong') wrongCount += 1;
+      else solvedCount += 1;
+    });
+
+    const parts = [];
+    if (correctCount > 0) {
+      const s = document.createElement('span');
+      s.className = 'overlay-verdict-good';
+      s.textContent = `✓ ${correctCount} Đúng`;
+      parts.push(s);
+    }
+    if (wrongCount > 0) {
+      const s = document.createElement('span');
+      s.className = 'overlay-verdict-bad';
+      s.textContent = `✗ ${wrongCount} Sai`;
+      parts.push(s);
+    }
+    if (solvedCount > 0) {
+      const s = document.createElement('span');
+      s.className = 'overlay-verdict-good';
+      s.textContent = `✓ ${solvedCount} Đáp án`;
+      parts.push(s);
+    }
+    parts.forEach((node, idx) => {
+      if (idx > 0) els.liveObjectText.appendChild(document.createTextNode(' • '));
+      els.liveObjectText.appendChild(node);
+    });
+    els.liveObjectText.appendChild(
+      document.createTextNode(' — Chạm câu trên hình để xem giải chi tiết')
+    );
+    return;
+  }
+
   els.liveObjectText.textContent =
     items.length > 1
       ? items.map((it) => `#${it.index} ${it.objectName}`).join(' • ')
@@ -759,12 +951,16 @@ async function analyzeCurrentImage() {
     const items = Array.isArray(data.result.items) ? data.result.items : [];
     const statusText =
       items.length > 1
-        ? `Hoàn tất (${secs}s) • ${items.length} đối tượng`
+        ? `Hoàn tất (${secs}s) • ${items.length} mục`
         : `Hoàn tất (${secs}s)`;
     renderResult(data.result, meta);
     updateOverlaySummary(data.result, statusText, false);
     saveToHistory(captured.dataUrl, data.result, meta);
-    openResultSheet();
+    if (state.domainMode === 'study' && items.length > 0) {
+      closeResultSheet();
+    } else {
+      openResultSheet();
+    }
   } catch (err) {
     els.resultLoading.classList.add('hidden');
     if (!state.lastResult) {
@@ -833,6 +1029,11 @@ function startRealtimeContourLoop() {
       }
     }
 
+    if (state.domainMode === 'study') {
+      els.liveStatusText.textContent = 'Chế độ Học tập: Đang đọc đề & chấm đáp án tức thì...';
+      return;
+    }
+
     const items = window.RealtimeVision.detectFrameWithContours(video, now);
     if (items.length === 0) return;
 
@@ -886,7 +1087,10 @@ async function startLiveScan() {
   els.liveScanBtn.textContent = 'Dừng Live';
   els.liveOverlay.classList.remove('hidden');
   els.livePulseDot.classList.remove('idle');
-  els.liveStatusText.textContent = 'Đang bật quét tức thì + AI đa lĩnh vực...';
+  els.liveStatusText.textContent =
+    state.domainMode === 'study'
+      ? 'Chế độ Học tập: Đang đọc đề & chấm đáp án tức thì...'
+      : 'Đang bật quét tức thì + AI đa lĩnh vực...';
 
   startRealtimeContourLoop();
 
@@ -909,7 +1113,10 @@ async function startLiveScan() {
     els.scanLaser.classList.remove('hidden');
 
     try {
-      const captured = captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.62);
+      const isStudy = state.domainMode === 'study';
+      const captured = isStudy
+        ? captureLiveVideoFrame(true, STUDY_LIVE_IMAGE_DIM, 0.8)
+        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.62);
       state.lastSourceSize = {
         width: els.cameraVideo.videoWidth,
         height: els.cameraVideo.videoHeight,
@@ -924,11 +1131,13 @@ async function startLiveScan() {
 
       // Only overwrite screen if user hasn't already panned away mid-request
       const postSig = computeFrameSignature();
-      const pannedMidFlight = frameDiffScore(postSig, sig) >= LIVE_MIDFLIGHT_PAN_THRESHOLD;
+      const panLimit = isStudy ? STUDY_MIDFLIGHT_PAN_THRESHOLD : LIVE_MIDFLIGHT_PAN_THRESHOLD;
+      const pannedMidFlight = frameDiffScore(postSig, sig) >= panLimit;
       if (!pannedMidFlight) {
         state.cloudPinnedSignature = postSig;
-        const liveStatus =
-          items.length > 1
+        const liveStatus = isStudy
+          ? `Học tập (${secs}s) • ${items.length} câu (${data.model})`
+          : items.length > 1
             ? `AI đa ngành (${secs}s) • ${items.length} đối tượng`
             : `AI đa ngành (${secs}s)`;
         renderResult(data.result, { mode: data.mode, model: data.model });
@@ -1002,7 +1211,21 @@ function speakLastResult() {
   window.speechSynthesis.cancel();
   const items = Array.isArray(state.lastResult.items) ? state.lastResult.items : [];
   let text = '';
-  if (items.length > 1) {
+  const gradedItems = items.filter(isStudyGradedItem);
+  if (gradedItems.length > 0) {
+    text = gradedItems
+      .map((it, idx) => {
+        const label = it.questionLabel || `Câu ${idx + 1}`;
+        const status =
+          it.gradeStatus === 'correct'
+            ? 'đúng'
+            : it.gradeStatus === 'wrong'
+              ? `sai, bạn làm là ${it.studentAnswer || 'chưa rõ'}, đáp án đúng là`
+              : 'đáp án là';
+        return `${label} ${status} ${it.correctAnswer || it.objectName}. ${it.shortUse || ''}`;
+      })
+      .join(' ');
+  } else if (items.length > 1) {
     text =
       `Phát hiện ${items.length} đồ vật. ` +
       items
@@ -1045,9 +1268,17 @@ function initDomainChips() {
       for (const b of buttons) {
         b.classList.toggle('active', b === btn);
       }
+      if (state.domainMode === 'study' && state.lastMeta?.mode === 'realtime') {
+        clearBoundingBoxes();
+        state.lastResult = null;
+        els.sheetCountBadge.classList.add('hidden');
+        els.liveObjectText.textContent = 'Chế độ Học tập — Giữ đề bài để chấm đáp án tức thì';
+        els.liveStatusText.textContent = 'Sẵn sàng giải mọi môn học & chấm đúng/sai';
+      }
       if (state.liveRunning) {
         state.lastLiveSignature = null;
         state.cloudPinnedSignature = null;
+        state.cloudTrackers = [];
       }
     });
   }
@@ -1082,6 +1313,7 @@ async function handleFollowUpSubmit(e) {
         modelOverride: settings.fastMode ? '' : settings.model,
         demoMode: settings.demoMode,
         fastMode: settings.fastMode,
+        domainMode: state.domainMode,
       }),
     });
     const data = await response.json();

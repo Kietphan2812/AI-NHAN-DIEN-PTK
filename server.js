@@ -6,6 +6,10 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const FAST_MODEL = 'gemini-3.5-flash-lite';
+const STUDY_FAST_MODEL = 'gemini-3.5-flash-lite';
+const STUDY_MODEL = 'gemini-3-flash-preview';
+const GEMINI_TIMEOUT_MS = 16000;
+const GEMINI_LIVE_TIMEOUT_MS = 12000;
 const FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
@@ -14,6 +18,24 @@ const FALLBACK_MODELS = [
   'gemini-3.5-flash',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
+];
+const STUDY_FAST_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-3.7-flash',
+];
+const STUDY_FALLBACK_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-3.7-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-pro-preview',
+  'gemini-pro-latest',
 ];
 const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
 const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
@@ -103,7 +125,69 @@ const DOMAIN_PRESETS = {
   text: 'Đọc chữ (OCR), dịch ngoại ngữ, giải thích biển báo, nhãn mác & tài liệu',
 };
 
-function buildAnalysisSchema(liveMode) {
+function buildAnalysisSchema(liveMode, domainMode = 'auto') {
+  const isStudy = domainMode === 'study';
+  if (isStudy) {
+    // Keep step-by-step solving (`howToUse`) BEFORE `correctAnswer` and `gradeStatus`
+    // so Gemini verifies calculations before emitting the final verdict.
+    const studyRequired = [
+      'questionLabel',
+      'objectName',
+      'category',
+      'confidenceScore',
+      'box_2d',
+      'studentAnswer',
+      'howToUse',
+      'correctAnswer',
+      'gradeStatus',
+      'shortUse',
+    ];
+    if (!liveMode) {
+      studyRequired.push('uses');
+    }
+
+    const studyProperties = {
+      questionLabel: { type: 'STRING' },
+      objectName: { type: 'STRING' },
+      category: { type: 'STRING' },
+      confidenceScore: { type: 'INTEGER' },
+      box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
+      studentAnswer: { type: 'STRING' },
+      howToUse: { type: 'STRING' },
+      correctAnswer: { type: 'STRING' },
+      gradeStatus: {
+        type: 'STRING',
+        enum: ['correct', 'wrong', 'solved', 'none'],
+      },
+      shortUse: { type: 'STRING' },
+    };
+
+    if (!liveMode) {
+      studyProperties.extractedText = { type: 'STRING' };
+      studyProperties.uses = { type: 'ARRAY', items: { type: 'STRING' } };
+      studyProperties.proInsights = { type: 'STRING' };
+      studyProperties.safetyNotes = { type: 'STRING' };
+    }
+
+    return {
+      type: 'OBJECT',
+      required: ['detectedDomain', 'summary', 'items'],
+      properties: {
+        detectedDomain: { type: 'STRING' },
+        summary: { type: 'STRING' },
+        followUpTip: { type: 'STRING' },
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: studyRequired,
+            properties: studyProperties,
+          },
+        },
+      },
+    };
+  }
+
   const itemRequired = liveMode
     ? ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse']
     : ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse', 'uses'];
@@ -149,6 +233,37 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
     typeof customPrompt === 'string' && customPrompt.trim()
       ? `\nYêu cầu/câu hỏi riêng của người dùng: "${customPrompt.trim()}". Hãy trả lời trực tiếp và chính xác điểm này.`
       : '';
+
+  if (domainMode === 'study') {
+    if (liveMode) {
+      return `Bạn là gia sư AI siêu giỏi mọi môn học (Toán học, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, GDCD, Tin học/Lập trình, Toán đại học).
+Bỏ qua các nút/nhãn giao diện điện thoại nếu chụp qua màn hình; chỉ tập trung vào tờ đề, câu hỏi, công thức, chữ viết tay trên giấy hoặc màn hình bài tập.
+Tìm, giải và chấm ngay tối đa 6 câu hỏi / chỗ trống / phương trình / câu trắc nghiệm thấy rõ nhất. Trả lời JSON ngắn gọn tiếng Việt:
+- "questionLabel": nhãn câu (VD: "Câu 1", "(2)", "Bài 3a").
+- "studentAnswer": đọc thật kỹ chữ viết tay, gạch chân hoặc chữ cái đã khoanh của học sinh; để chuỗi rỗng "" nếu chưa làm.
+- "correctAnswer": đáp án đúng ngắn gọn, chuẩn xác nhất (VD: "children", "C. humorous", "x = 2; x = -3", "18 cm").
+- "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" (học sinh làm đúng) hoặc "wrong" (sai/sai chính tả/sai đơn vị/khoanh nhầm); chỉ dùng "solved" khi học sinh chưa làm (studentAnswer = ""); dùng "none" nếu không phải câu hỏi.
+- "objectName": tên câu + đáp án đúng ngắn gọn.
+- "shortUse": 1 câu giải thích ngắn gọn lý do đúng/sai hoặc công thức mấu chốt.
+- BẮT BUỘC có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám khít từng câu hỏi hoặc ô đáp án đó, ymin < ymax, xmin < xmax).${extra}`;
+    }
+
+    return `Bạn là giáo sư & gia sư AI xuất sắc mọi môn học từ cơ bản tới nâng cao (Toán đại số/hình học/giải tích, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, Tin học/Lập trình, Toán cao cấp).
+Bỏ qua hoàn toàn khung UI/thanh điều hướng điện thoại nếu chụp qua màn hình; đọc thật kỹ đề bài, số mũ, phân số, công thức hóa học và chữ viết tay của học sinh.
+Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / chỗ trống / bài tập khó trong ảnh. Quy tắc bắt buộc (trả lời tiếng Việt):
+- Tự kiểm tra kỹ lại phép tính, phương trình, điều kiện xác định và ngữ pháp trước khi chốt kết quả; TUYỆT ĐỐI không đoán bừa câu khó.
+- "questionLabel": nhãn câu (VD: "Câu 1", "(2)", "Bài 3").
+- "studentAnswer": ghi đúng đáp án học sinh đã khoanh/viết tay trong ảnh (để "" nếu chưa làm).
+- "correctAnswer": đáp án đúng cuối cùng, ngắn gọn và chính xác tuyệt đối.
+- "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" (học sinh làm đúng) hoặc "wrong" (học sinh làm sai kể cả sai chính tả, sai dấu, thiếu nghiệm); chỉ dùng "solved" khi đề chưa có bài làm (studentAnswer = ""); dùng "none" nếu chỉ là ghi chú tham khảo.
+- "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn đúng vị trí câu hỏi hoặc chỗ làm bài đó (ymin < ymax, xmin < xmax).
+- "extractedText": chép lại nguyên văn đề bài & dữ kiện câu đó.
+- "shortUse": nhận xét 1 câu ngay trọng tâm tại sao đúng hoặc sai.
+- "uses": 1-3 ý tóm tắt đáp án và công thức cốt lõi.
+- "howToUse": lời giải chi tiết từng bước (Bước 1 -> Bước 2 -> Kết luận), rõ ràng kể cả với bài rất khó.
+- "proInsights": kiến thức, định lý hoặc quy tắc ngữ pháp áp dụng.
+- "safetyNotes": bẫy sai thường gặp khi đi thi (điều kiện xác định, đổi đơn vị, ngoại lệ...).${extra}`;
+  }
 
   if (liveMode) {
     return `Bạn là AI đa lĩnh vực (${domainHint}). Phát hiện tối đa 3 đối tượng nổi bật nhất trong ảnh. Trả lời JSON ngắn gọn tiếng Việt.
@@ -214,6 +329,27 @@ function confidenceLabelFromScore(score) {
   return 'Thấp';
 }
 
+function cleanStudentAnswer(rawAnswer) {
+  if (typeof rawAnswer !== 'string') return '';
+  const trimmed = rawAnswer.trim();
+  if (!trimmed) return '';
+  if (/^(chưa\s*làm|chưa\s*có(\s*câu\s*trả\s*lời|\s*đáp\s*án)?|trống|không\s*có|none|null|n\/a|-)$/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+function normalizeGradeStatus(rawStatus, studentAnswer = '', correctAnswer = '') {
+  const val = String(rawStatus || '').trim().toLowerCase();
+  if (val === 'correct' || val === 'wrong' || val === 'solved') {
+    return val;
+  }
+  if (!studentAnswer && correctAnswer) {
+    return 'solved';
+  }
+  return 'none';
+}
+
 function normalizeAnalysisPayload(parsed) {
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
   const items = rawItems
@@ -227,6 +363,8 @@ function normalizeAnalysisPayload(parsed) {
       const uses = Array.isArray(item.uses) ? item.uses.filter(Boolean) : [];
       const polygon = normalizePolygon(item.polygon);
       const box2d = normalizeBox2d(item.box_2d) || polygonToBox2d(polygon);
+      const studentAnswer = cleanStudentAnswer(item.studentAnswer);
+      const correctAnswer = typeof item.correctAnswer === 'string' ? item.correctAnswer.trim() : '';
       return {
         index: idx + 1,
         objectName: item.objectName || `Đồ vật #${idx + 1}`,
@@ -235,6 +373,10 @@ function normalizeAnalysisPayload(parsed) {
         confidence: confidenceLabelFromScore(confidenceScore),
         box_2d: box2d,
         polygon,
+        questionLabel: typeof item.questionLabel === 'string' ? item.questionLabel.trim() : '',
+        studentAnswer,
+        correctAnswer,
+        gradeStatus: normalizeGradeStatus(item.gradeStatus, studentAnswer, correctAnswer),
         extractedText: typeof item.extractedText === 'string' ? item.extractedText.trim() : '',
         shortUse: item.shortUse || uses[0] || '',
         uses,
@@ -373,10 +515,51 @@ function parseAnalysisJsonSafely(rawText) {
   }
 }
 
-function buildDemoResult(customPrompt) {
+function buildDemoResult(customPrompt, domainMode = 'auto') {
   const extraNote = customPrompt
     ? ` (Ghi chú câu hỏi của bạn: "${customPrompt}" — ở chế độ thật, AI sẽ phân tích trực tiếp theo ảnh và câu hỏi này.)`
     : '';
+  if (domainMode === 'study') {
+    return normalizeAnalysisPayload({
+      detectedDomain: 'Học tập — Chấm bài & Giải chi tiết (Demo)',
+      summary: 'Đã chấm thử 2 câu minh họa (màu xanh = Đúng, màu đỏ = Sai).' + extraNote,
+      followUpTip: '',
+      items: [
+        {
+          objectName: 'Câu 1: children',
+          category: 'Tiếng Anh / Ngữ pháp',
+          confidenceScore: 97,
+          box_2d: [180, 140, 310, 820],
+          questionLabel: 'Câu 1',
+          studentAnswer: 'children',
+          correctAnswer: 'children',
+          gradeStatus: 'correct',
+          extractedText: 'We have been best friends since we were (1) ____.',
+          shortUse: 'Đúng: danh từ số nhiều "children" đi với "were".',
+          uses: ['Cụm đúng: since we were children'],
+          howToUse: 'Bước 1: Sau "we were" cần danh từ số nhiều chỉ người. Bước 2: "children" phù hợp hoàn toàn.',
+          proInsights: 'Since + QKĐ (when/as children), mệnh đề chính dùng HTHT.',
+          safetyNotes: 'Tránh viết "childs" vì "child" có số nhiều bất quy tắc là "children".',
+        },
+        {
+          objectName: 'Câu 2: Giải phương trình bậc hai',
+          category: 'Toán học',
+          confidenceScore: 95,
+          box_2d: [380, 140, 560, 860],
+          questionLabel: 'Câu 2',
+          studentAnswer: 'x = 2',
+          correctAnswer: 'x = 2 hoặc x = 3',
+          gradeStatus: 'wrong',
+          extractedText: 'x^2 - 5x + 6 = 0',
+          shortUse: 'Sai vì học sinh chỉ tìm 1 nghiệm x = 2, thiếu nghiệm x = 3.',
+          uses: ['Phương trình có 2 nghiệm: x = 2 và x = 3'],
+          howToUse: 'Bước 1: Phân tích x^2 - 5x + 6 = (x - 2)(x - 3) = 0. Bước 2: Suy ra x = 2 hoặc x = 3.',
+          proInsights: 'Áp dụng Vi-et: x1 + x2 = 5, x1*x2 = 6.',
+          safetyNotes: 'Luôn kiểm tra đủ nghiệm với phương trình bậc hai (Δ = 1 > 0).',
+        },
+      ],
+    });
+  }
   return normalizeAnalysisPayload({
     detectedDomain: 'Đa lĩnh vực (Demo)',
     summary:
@@ -432,9 +615,9 @@ function buildDemoResult(customPrompt) {
   });
 }
 
-function buildModelCandidates(primaryModel) {
+function buildModelCandidates(primaryModel, fallbackModels = FALLBACK_MODELS) {
   const candidates = [];
-  for (const name of [primaryModel, ...FALLBACK_MODELS]) {
+  for (const name of [primaryModel, ...fallbackModels]) {
     if (name && !candidates.includes(name)) {
       candidates.push(name);
     }
@@ -445,8 +628,9 @@ function buildModelCandidates(primaryModel) {
 function isTransientModelError(err) {
   if (!err) return false;
   if (TRANSIENT_STATUS_CODES.has(err.upstreamStatus)) return true;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
   const msg = String(err.message || '');
-  return /high demand|overloaded|try again|unavailable|resource exhausted|rate limit|quota/i.test(msg);
+  return /high demand|overloaded|try again|unavailable|resource exhausted|rate limit|quota|timeout|aborted/i.test(msg);
 }
 
 function resetModelCooldowns(cooldownMap = modelCooldowns) {
@@ -479,8 +663,9 @@ async function runWithModelFallback({
   run,
   cooldownMap = modelCooldowns,
   nowFn = Date.now,
+  fallbackModels = FALLBACK_MODELS,
 }) {
-  const rawCandidates = buildModelCandidates(primaryModel);
+  const rawCandidates = buildModelCandidates(primaryModel, fallbackModels);
   const candidates = orderCandidatesByCooldown(rawCandidates, cooldownMap, nowFn());
   let lastTransientErr = null;
 
@@ -507,19 +692,32 @@ async function runWithModelFallback({
   );
 }
 
-async function postGeminiGenerateContent({ apiKey, model, requestBody }) {
+async function postGeminiGenerateContent({ apiKey, model, requestBody, timeoutMs = GEMINI_TIMEOUT_MS }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent`;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify(requestBody),
-  });
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(requestBody),
+    });
+  } catch (networkErr) {
+    const err = new Error(
+      networkErr?.name === 'TimeoutError'
+        ? `Model ${model} phản hồi chậm quá ${Math.round(timeoutMs / 1000)}s.`
+        : networkErr?.message || 'Lỗi kết nối tới Gemini API.'
+    );
+    err.upstreamStatus = 504;
+    err.statusCode = 504;
+    throw err;
+  }
 
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
@@ -555,12 +753,38 @@ async function callGeminiVision({
   domainMode = 'auto',
   liveMode = false,
 }) {
+  const isStudy = domainMode === 'study';
+  const fallbackModels = isStudy
+    ? liveMode || fastMode
+      ? STUDY_FAST_FALLBACK_MODELS
+      : STUDY_FALLBACK_MODELS
+    : FALLBACK_MODELS;
+
   return runWithModelFallback({
     primaryModel: model,
+    fallbackModels,
     run: async (candidateModel) => {
+      const generationConfig = {
+        temperature: isStudy || fastMode || liveMode ? 0.1 : 0.2,
+        maxOutputTokens: isStudy ? (liveMode ? 1400 : 2800) : liveMode ? 450 : fastMode ? 1000 : 2048,
+        responseMimeType: 'application/json',
+        responseSchema: buildAnalysisSchema(liveMode, domainMode),
+      };
+
+      if (isStudy) {
+        if (/^gemini-3\./i.test(candidateModel)) {
+          generationConfig.thinkingConfig = {
+            thinkingLevel: liveMode || fastMode ? 'LOW' : 'MEDIUM',
+          };
+        }
+      } else if (liveMode) {
+        generationConfig.mediaResolution = 'MEDIA_RESOLUTION_LOW';
+      }
+
       const rawText = await postGeminiGenerateContent({
         apiKey,
         model: candidateModel,
+        timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GEMINI_TIMEOUT_MS,
         requestBody: {
           contents: [
             {
@@ -575,13 +799,7 @@ async function callGeminiVision({
               ],
             },
           ],
-          generationConfig: {
-            temperature: fastMode || liveMode ? 0.1 : 0.2,
-            maxOutputTokens: liveMode ? 450 : fastMode ? 1000 : 2048,
-            responseMimeType: 'application/json',
-            responseSchema: buildAnalysisSchema(liveMode),
-            ...(liveMode ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}),
-          },
+          generationConfig,
         },
       });
 
@@ -590,16 +808,25 @@ async function callGeminiVision({
   });
 }
 
-async function callGeminiFollowUp({ apiKey, model, imageBase64, mimeType, itemContext, question }) {
+async function callGeminiFollowUp({
+  apiKey,
+  model,
+  imageBase64,
+  mimeType,
+  itemContext,
+  question,
+  domainMode = 'auto',
+}) {
   const contextText = itemContext
     ? `Đối tượng người dùng đang xem: ${itemContext}.`
     : 'Người dùng đang hỏi thêm về hình ảnh vừa quét.';
   const prompt = `Bạn là trợ lý AI đa lĩnh vực am hiểu mọi ngành nghề. ${contextText}
 Câu hỏi tiếp theo của người dùng: "${question}"
-Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).`;
+Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng theo đúng chuyên ngành; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).`;
 
   return runWithModelFallback({
     primaryModel: model,
+    fallbackModels: domainMode === 'study' ? STUDY_FALLBACK_MODELS : FALLBACK_MODELS,
     run: (candidateModel) =>
       postGeminiGenerateContent({
         apiKey,
@@ -623,8 +850,8 @@ Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, 
             },
           ],
           generationConfig: {
-            temperature: 0.25,
-            maxOutputTokens: 1000,
+            temperature: domainMode === 'study' ? 0.15 : 0.25,
+            maxOutputTokens: domainMode === 'study' ? 2048 : 1000,
           },
         },
       }),
@@ -693,12 +920,14 @@ function createAppServer() {
 
         const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
 
+        const safeDomainMode = typeof domainMode === 'string' ? domainMode : 'auto';
+
         if (demoMode === true) {
           sendJson(res, 200, {
             ok: true,
             mode: 'demo',
             model: 'demo-simulator',
-            result: buildDemoResult(customPrompt),
+            result: buildDemoResult(customPrompt, safeDomainMode),
           });
           return;
         }
@@ -718,9 +947,16 @@ function createAppServer() {
         }
 
         const useFastMode = Boolean(fastMode);
+        const isLive = Boolean(liveMode);
         const model =
           (typeof modelOverride === 'string' && modelOverride.trim()) ||
-          (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
+          (safeDomainMode === 'study'
+            ? useFastMode || isLive
+              ? STUDY_FAST_MODEL
+              : STUDY_MODEL
+            : useFastMode
+              ? FAST_MODEL
+              : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
 
         const { data: result, usedModel } = await callGeminiVision({
           apiKey,
@@ -729,8 +965,8 @@ function createAppServer() {
           mimeType: safeMimeType,
           customPrompt,
           fastMode: useFastMode,
-          domainMode: typeof domainMode === 'string' ? domainMode : 'auto',
-          liveMode: Boolean(liveMode),
+          domainMode: safeDomainMode,
+          liveMode: isLive,
         });
 
         sendJson(res, 200, {
@@ -760,6 +996,7 @@ function createAppServer() {
           modelOverride,
           demoMode,
           fastMode,
+          domainMode,
         } = body;
 
         if (!question || typeof question !== 'string' || !question.trim()) {
@@ -792,9 +1029,14 @@ function createAppServer() {
         }
 
         const useFastMode = Boolean(fastMode);
+        const safeDomainMode = typeof domainMode === 'string' ? domainMode : 'auto';
         const model =
           (typeof modelOverride === 'string' && modelOverride.trim()) ||
-          (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
+          (safeDomainMode === 'study'
+            ? STUDY_MODEL
+            : useFastMode
+              ? FAST_MODEL
+              : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
         const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
 
         const { data: answer, usedModel } = await callGeminiFollowUp({
@@ -804,6 +1046,7 @@ function createAppServer() {
           mimeType: safeMimeType,
           itemContext: typeof itemContext === 'string' ? itemContext : '',
           question: question.trim(),
+          domainMode: safeDomainMode,
         });
 
         sendJson(res, 200, {

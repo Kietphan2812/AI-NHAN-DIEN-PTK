@@ -174,6 +174,66 @@ body {
   background: rgba(0, 0, 0, 0.72);
 }
 
+.bbox-item.grade-correct,
+.bbox-item.grade-solved {
+  border-color: #22c55e;
+  box-shadow: inset 0 0 0 1px rgba(5, 46, 22, 0.45), 0 0 10px rgba(34, 197, 94, 0.25);
+}
+
+.bbox-item.grade-wrong {
+  border-color: #ef4444;
+  box-shadow: inset 0 0 0 1px rgba(69, 10, 10, 0.5), 0 0 12px rgba(239, 68, 68, 0.35);
+}
+
+.bbox-label.study-badge {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  white-space: normal;
+  max-width: min(260px, 74vw);
+  line-height: 1.25;
+}
+
+.bbox-label.grade-correct,
+.bbox-label.grade-solved {
+  background: rgba(5, 46, 22, 0.9);
+  border-color: rgba(74, 222, 128, 0.88);
+  box-shadow: inset 4px 0 0 0 #22c55e, 0 3px 12px rgba(0, 0, 0, 0.58);
+}
+
+.bbox-label.grade-wrong {
+  background: rgba(69, 10, 10, 0.92);
+  border-color: rgba(248, 113, 113, 0.92);
+  box-shadow: inset 4px 0 0 0 #ef4444, 0 3px 12px rgba(0, 0, 0, 0.6);
+}
+
+.study-badge-main {
+  font-weight: 800;
+  font-size: 0.76rem;
+}
+
+.grade-correct .study-badge-main,
+.grade-solved .study-badge-main {
+  color: #4ade80;
+}
+
+.grade-wrong .study-badge-main {
+  color: #ff6b6b;
+}
+
+.study-badge-sub {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.study-badge-fix {
+  color: #86efac;
+  font-weight: 700;
+}
+
 .camera-placeholder {
   position: absolute;
   inset: 0;
@@ -676,6 +736,69 @@ input:focus {
   margin: 0 0 12px;
   color: #e2e8f0;
   font-size: 0.9rem;
+}
+
+.study-grade-banner {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 5px;
+  font-size: 0.86rem;
+}
+
+.study-grade-banner.grade-correct,
+.study-grade-banner.grade-solved {
+  background: rgba(5, 46, 22, 0.55);
+  border-color: rgba(74, 222, 128, 0.65);
+}
+
+.study-grade-banner.grade-wrong {
+  background: rgba(69, 10, 10, 0.6);
+  border-color: rgba(248, 113, 113, 0.72);
+}
+
+.study-grade-verdict {
+  font-weight: 800;
+  font-size: 0.9rem;
+}
+
+.study-grade-banner.grade-correct .study-grade-verdict,
+.study-grade-banner.grade-solved .study-grade-verdict,
+.study-ans-good {
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.study-grade-banner.grade-wrong .study-grade-verdict,
+.study-ans-bad {
+  color: #ff6b6b;
+  font-weight: 700;
+}
+
+.study-grade-line {
+  color: #f1f5f9;
+  line-height: 1.38;
+}
+
+.overlay-verdict-good {
+  color: #4ade80;
+  font-weight: 800;
+}
+
+.overlay-verdict-bad {
+  color: #ff6b6b;
+  font-weight: 800;
+}
+
+.detected-item-btn.grade-correct,
+.detected-item-btn.grade-solved {
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+.detected-item-btn.grade-wrong {
+  border-color: rgba(248, 113, 113, 0.55);
 }
 
 .detected-section {
