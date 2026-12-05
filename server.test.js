@@ -109,5 +109,33 @@ test('POST /api/analyze supports demoMode simulation', async () => {
     assert.equal(body.result.items[0].index, 1);
     assert.equal(body.result.items[1].index, 2);
     assert.equal(body.result.items[0].box_2d.length, 4);
+    assert.ok(body.result.detectedDomain);
+    assert.ok(body.result.proInsights);
+  });
+});
+
+test('POST /api/followup validates question and supports demoMode', async () => {
+  await withServer(async (baseUrl) => {
+    const emptyRes = await fetch(`${baseUrl}/api/followup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: '   ' }),
+    });
+    assert.equal(emptyRes.status, 400);
+
+    const demoRes = await fetch(`${baseUrl}/api/followup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Giải chi tiết giúp tôi',
+        itemContext: 'Bài tập toán',
+        demoMode: true,
+      }),
+    });
+    assert.equal(demoRes.status, 200);
+    const demoBody = await demoRes.json();
+    assert.equal(demoBody.ok, true);
+    assert.equal(demoBody.mode, 'demo');
+    assert.match(demoBody.answer, /Giải chi tiết giúp tôi/);
   });
 });

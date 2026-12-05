@@ -3,6 +3,7 @@ const STORAGE_KEYS = {
   model: 'ai_scanner_gemini_model',
   demoMode: 'ai_scanner_demo_mode',
   fastMode: 'ai_scanner_fast_mode',
+  domainMode: 'ai_scanner_domain_mode',
   history: 'ai_scanner_history',
 };
 
@@ -36,9 +37,11 @@ const els = {
   liveScanBtn: document.getElementById('liveScanBtn'),
   scanBtn: document.getElementById('scanBtn'),
   switchCameraBtn: document.getElementById('switchCameraBtn'),
+  torchBtn: document.getElementById('torchBtn'),
   retakeBtn: document.getElementById('retakeBtn'),
   fileInput: document.getElementById('fileInput'),
   fastModeCheckbox: document.getElementById('fastModeCheckbox'),
+  domainChips: document.getElementById('domainChips'),
   customPromptInput: document.getElementById('customPromptInput'),
   liveOverlay: document.getElementById('liveOverlay'),
   liveStatusText: document.getElementById('liveStatusText'),
@@ -51,6 +54,7 @@ const els = {
   resultContent: document.getElementById('resultContent'),
   speakBtn: document.getElementById('speakBtn'),
 
+  resDomain: document.getElementById('resDomain'),
   resCategory: document.getElementById('resCategory'),
   resConfidence: document.getElementById('resConfidence'),
   resMode: document.getElementById('resMode'),
@@ -59,13 +63,21 @@ const els = {
   detectedItemsSection: document.getElementById('detectedItemsSection'),
   detectedCountLabel: document.getElementById('detectedCountLabel'),
   detectedItemsList: document.getElementById('detectedItemsList'),
+  extractedTextBlock: document.getElementById('extractedTextBlock'),
+  resExtractedText: document.getElementById('resExtractedText'),
   resUses: document.getElementById('resUses'),
   howToUseBlock: document.getElementById('howToUseBlock'),
   resHowToUse: document.getElementById('resHowToUse'),
+  proInsightsBlock: document.getElementById('proInsightsBlock'),
+  resProInsights: document.getElementById('resProInsights'),
   safetyBlock: document.getElementById('safetyBlock'),
   resSafety: document.getElementById('resSafety'),
   tipBlock: document.getElementById('tipBlock'),
   resTip: document.getElementById('resTip'),
+  followupForm: document.getElementById('followupForm'),
+  followupInput: document.getElementById('followupInput'),
+  followupSendBtn: document.getElementById('followupSendBtn'),
+  followupAnswerBox: document.getElementById('followupAnswerBox'),
 
   historyList: document.getElementById('historyList'),
   clearHistoryBtn: document.getElementById('clearHistoryBtn'),
@@ -88,12 +100,15 @@ const state = {
   hasServerApiKey: false,
   serverModel: 'gemini-3.1-flash-lite',
   pendingUploadImage: null, // { base64, mimeType, dataUrl } when user picks a file
+  lastCapturedImage: null,
   lastResult: null,
   selectedItemIndex: 0,
   lastSourceSize: null,
   liveRunning: false,
   lastLiveSignature: null,
   lastLiveScanAt: 0,
+  torchOn: false,
+  domainMode: localStorage.getItem(STORAGE_KEYS.domainMode) || 'auto',
 };
 
 const diffCanvas = document.createElement('canvas');
@@ -138,11 +153,39 @@ async function checkServerHealth() {
 }
 
 function stopCameraStream() {
+  state.torchOn = false;
+  els.torchBtn.classList.remove('btn-torch-on');
+  els.torchBtn.classList.add('hidden');
   if (state.stream) {
     for (const track of state.stream.getTracks()) {
       track.stop();
     }
     state.stream = null;
+  }
+}
+
+function updateTorchSupport(stream) {
+  const track = stream?.getVideoTracks?.()[0];
+  const caps = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() : null;
+  const supported = Boolean(caps && caps.torch);
+  els.torchBtn.classList.toggle('hidden', !supported);
+  if (!supported) {
+    state.torchOn = false;
+    els.torchBtn.classList.remove('btn-torch-on');
+  }
+}
+
+async function toggleTorch() {
+  const track = state.stream?.getVideoTracks?.()[0];
+  if (!track) return;
+  const next = !state.torchOn;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: next }] });
+    state.torchOn = next;
+    els.torchBtn.classList.toggle('btn-torch-on', next);
+    els.torchBtn.textContent = next ? 'Tắt Flash' : 'Đèn Flash';
+  } catch {
+    showError('Thiết bị hoặc trình duyệt này không hỗ trợ bật đèn Flash.');
   }
 }
 
@@ -170,6 +213,7 @@ async function startCamera() {
       audio: false,
     });
     state.stream = stream;
+    updateTorchSupport(stream);
     els.cameraVideo.srcObject = stream;
     els.cameraVideo.play().catch(() => {});
     els.cameraVideo.classList.remove('hidden');
@@ -313,7 +357,8 @@ function renderBoundingBoxes() {
 
 function renderSelectedItemDetails(item, fallbackResult, meta) {
   const active = item || fallbackResult;
-  els.resCategory.textContent = active.category || 'Đồ vật';
+  els.resDomain.textContent = fallbackResult.detectedDomain || 'Đa lĩnh vực';
+  els.resCategory.textContent = active.category || 'Đối tượng';
   const confText = active.confidenceScore
     ? `${active.confidence || 'Cao'} (${active.confidenceScore}%)`
     : active.confidence || 'Trung bình';
@@ -329,10 +374,18 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
       ? `${item.shortUse ? item.shortUse + ' — ' : ''}${fallbackResult.summary}`
       : fallbackResult.summary || active.shortUse || '';
 
+  const extracted = active.extractedText || fallbackResult.extractedText || '';
+  if (extracted) {
+    els.extractedTextBlock.classList.remove('hidden');
+    els.resExtractedText.textContent = extracted;
+  } else {
+    els.extractedTextBlock.classList.add('hidden');
+  }
+
   els.resUses.innerHTML = '';
   const uses = Array.isArray(active.uses) && active.uses.length > 0
     ? active.uses
-    : ['Chưa có thông tin công dụng cụ thể.'];
+    : ['Chưa có thông tin cụ thể.'];
   for (const useText of uses) {
     const li = document.createElement('li');
     li.textContent = useText;
@@ -344,6 +397,14 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
     els.resHowToUse.textContent = active.howToUse;
   } else {
     els.howToUseBlock.classList.add('hidden');
+  }
+
+  const insights = active.proInsights || fallbackResult.proInsights || '';
+  if (insights) {
+    els.proInsightsBlock.classList.remove('hidden');
+    els.resProInsights.textContent = insights;
+  } else {
+    els.proInsightsBlock.classList.add('hidden');
   }
 
   if (active.safetyNotes) {
@@ -428,6 +489,8 @@ function renderResult(result, meta) {
   els.resultEmpty.classList.add('hidden');
   els.resultLoading.classList.add('hidden');
   els.resultContent.classList.remove('hidden');
+  els.followupAnswerBox.classList.add('hidden');
+  els.followupAnswerBox.textContent = '';
   els.speakBtn.classList.toggle('hidden', !('speechSynthesis' in window));
 
   const primaryItem = Array.isArray(result.items) && result.items.length > 0 ? result.items[0] : null;
@@ -510,6 +573,10 @@ function renderHistory() {
     btn.addEventListener('click', () => {
       stopLiveScan();
       hideError();
+      const base64Part = (entry.thumbnailUrl || '').split(',')[1] || '';
+      state.lastCapturedImage = base64Part
+        ? { base64: base64Part, mimeType: 'image/jpeg', dataUrl: entry.thumbnailUrl }
+        : null;
       els.capturedPreview.onload = () => renderBoundingBoxes();
       els.capturedPreview.src = entry.thumbnailUrl;
       els.capturedPreview.classList.remove('hidden');
@@ -550,6 +617,7 @@ function frameDiffScore(sigA, sigB) {
 }
 
 async function requestAnalysis(captured) {
+  state.lastCapturedImage = captured;
   const settings = getSettings();
   const response = await fetch('/api/analyze', {
     method: 'POST',
@@ -562,6 +630,7 @@ async function requestAnalysis(captured) {
       customPrompt: els.customPromptInput.value.trim(),
       demoMode: settings.demoMode,
       fastMode: settings.fastMode,
+      domainMode: state.domainMode,
     }),
   });
 
@@ -761,7 +830,70 @@ function speakLastResult() {
   window.speechSynthesis.speak(utterance);
 }
 
+function initDomainChips() {
+  const buttons = els.domainChips.querySelectorAll('.domain-chip');
+  for (const btn of buttons) {
+    btn.classList.toggle('active', btn.dataset.domain === state.domainMode);
+    btn.addEventListener('click', () => {
+      state.domainMode = btn.dataset.domain || 'auto';
+      localStorage.setItem(STORAGE_KEYS.domainMode, state.domainMode);
+      for (const b of buttons) {
+        b.classList.toggle('active', b === btn);
+      }
+      if (state.liveRunning) {
+        state.lastLiveSignature = null;
+      }
+    });
+  }
+}
+
+async function handleFollowUpSubmit(e) {
+  e.preventDefault();
+  const question = els.followupInput.value.trim();
+  if (!question) return;
+
+  const settings = getSettings();
+  const activeItem =
+    state.lastResult?.items?.[state.selectedItemIndex] || state.lastResult;
+  const itemContext = activeItem
+    ? `${activeItem.objectName} (${activeItem.category}): ${activeItem.shortUse || activeItem.summary || ''}`
+    : '';
+
+  els.followupSendBtn.disabled = true;
+  els.followupAnswerBox.classList.remove('hidden');
+  els.followupAnswerBox.textContent = 'AI đang suy nghĩ câu trả lời...';
+
+  try {
+    const response = await fetch('/api/followup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: state.lastCapturedImage?.base64 || '',
+        mimeType: state.lastCapturedImage?.mimeType || 'image/jpeg',
+        itemContext,
+        question,
+        apiKeyOverride: settings.apiKey,
+        modelOverride: settings.fastMode ? '' : settings.model,
+        demoMode: settings.demoMode,
+        fastMode: settings.fastMode,
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || 'Không thể trả lời câu hỏi này.');
+    }
+    els.followupAnswerBox.textContent = data.answer;
+    els.followupInput.value = '';
+  } catch (err) {
+    els.followupAnswerBox.textContent = `Lỗi: ${err.message}`;
+  } finally {
+    els.followupSendBtn.disabled = false;
+  }
+}
+
 els.startCameraBtn.addEventListener('click', startCamera);
+els.torchBtn.addEventListener('click', toggleTorch);
+els.followupForm.addEventListener('submit', handleFollowUpSubmit);
 els.liveScanBtn.addEventListener('click', () => {
   if (state.liveRunning) {
     stopLiveScan();
@@ -830,5 +962,6 @@ els.clearHistoryBtn.addEventListener('click', () => {
   renderHistory();
 });
 
+initDomainChips();
 checkServerHealth();
 renderHistory();

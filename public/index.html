@@ -12,8 +12,8 @@
         <div class="brand">
           <div class="brand-icon" aria-hidden="true">◉</div>
           <div>
-            <h1>AI Object Scanner</h1>
-            <p class="subtitle">Quét đồ vật bằng camera để biết tên gì &amp; dùng làm gì</p>
+            <h1>AI Omni Scanner</h1>
+            <p class="subtitle">Quét camera nhận diện đa lĩnh vực: đồ vật, học tập, kỹ thuật, y tế, thực vật, dịch chữ</p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -69,6 +69,9 @@
             <button id="switchCameraBtn" type="button" class="btn btn-secondary" title="Đổi camera trước/sau">
               Đổi Camera
             </button>
+            <button id="torchBtn" type="button" class="btn btn-secondary hidden" title="Bật/tắt đèn Flash">
+              Đèn Flash
+            </button>
             <button id="retakeBtn" type="button" class="btn btn-secondary hidden">
               Mở lại Camera
             </button>
@@ -85,12 +88,25 @@
             </label>
           </div>
 
+          <div class="domain-section">
+            <span class="prompt-label">Lĩnh vực phân tích</span>
+            <div id="domainChips" class="domain-chips" role="group" aria-label="Chọn lĩnh vực phân tích">
+              <button type="button" class="domain-chip active" data-domain="auto">Tự động (Tất cả)</button>
+              <button type="button" class="domain-chip" data-domain="objects">Đồ vật &amp; Công cụ</button>
+              <button type="button" class="domain-chip" data-domain="study">Học tập &amp; Giải bài</button>
+              <button type="button" class="domain-chip" data-domain="tech">Kỹ thuật &amp; Điện tử</button>
+              <button type="button" class="domain-chip" data-domain="health">Thuốc &amp; Mỹ phẩm</button>
+              <button type="button" class="domain-chip" data-domain="nature">Thực phẩm &amp; Cây cối</button>
+              <button type="button" class="domain-chip" data-domain="text">Đọc &amp; Dịch chữ</button>
+            </div>
+          </div>
+
           <div class="prompt-row">
-            <label for="customPromptInput" class="prompt-label">Câu hỏi thêm (tuỳ chọn)</label>
+            <label for="customPromptInput" class="prompt-label">Câu hỏi / yêu cầu thêm trước khi quét (tuỳ chọn)</label>
             <input
               id="customPromptInput"
               type="text"
-              placeholder="Ví dụ: Đồ vật này dùng trong trường hợp nào? Nút màu đỏ để làm gì?"
+              placeholder="Ví dụ: Giải bài tập này, Dịch nhãn tiếng Anh, Linh kiện này là gì..."
             />
           </div>
         </section>
@@ -121,6 +137,7 @@
 
           <article id="resultContent" class="result-content hidden">
             <div class="badges-row">
+              <span id="resDomain" class="badge badge-domain"></span>
               <span id="resCategory" class="badge badge-category"></span>
               <span id="resConfidence" class="badge badge-confidence"></span>
               <span id="resMode" class="badge badge-mode"></span>
@@ -137,23 +154,48 @@
               <div id="detectedItemsList" class="detected-list"></div>
             </div>
 
+            <div id="extractedTextBlock" class="info-block hidden">
+              <h4>Chữ / Ký hiệu / Công thức đọc được</h4>
+              <pre id="resExtractedText" class="extracted-text"></pre>
+            </div>
+
             <div class="info-block">
-              <h4>Dùng để làm gì?</h4>
+              <h4>Công dụng / Ý nghĩa chính</h4>
               <ul id="resUses" class="uses-list"></ul>
             </div>
 
             <div id="howToUseBlock" class="info-block">
-              <h4>Cách sử dụng cơ bản</h4>
+              <h4>Cách sử dụng / Hướng dẫn giải</h4>
               <p id="resHowToUse"></p>
             </div>
 
+            <div id="proInsightsBlock" class="info-block hidden">
+              <h4>Kiến thức chuyên sâu theo ngành</h4>
+              <p id="resProInsights"></p>
+            </div>
+
             <div id="safetyBlock" class="info-block">
-              <h4>Lưu ý an toàn &amp; bảo quản</h4>
+              <h4>Lưu ý an toàn &amp; tham khảo</h4>
               <p id="resSafety"></p>
             </div>
 
             <div id="tipBlock" class="alert alert-tip hidden">
               <strong>Mẹo chụp nét hơn:</strong> <span id="resTip"></span>
+            </div>
+
+            <div id="followupSection" class="followup-section">
+              <h4>Hỏi sâu thêm về kết quả này</h4>
+              <form id="followupForm" class="followup-form">
+                <input
+                  id="followupInput"
+                  type="text"
+                  placeholder="Ví dụ: Giải chi tiết hơn, thành phần có an toàn không, giá bao nhiêu..."
+                />
+                <button id="followupSendBtn" type="submit" class="btn btn-primary btn-sm">
+                  Hỏi AI
+                </button>
+              </form>
+              <div id="followupAnswerBox" class="followup-answer hidden"></div>
             </div>
           </article>
 

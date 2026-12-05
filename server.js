@@ -80,33 +80,55 @@ function readJsonBody(req) {
   });
 }
 
-function buildAnalysisPrompt(customPrompt, fastMode = false) {
+const DOMAIN_PRESETS = {
+  auto: 'Tự động nhận diện mọi lĩnh vực (đồ vật, kỹ thuật, học tập/bài tập, thuốc/mỹ phẩm, thực phẩm, cây cối/động vật, văn bản/biển báo, công nghệ/mã lỗi...)',
+  objects: 'Đồ vật, công cụ, gia dụng & thiết bị đời sống',
+  study: 'Học tập, sách vở, bài tập Toán/Lý/Hóa/Sinh/Văn/Anh/Tin, công thức & biểu đồ',
+  tech: 'Kỹ thuật, linh kiện điện tử, cơ khí, máy móc, phần cứng & mã lỗi màn hình',
+  health: 'Thuốc, thực phẩm chức năng, mỹ phẩm & vật tư y tế (đọc thành phần, công dụng, cảnh báo tham khảo)',
+  nature: 'Thực phẩm, món ăn, cây cối, hoa lá, động vật & côn trùng',
+  text: 'Đọc chữ (OCR), dịch ngoại ngữ, giải thích biển báo, nhãn mác & tài liệu',
+};
+
+function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto') {
+  const domainHint = DOMAIN_PRESETS[domainMode] || DOMAIN_PRESETS.auto;
   const extra =
     typeof customPrompt === 'string' && customPrompt.trim()
-      ? `\nCâu hỏi thêm: "${customPrompt.trim()}". Trả lời ngắn trong summary hoặc phần mô tả món liên quan.`
+      ? `\nYêu cầu/câu hỏi riêng của người dùng: "${customPrompt.trim()}". Hãy trả lời trực tiếp và chính xác điểm này.`
       : '';
 
   const maxItems = fastMode ? 6 : 8;
-  return `Hãy phát hiện tất cả các đồ vật riêng biệt nổi bật trong ảnh (tối đa ${maxItems} món, bỏ qua nền tường/trần). Trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần (không bọc markdown):
+  const detailRule = fastMode
+    ? 'Giữ mỗi câu trả lời súc tích, đi thẳng vào trọng tâm (1 câu/mục).'
+    : 'Giải thích đầy đủ, chuyên sâu theo đúng chuyên ngành.';
+
+  return `Bạn là chuyên gia AI đa lĩnh vực am hiểu mọi ngành nghề (đời sống, kỹ thuật, điện tử, cơ khí, toán/lý/hóa/văn/anh/tin học, y dược/mỹ phẩm, sinh học/cây cối/động vật, ẩm thực, tài liệu/dịch thuật, công nghệ thông tin).
+Chế độ lĩnh vực đang chọn: ${domainHint}.
+Hãy quan sát toàn bộ ảnh, tự nhận diện đúng lĩnh vực và phát hiện tối đa ${maxItems} đối tượng/vùng nội dung nổi bật nhất (đồ vật, bài tập, đoạn chữ, linh kiện, cây/con, sản phẩm...). ${detailRule}
+Trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần hợp lệ (không bọc markdown):
 {
-  "summary": "1 câu tóm tắt ngắn gọn các đồ vật nhìn thấy trong ảnh.",
-  "followUpTip": "Gợi ý chụp rõ hơn nếu ảnh mờ/tối, ngược lại để chuỗi rỗng.",
+  "detectedDomain": "Tên lĩnh vực nhận diện được (ví dụ: Kỹ thuật điện tử, Toán học / Học tập, Dược phẩm & Chăm sóc sức khỏe, Thực vật học, Đồ gia dụng...)",
+  "summary": "1-2 câu tóm tắt tổng quan nội dung trong ảnh.",
+  "followUpTip": "Gợi ý chụp rõ hơn nếu mờ/thiếu chữ, ngược lại để chuỗi rỗng.",
   "items": [
     {
-      "objectName": "Tên đồ vật tiếng Việt (kèm tên tiếng Anh ngắn nếu phổ biến)",
-      "category": "Loại đồ vật (ví dụ: Thiết bị điện tử, Văn phòng phẩm, Đồ gia dụng...)",
+      "objectName": "Tên gọi chuẩn (kèm tên tiếng Anh / tên khoa học / mã hiệu nếu nhận ra)",
+      "category": "Nhóm / chuyên ngành cụ thể",
       "confidenceScore": 90,
       "box_2d": [ymin, xmin, ymax, xmax],
-      "shortUse": "1 câu thật ngắn mô tả dùng để làm gì.",
-      "uses": ["Công dụng 1", "Công dụng 2"],
-      "howToUse": "1 câu hướng dẫn sử dụng cơ bản.",
-      "safetyNotes": "1 câu lưu ý an toàn/bảo quản (hoặc 'Không có lưu ý đặc biệt')."
+      "extractedText": "Chữ, ký hiệu, công thức, mã linh kiện hoặc nhãn đọc được trên đối tượng (nếu không có để chuỗi rỗng).",
+      "shortUse": "1 câu tóm tắt bản chất, công dụng hoặc đáp án cốt lõi.",
+      "uses": ["Công dụng / ý nghĩa / nội dung chính 1", "Ý chính 2"],
+      "howToUse": "Cách sử dụng / hướng dẫn giải / cách xử lý hoặc chăm sóc.",
+      "proInsights": "Kiến thức chuyên sâu theo ngành (nguyên lý hoạt động, thành phần chính, giải thích bản chất, dinh dưỡng hoặc ngữ cảnh).",
+      "safetyNotes": "Lưu ý an toàn, bảo quản hoặc cảnh báo (nếu là thuốc/y tế/nấm lạ/điện áp cao, nhắc rõ thông tin chỉ mang tính tham khảo)."
     }
   ]
 }
 Quy tắc bắt buộc:
-- "box_2d" phải là mảng 4 số nguyên [ymin, xmin, ymax, xmax] chuẩn hóa từ 0 đến 1000 theo đúng vị trí đồ vật trong ảnh (ymin < ymax, xmin < xmax).
-- Nếu không thấy đồ vật rõ ràng, trả về items là [] và giải thích trong summary.${extra}`;
+- "box_2d" phải là mảng 4 số nguyên [ymin, xmin, ymax, xmax] chuẩn hóa từ 0 đến 1000 theo đúng vị trí đối tượng trong ảnh (ymin < ymax, xmin < xmax).
+- Nếu trong ảnh là bài tập, công thức, màn hình code hoặc văn bản: hãy đọc chữ vào "extractedText", tóm tắt đề/lỗi vào "shortUse", nêu hướng dẫn giải chi tiết/cách sửa vào "howToUse" và "proInsights".
+- Nếu không thấy đối tượng rõ ràng, trả về items là [] và giải thích trong summary.${extra}`;
 }
 
 function normalizeBox2d(rawBox) {
@@ -142,21 +164,26 @@ function normalizeAnalysisPayload(parsed) {
         confidenceScore,
         confidence: confidenceLabelFromScore(confidenceScore),
         box_2d: normalizeBox2d(item.box_2d),
+        extractedText: typeof item.extractedText === 'string' ? item.extractedText.trim() : '',
         shortUse: item.shortUse || uses[0] || '',
         uses,
         howToUse: item.howToUse || '',
+        proInsights: item.proInsights || '',
         safetyNotes: item.safetyNotes || '',
       };
     });
 
   const primary = items[0];
   return {
-    objectName: primary ? primary.objectName : parsed.objectName || 'Chưa xác định rõ đồ vật',
+    detectedDomain: parsed.detectedDomain || (primary ? primary.category : 'Đa lĩnh vực'),
+    objectName: primary ? primary.objectName : parsed.objectName || 'Chưa xác định rõ đối tượng',
     category: primary ? primary.category : parsed.category || 'Khác',
     confidence: primary ? primary.confidence : parsed.confidence || 'Trung bình',
     summary: parsed.summary || (primary ? primary.shortUse : ''),
+    extractedText: primary ? primary.extractedText : '',
     uses: primary ? primary.uses : Array.isArray(parsed.uses) ? parsed.uses : [],
     howToUse: primary ? primary.howToUse : parsed.howToUse || '',
+    proInsights: primary ? primary.proInsights : parsed.proInsights || '',
     safetyNotes: primary ? primary.safetyNotes : parsed.safetyNotes || '',
     followUpTip: parsed.followUpTip || '',
     items,
@@ -176,32 +203,37 @@ function buildDemoResult(customPrompt) {
     ? ` (Ghi chú câu hỏi của bạn: "${customPrompt}" — ở chế độ thật, AI sẽ phân tích trực tiếp theo ảnh và câu hỏi này.)`
     : '';
   return normalizeAnalysisPayload({
+    detectedDomain: 'Đa lĩnh vực (Demo)',
     summary:
-      'Đây là dữ liệu mẫu minh họa nhận diện nhiều đồ vật đánh số cùng lúc khi chưa bật API thật.' +
+      'Đây là dữ liệu mẫu minh họa nhận diện đa lĩnh vực đánh số cùng lúc khi chưa bật API thật.' +
       extraNote,
-    followUpTip: 'Chụp vật thể nơi đủ sáng để AI khoanh vùng và đánh số chính xác hơn.',
+    followUpTip: 'Chụp vật thể, trang sách hoặc nhãn sản phẩm nơi đủ sáng để AI phân tích chính xác nhất.',
     items: [
       {
         objectName: 'Đồ vật mẫu số 1 (Demo)',
-        category: 'Mô phỏng AI',
+        category: 'Thiết bị / Đời sống',
         confidenceScore: 91,
         box_2d: [160, 140, 620, 560],
+        extractedText: 'DEMO-01',
         shortUse: 'Minh họa khung nhận diện số #1 và công dụng chính.',
         uses: [
           'Kiểm tra vẽ khung màu và đánh số #1, #2 trên camera',
           'Chạm vào khung trên ảnh hoặc thẻ bên dưới để xem chi tiết',
         ],
         howToUse: 'Mở Cài đặt AI để gắn API key thật nếu chưa cấu hình.',
+        proInsights: 'Hỗ trợ đa ngành: đồ vật, học tập, kỹ thuật, thuốc/mỹ phẩm, thực vật và dịch thuật.',
         safetyNotes: 'Không có lưu ý đặc biệt.',
       },
       {
-        objectName: 'Đồ vật mẫu số 2 (Demo)',
-        category: 'Mô phỏng AI',
+        objectName: 'Nội dung mẫu số 2 (Demo)',
+        category: 'Học tập / Tài liệu',
         confidenceScore: 84,
         box_2d: [380, 580, 820, 890],
-        shortUse: 'Minh họa nhận diện nhiều món trong cùng 1 khung hình.',
-        uses: ['Hiển thị song song nhiều đồ vật', 'Phân biệt nhanh bằng số thứ tự và màu khung'],
-        howToUse: 'Chạm vào thẻ #2 để chuyển sang xem công dụng của món thứ 2.',
+        extractedText: '',
+        shortUse: 'Minh họa nhận diện nhiều đối tượng khác lĩnh vực trong cùng 1 khung hình.',
+        uses: ['Hiển thị song song nhiều đối tượng', 'Có thể hỏi nối tiếp ngay bên dưới kết quả'],
+        howToUse: 'Chạm vào thẻ #2 để chuyển sang xem thông tin chi tiết của mục thứ 2.',
+        proInsights: 'Khi tắt chế độ Siêu nhanh, AI giải thích sâu và dài hơn.',
         safetyNotes: 'Không có lưu ý đặc biệt.',
       },
     ],
@@ -215,6 +247,7 @@ async function callGeminiVision({
   mimeType,
   customPrompt,
   fastMode = false,
+  domainMode = 'auto',
 }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
@@ -230,7 +263,7 @@ async function callGeminiVision({
       contents: [
         {
           parts: [
-            { text: buildAnalysisPrompt(customPrompt, fastMode) },
+            { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode) },
             {
               inline_data: {
                 mime_type: mimeType,
@@ -242,7 +275,7 @@ async function callGeminiVision({
       ],
       generationConfig: {
         temperature: fastMode ? 0.1 : 0.2,
-        maxOutputTokens: fastMode ? 750 : 1300,
+        maxOutputTokens: fastMode ? 950 : 1800,
         responseMimeType: 'application/json',
       },
     }),
@@ -272,17 +305,82 @@ async function callGeminiVision({
     return normalizeAnalysisPayload(parsed);
   } catch {
     return {
+      detectedDomain: 'Tổng quát',
       objectName: 'Kết quả phân tích',
       category: 'Tổng quát',
       confidence: 'Trung bình',
       summary: rawText,
+      extractedText: '',
       uses: [],
       howToUse: '',
+      proInsights: '',
       safetyNotes: '',
       followUpTip: '',
       items: [],
     };
   }
+}
+
+async function callGeminiFollowUp({ apiKey, model, imageBase64, mimeType, itemContext, question }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent`;
+
+  const contextText = itemContext
+    ? `Đối tượng người dùng đang xem: ${itemContext}.`
+    : 'Người dùng đang hỏi thêm về hình ảnh vừa quét.';
+  const prompt = `Bạn là trợ lý AI đa lĩnh vực am hiểu mọi ngành nghề. ${contextText}
+Câu hỏi tiếp theo của người dùng: "${question}"
+Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { text: prompt },
+            ...(imageBase64
+              ? [
+                  {
+                    inline_data: {
+                      mime_type: mimeType,
+                      data: imageBase64,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.25,
+        maxOutputTokens: 1000,
+      },
+    }),
+  });
+
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const apiMessage = payload?.error?.message || `Gemini API trả về lỗi HTTP ${response.status}`;
+    const err = new Error(apiMessage);
+    err.statusCode = response.status === 401 || response.status === 403 ? 401 : 502;
+    throw err;
+  }
+
+  const answer = payload?.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text || '')
+    .join('\n')
+    .trim();
+
+  if (!answer) {
+    throw Object.assign(new Error('AI không trả về câu trả lời. Vui lòng thử lại.'), { statusCode: 502 });
+  }
+  return answer;
 }
 
 function serveStaticFile(reqPath, res) {
@@ -336,6 +434,7 @@ function createAppServer() {
           customPrompt,
           demoMode,
           fastMode,
+          domainMode,
         } = body;
 
         if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -381,6 +480,7 @@ function createAppServer() {
           mimeType: safeMimeType,
           customPrompt,
           fastMode: useFastMode,
+          domainMode: typeof domainMode === 'string' ? domainMode : 'auto',
         });
 
         sendJson(res, 200, {
@@ -393,6 +493,79 @@ function createAppServer() {
         sendJson(res, err.statusCode || 500, {
           ok: false,
           error: err.message || 'Lỗi máy chủ khi phân tích ảnh.',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/followup') {
+      try {
+        const body = await readJsonBody(req);
+        const {
+          imageBase64,
+          mimeType,
+          itemContext,
+          question,
+          apiKeyOverride,
+          modelOverride,
+          demoMode,
+          fastMode,
+        } = body;
+
+        if (!question || typeof question !== 'string' || !question.trim()) {
+          sendJson(res, 400, { ok: false, error: 'Vui lòng nhập câu hỏi cần giải đáp thêm.' });
+          return;
+        }
+
+        if (demoMode === true) {
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'demo',
+            model: 'demo-simulator',
+            answer: `[Demo] Với câu hỏi "${question.trim()}", khi bật API thật AI sẽ đọc lại ảnh vừa chụp và giải đáp chi tiết theo đúng chuyên ngành của đối tượng.`,
+          });
+          return;
+        }
+
+        const apiKey =
+          (typeof apiKeyOverride === 'string' && apiKeyOverride.trim()) ||
+          (process.env.GEMINI_API_KEY || '').trim();
+
+        if (!apiKey) {
+          sendJson(res, 400, {
+            ok: false,
+            code: 'MISSING_API_KEY',
+            error:
+              'Chưa có GEMINI_API_KEY. Hãy nhập key trong mục Cài đặt, thêm vào file .env, hoặc bật Chế độ Demo để thử nghiệm.',
+          });
+          return;
+        }
+
+        const useFastMode = Boolean(fastMode);
+        const model =
+          (typeof modelOverride === 'string' && modelOverride.trim()) ||
+          (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
+        const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
+
+        const answer = await callGeminiFollowUp({
+          apiKey,
+          model,
+          imageBase64: typeof imageBase64 === 'string' ? imageBase64 : '',
+          mimeType: safeMimeType,
+          itemContext: typeof itemContext === 'string' ? itemContext : '',
+          question: question.trim(),
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'gemini',
+          model,
+          answer,
+        });
+      } catch (err) {
+        sendJson(res, err.statusCode || 500, {
+          ok: false,
+          error: err.message || 'Lỗi máy chủ khi hỏi thêm.',
         });
       }
       return;
