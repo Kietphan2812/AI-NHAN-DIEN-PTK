@@ -38,6 +38,8 @@
               <div id="scanLaser" class="scan-laser hidden"></div>
             </div>
 
+            <div id="boxesOverlay" class="boxes-overlay" aria-label="Khung nhận diện đồ vật"></div>
+
             <div id="liveOverlay" class="live-overlay hidden" aria-live="polite">
               <div class="live-overlay-top">
                 <span class="live-dot" aria-hidden="true"></span>
@@ -126,6 +128,14 @@
 
             <h3 id="resObjectName" class="object-title"></h3>
             <p id="resSummary" class="object-summary"></p>
+
+            <div id="detectedItemsSection" class="detected-section hidden">
+              <div class="detected-header">
+                <h4 id="detectedCountLabel">Đã nhận diện</h4>
+                <span class="detected-hint">Chạm vào số để xem chi tiết</span>
+              </div>
+              <div id="detectedItemsList" class="detected-list"></div>
+            </div>
 
             <div class="info-block">
               <h4>Dùng để làm gì?</h4>

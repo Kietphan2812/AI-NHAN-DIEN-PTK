@@ -29,6 +29,7 @@ const els = {
   cameraPlaceholder: document.getElementById('cameraPlaceholder'),
   cameraMessage: document.getElementById('cameraMessage'),
   scanLaser: document.getElementById('scanLaser'),
+  boxesOverlay: document.getElementById('boxesOverlay'),
   captureCanvas: document.getElementById('captureCanvas'),
 
   startCameraBtn: document.getElementById('startCameraBtn'),
@@ -55,6 +56,9 @@ const els = {
   resMode: document.getElementById('resMode'),
   resObjectName: document.getElementById('resObjectName'),
   resSummary: document.getElementById('resSummary'),
+  detectedItemsSection: document.getElementById('detectedItemsSection'),
+  detectedCountLabel: document.getElementById('detectedCountLabel'),
+  detectedItemsList: document.getElementById('detectedItemsList'),
   resUses: document.getElementById('resUses'),
   howToUseBlock: document.getElementById('howToUseBlock'),
   resHowToUse: document.getElementById('resHowToUse'),
@@ -67,6 +71,17 @@ const els = {
   clearHistoryBtn: document.getElementById('clearHistoryBtn'),
 };
 
+const BOX_COLORS = [
+  '#10b981',
+  '#ef4444',
+  '#3b82f6',
+  '#f59e0b',
+  '#a855f7',
+  '#06b6d4',
+  '#ec4899',
+  '#84cc16',
+];
+
 const state = {
   stream: null,
   facingMode: 'environment',
@@ -74,6 +89,8 @@ const state = {
   serverModel: 'gemini-3.1-flash-lite',
   pendingUploadImage: null, // { base64, mimeType, dataUrl } when user picks a file
   lastResult: null,
+  selectedItemIndex: 0,
+  lastSourceSize: null,
   liveRunning: false,
   lastLiveSignature: null,
   lastLiveScanAt: 0,
@@ -187,7 +204,7 @@ function resizeCanvasFromSource(sourceWidth, sourceHeight, drawFn, options = {})
 
   const dataUrl = canvas.toDataURL('image/jpeg', quality);
   const base64 = dataUrl.split(',')[1];
-  return { base64, mimeType: 'image/jpeg', dataUrl };
+  return { base64, mimeType: 'image/jpeg', dataUrl, width: targetWidth, height: targetHeight };
 }
 
 function captureLiveVideoFrame(fastMode) {
@@ -212,7 +229,7 @@ function captureCurrentFrame(fastMode) {
     throw new Error('Camera chưa sẵn sàng. Hãy bật camera hoặc tải ảnh lên.');
   }
   const captured = captureLiveVideoFrame(fastMode);
-
+  state.lastSourceSize = { width: captured.width, height: captured.height };
   els.capturedPreview.src = captured.dataUrl;
   els.capturedPreview.classList.remove('hidden');
   els.cameraVideo.classList.add('hidden');
@@ -230,43 +247,193 @@ function hideError() {
   els.errorBanner.textContent = '';
 }
 
+function clearBoundingBoxes() {
+  els.boxesOverlay.innerHTML = '';
+}
+
+function getActiveMediaDimensions() {
+  if (!els.capturedPreview.classList.contains('hidden') && els.capturedPreview.naturalWidth) {
+    return { width: els.capturedPreview.naturalWidth, height: els.capturedPreview.naturalHeight };
+  }
+  if (!els.cameraVideo.classList.contains('hidden') && els.cameraVideo.videoWidth) {
+    return { width: els.cameraVideo.videoWidth, height: els.cameraVideo.videoHeight };
+  }
+  return state.lastSourceSize;
+}
+
+function renderBoundingBoxes() {
+  clearBoundingBoxes();
+  const result = state.lastResult;
+  const items = result && Array.isArray(result.items) ? result.items : [];
+  if (items.length === 0) return;
+
+  const containerW = els.boxesOverlay.clientWidth;
+  const containerH = els.boxesOverlay.clientHeight;
+  const src = getActiveMediaDimensions();
+  if (!containerW || !containerH || !src || !src.width || !src.height) return;
+
+  const scale = Math.max(containerW / src.width, containerH / src.height);
+  const renderedW = src.width * scale;
+  const renderedH = src.height * scale;
+  const offsetX = (containerW - renderedW) / 2;
+  const offsetY = (containerH - renderedH) / 2;
+
+  items.forEach((item, idx) => {
+    if (!Array.isArray(item.box_2d) || item.box_2d.length !== 4) return;
+    const [ymin, xmin, ymax, xmax] = item.box_2d;
+    const left = (xmin / 1000) * renderedW + offsetX;
+    const top = (ymin / 1000) * renderedH + offsetY;
+    const width = ((xmax - xmin) / 1000) * renderedW;
+    const height = ((ymax - ymin) / 1000) * renderedH;
+    if (width < 8 || height < 8) return;
+
+    const color = BOX_COLORS[idx % BOX_COLORS.length];
+    const boxBtn = document.createElement('button');
+    boxBtn.type = 'button';
+    boxBtn.className = 'bbox-item' + (idx === state.selectedItemIndex ? ' selected' : '');
+    boxBtn.style.setProperty('--box-color', color);
+    boxBtn.style.left = `${left}px`;
+    boxBtn.style.top = `${top}px`;
+    boxBtn.style.width = `${width}px`;
+    boxBtn.style.height = `${height}px`;
+    boxBtn.title = `#${item.index || idx + 1} ${item.objectName}`;
+
+    const label = document.createElement('span');
+    label.className = 'bbox-label' + (top < 26 ? ' inside-top' : '');
+    const scorePart = item.confidenceScore ? ` ${item.confidenceScore}%` : '';
+    label.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
+
+    boxBtn.appendChild(label);
+    boxBtn.addEventListener('click', () => {
+      selectDetectedItem(idx);
+    });
+    els.boxesOverlay.appendChild(boxBtn);
+  });
+}
+
+function renderSelectedItemDetails(item, fallbackResult, meta) {
+  const active = item || fallbackResult;
+  els.resCategory.textContent = active.category || 'Đồ vật';
+  const confText = active.confidenceScore
+    ? `${active.confidence || 'Cao'} (${active.confidenceScore}%)`
+    : active.confidence || 'Trung bình';
+  els.resConfidence.textContent = `Độ chắc chắn: ${confText}`;
+  els.resMode.textContent = meta.mode === 'demo' ? 'Demo' : meta.model;
+
+  const prefix = item && fallbackResult.items && fallbackResult.items.length > 1
+    ? `#${item.index} `
+    : '';
+  els.resObjectName.textContent = `${prefix}${active.objectName || 'Không xác định'}`;
+  els.resSummary.textContent =
+    item && fallbackResult.summary && fallbackResult.items.length > 1
+      ? `${item.shortUse ? item.shortUse + ' — ' : ''}${fallbackResult.summary}`
+      : fallbackResult.summary || active.shortUse || '';
+
+  els.resUses.innerHTML = '';
+  const uses = Array.isArray(active.uses) && active.uses.length > 0
+    ? active.uses
+    : ['Chưa có thông tin công dụng cụ thể.'];
+  for (const useText of uses) {
+    const li = document.createElement('li');
+    li.textContent = useText;
+    els.resUses.appendChild(li);
+  }
+
+  if (active.howToUse) {
+    els.howToUseBlock.classList.remove('hidden');
+    els.resHowToUse.textContent = active.howToUse;
+  } else {
+    els.howToUseBlock.classList.add('hidden');
+  }
+
+  if (active.safetyNotes) {
+    els.safetyBlock.classList.remove('hidden');
+    els.resSafety.textContent = active.safetyNotes;
+  } else {
+    els.safetyBlock.classList.add('hidden');
+  }
+}
+
+function renderDetectedItemsList(result) {
+  const items = Array.isArray(result.items) ? result.items : [];
+  els.detectedItemsList.innerHTML = '';
+
+  if (items.length === 0) {
+    els.detectedItemsSection.classList.add('hidden');
+    return;
+  }
+
+  els.detectedItemsSection.classList.remove('hidden');
+  els.detectedCountLabel.textContent = `Đã nhận diện ${items.length} đồ vật`;
+
+  items.forEach((item, idx) => {
+    const color = BOX_COLORS[idx % BOX_COLORS.length];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'detected-item-btn' + (idx === state.selectedItemIndex ? ' selected' : '');
+    btn.style.setProperty('--item-color', color);
+
+    const numBadge = document.createElement('span');
+    numBadge.className = 'item-num-badge';
+    numBadge.textContent = `#${item.index || idx + 1}`;
+
+    const body = document.createElement('div');
+    body.className = 'item-btn-body';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'item-btn-top';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'item-btn-name';
+    nameSpan.textContent = item.objectName || `Đồ vật #${idx + 1}`;
+
+    const scoreSpan = document.createElement('span');
+    scoreSpan.className = 'item-btn-score';
+    scoreSpan.textContent = item.confidenceScore ? `${item.confidenceScore}%` : item.category || '';
+
+    topRow.appendChild(nameSpan);
+    topRow.appendChild(scoreSpan);
+
+    const useDiv = document.createElement('div');
+    useDiv.className = 'item-btn-use';
+    useDiv.textContent = item.shortUse || (item.uses && item.uses[0]) || '';
+
+    body.appendChild(topRow);
+    body.appendChild(useDiv);
+    btn.appendChild(numBadge);
+    btn.appendChild(body);
+
+    btn.addEventListener('click', () => {
+      selectDetectedItem(idx);
+    });
+    els.detectedItemsList.appendChild(btn);
+  });
+}
+
+function selectDetectedItem(idx) {
+  if (!state.lastResult || !Array.isArray(state.lastResult.items)) return;
+  if (idx < 0 || idx >= state.lastResult.items.length) return;
+  state.selectedItemIndex = idx;
+  const meta = state.lastMeta || { mode: 'gemini', model: state.serverModel };
+  renderSelectedItemDetails(state.lastResult.items[idx], state.lastResult, meta);
+  renderDetectedItemsList(state.lastResult);
+  renderBoundingBoxes();
+}
+
 function renderResult(result, meta) {
   state.lastResult = result;
+  state.lastMeta = meta;
+  state.selectedItemIndex = 0;
+
   els.resultEmpty.classList.add('hidden');
   els.resultLoading.classList.add('hidden');
   els.resultContent.classList.remove('hidden');
   els.speakBtn.classList.toggle('hidden', !('speechSynthesis' in window));
 
-  els.resCategory.textContent = result.category || 'Đồ vật';
-  els.resConfidence.textContent = `Độ chắc chắn: ${result.confidence || 'Trung bình'}`;
-  els.resMode.textContent = meta.mode === 'demo' ? 'Demo' : meta.model;
-
-  els.resObjectName.textContent = result.objectName || 'Không xác định';
-  els.resSummary.textContent = result.summary || '';
-
-  els.resUses.innerHTML = '';
-  const uses = Array.isArray(result.uses) && result.uses.length > 0
-    ? result.uses
-    : ['Chưa có thông tin công dụng cụ thể.'];
-  for (const item of uses) {
-    const li = document.createElement('li');
-    li.textContent = item;
-    els.resUses.appendChild(li);
-  }
-
-  if (result.howToUse) {
-    els.howToUseBlock.classList.remove('hidden');
-    els.resHowToUse.textContent = result.howToUse;
-  } else {
-    els.howToUseBlock.classList.add('hidden');
-  }
-
-  if (result.safetyNotes) {
-    els.safetyBlock.classList.remove('hidden');
-    els.resSafety.textContent = result.safetyNotes;
-  } else {
-    els.safetyBlock.classList.add('hidden');
-  }
+  const primaryItem = Array.isArray(result.items) && result.items.length > 0 ? result.items[0] : null;
+  renderSelectedItemDetails(primaryItem, result, meta);
+  renderDetectedItemsList(result);
+  renderBoundingBoxes();
 
   if (result.followUpTip) {
     els.tipBlock.classList.remove('hidden');
@@ -343,6 +510,7 @@ function renderHistory() {
     btn.addEventListener('click', () => {
       stopLiveScan();
       hideError();
+      els.capturedPreview.onload = () => renderBoundingBoxes();
       els.capturedPreview.src = entry.thumbnailUrl;
       els.capturedPreview.classList.remove('hidden');
       els.cameraVideo.classList.add('hidden');
@@ -409,6 +577,7 @@ async function requestAnalysis(captured) {
 
 async function analyzeCurrentImage() {
   stopLiveScan();
+  clearBoundingBoxes();
   hideError();
   const settings = getSettings();
   let captured;
@@ -494,14 +663,25 @@ async function startLiveScan() {
 
     try {
       const captured = captureLiveVideoFrame(getSettings().fastMode);
+      state.lastSourceSize = {
+        width: els.cameraVideo.videoWidth,
+        height: els.cameraVideo.videoHeight,
+      };
       const data = await requestAnalysis(captured);
       if (!state.liveRunning) break;
 
       state.lastLiveSignature = sig;
       state.lastLiveScanAt = Date.now();
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
-      els.liveStatusText.textContent = `Quét tự động (${secs}s)`;
-      els.liveObjectText.textContent = data.result.objectName || 'Không xác định';
+      const items = Array.isArray(data.result.items) ? data.result.items : [];
+      els.liveStatusText.textContent =
+        items.length > 1
+          ? `Quét tự động (${secs}s) • ${items.length} đồ vật`
+          : `Quét tự động (${secs}s)`;
+      els.liveObjectText.textContent =
+        items.length > 1
+          ? items.map((it) => `#${it.index} ${it.objectName}`).join('  |  ')
+          : data.result.objectName || 'Không xác định';
       els.liveUseText.textContent =
         (data.result.uses && data.result.uses[0]) || data.result.summary || '';
 
@@ -529,6 +709,7 @@ async function startLiveScan() {
 function handleFileUpload(file) {
   if (!file) return;
   stopLiveScan();
+  clearBoundingBoxes();
   hideError();
   const reader = new FileReader();
   reader.onload = () => {
@@ -538,6 +719,8 @@ function handleFileUpload(file) {
         ctx.drawImage(img, 0, 0, w, h);
       });
       state.pendingUploadImage = resized;
+      state.lastSourceSize = { width: img.width, height: img.height };
+      els.capturedPreview.onload = () => renderBoundingBoxes();
       els.capturedPreview.src = resized.dataUrl;
       els.capturedPreview.classList.remove('hidden');
       els.cameraVideo.classList.add('hidden');
@@ -561,8 +744,18 @@ function openSettings() {
 function speakLastResult() {
   if (!state.lastResult || !('speechSynthesis' in window)) return;
   window.speechSynthesis.cancel();
-  const usesText = (state.lastResult.uses || []).join('. ');
-  const text = `${state.lastResult.objectName}. ${state.lastResult.summary}. Công dụng: ${usesText}`;
+  const items = Array.isArray(state.lastResult.items) ? state.lastResult.items : [];
+  let text = '';
+  if (items.length > 1) {
+    text =
+      `Phát hiện ${items.length} đồ vật. ` +
+      items
+        .map((it) => `Số ${it.index}: ${it.objectName}. ${it.shortUse || ''}`)
+        .join(' ');
+  } else {
+    const usesText = (state.lastResult.uses || []).join('. ');
+    text = `${state.lastResult.objectName}. ${state.lastResult.summary}. Công dụng: ${usesText}`;
+  }
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = 'vi-VN';
   window.speechSynthesis.speak(utterance);
@@ -589,6 +782,7 @@ els.switchCameraBtn.addEventListener('click', () => {
 
 els.retakeBtn.addEventListener('click', () => {
   state.pendingUploadImage = null;
+  clearBoundingBoxes();
   if (state.stream) {
     els.capturedPreview.classList.add('hidden');
     els.cameraVideo.classList.remove('hidden');
@@ -596,6 +790,10 @@ els.retakeBtn.addEventListener('click', () => {
   } else {
     startCamera();
   }
+});
+
+window.addEventListener('resize', () => {
+  if (state.lastResult) renderBoundingBoxes();
 });
 
 els.fileInput.addEventListener('change', (e) => {

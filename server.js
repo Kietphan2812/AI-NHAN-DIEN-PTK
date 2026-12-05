@@ -83,35 +83,84 @@ function readJsonBody(req) {
 function buildAnalysisPrompt(customPrompt, fastMode = false) {
   const extra =
     typeof customPrompt === 'string' && customPrompt.trim()
-      ? `\nCâu hỏi thêm: "${customPrompt.trim()}". Trả lời ngắn trong summary hoặc howToUse.`
+      ? `\nCâu hỏi thêm: "${customPrompt.trim()}". Trả lời ngắn trong summary hoặc phần mô tả món liên quan.`
       : '';
 
-  if (fastMode) {
-    return `Nhận diện nhanh đồ vật chính ở giữa ảnh, trả lời thật ngắn gọn bằng tiếng Việt dưới dạng JSON thuần:
+  const maxItems = fastMode ? 6 : 8;
+  return `Hãy phát hiện tất cả các đồ vật riêng biệt nổi bật trong ảnh (tối đa ${maxItems} món, bỏ qua nền tường/trần). Trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần (không bọc markdown):
 {
-  "objectName": "Tên đồ vật tiếng Việt (kèm tên tiếng Anh ngắn)",
-  "category": "Loại đồ vật",
-  "confidence": "Cao | Trung bình | Thấp",
-  "summary": "1 câu mô tả thật ngắn.",
-  "uses": ["Công dụng 1", "Công dụng 2"],
-  "howToUse": "1 câu hướng dẫn dùng nhanh.",
-  "safetyNotes": "1 câu lưu ý ngắn (hoặc 'Không có lưu ý đặc biệt').",
-  "followUpTip": ""
-}${extra}`;
-  }
-
-  return `Bạn là chuyên gia nhận diện đồ vật qua hình ảnh. Hãy quan sát thật kỹ đồ vật chính trong ảnh và trả lời hoàn toàn bằng tiếng Việt dưới dạng JSON thuần hợp lệ (không bọc markdown) với đúng cấu trúc sau:
-{
-  "objectName": "Tên đồ vật bằng tiếng Việt (kèm tên tiếng Anh trong ngoặc nếu phổ biến)",
-  "category": "Phân loại ngắn gọn (ví dụ: Đồ gia dụng, Thiết bị điện tử, Dụng cụ cầm tay, Văn phòng phẩm...)",
-  "confidence": "Cao | Trung bình | Thấp",
-  "summary": "Mô tả ngắn gọn 1-2 câu về vật thể nhìn thấy trong ảnh.",
-  "uses": ["Công dụng 1", "Công dụng 2", "Công dụng 3"],
-  "howToUse": "Hướng dẫn cách dùng cơ bản ngắn gọn, dễ hiểu.",
-  "safetyNotes": "Lưu ý an toàn hoặc bảo quản (nếu không có rủi ro đặc biệt, ghi ngắn gọn cách bảo quản).",
-  "followUpTip": "Gợi ý chụp góc khác/đủ sáng hơn nếu ảnh chưa rõ, hoặc để chuỗi rỗng nếu đã rất rõ."
+  "summary": "1 câu tóm tắt ngắn gọn các đồ vật nhìn thấy trong ảnh.",
+  "followUpTip": "Gợi ý chụp rõ hơn nếu ảnh mờ/tối, ngược lại để chuỗi rỗng.",
+  "items": [
+    {
+      "objectName": "Tên đồ vật tiếng Việt (kèm tên tiếng Anh ngắn nếu phổ biến)",
+      "category": "Loại đồ vật (ví dụ: Thiết bị điện tử, Văn phòng phẩm, Đồ gia dụng...)",
+      "confidenceScore": 90,
+      "box_2d": [ymin, xmin, ymax, xmax],
+      "shortUse": "1 câu thật ngắn mô tả dùng để làm gì.",
+      "uses": ["Công dụng 1", "Công dụng 2"],
+      "howToUse": "1 câu hướng dẫn sử dụng cơ bản.",
+      "safetyNotes": "1 câu lưu ý an toàn/bảo quản (hoặc 'Không có lưu ý đặc biệt')."
+    }
+  ]
 }
-Nếu ảnh không rõ đồ vật nào hoặc quá mờ/tối, vẫn trả về JSON theo cấu trúc trên với confidence là "Thấp" và giải thích rõ trong summary.${extra}`;
+Quy tắc bắt buộc:
+- "box_2d" phải là mảng 4 số nguyên [ymin, xmin, ymax, xmax] chuẩn hóa từ 0 đến 1000 theo đúng vị trí đồ vật trong ảnh (ymin < ymax, xmin < xmax).
+- Nếu không thấy đồ vật rõ ràng, trả về items là [] và giải thích trong summary.${extra}`;
+}
+
+function normalizeBox2d(rawBox) {
+  if (!Array.isArray(rawBox) || rawBox.length !== 4) return null;
+  const nums = rawBox.map((n) => Math.max(0, Math.min(1000, Math.round(Number(n)))));
+  if (nums.some((n) => Number.isNaN(n))) return null;
+  const [ymin, xmin, ymax, xmax] = nums;
+  if (ymax <= ymin || xmax <= xmin) return null;
+  return [ymin, xmin, ymax, xmax];
+}
+
+function confidenceLabelFromScore(score) {
+  if (score >= 80) return 'Cao';
+  if (score >= 55) return 'Trung bình';
+  return 'Thấp';
+}
+
+function normalizeAnalysisPayload(parsed) {
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  const items = rawItems
+    .filter((item) => item && typeof item === 'object')
+    .slice(0, 8)
+    .map((item, idx) => {
+      const scoreNum = Number(item.confidenceScore);
+      const confidenceScore = Number.isFinite(scoreNum)
+        ? Math.max(1, Math.min(99, Math.round(scoreNum)))
+        : 85;
+      const uses = Array.isArray(item.uses) ? item.uses.filter(Boolean) : [];
+      return {
+        index: idx + 1,
+        objectName: item.objectName || `Đồ vật #${idx + 1}`,
+        category: item.category || 'Đồ vật',
+        confidenceScore,
+        confidence: confidenceLabelFromScore(confidenceScore),
+        box_2d: normalizeBox2d(item.box_2d),
+        shortUse: item.shortUse || uses[0] || '',
+        uses,
+        howToUse: item.howToUse || '',
+        safetyNotes: item.safetyNotes || '',
+      };
+    });
+
+  const primary = items[0];
+  return {
+    objectName: primary ? primary.objectName : parsed.objectName || 'Chưa xác định rõ đồ vật',
+    category: primary ? primary.category : parsed.category || 'Khác',
+    confidence: primary ? primary.confidence : parsed.confidence || 'Trung bình',
+    summary: parsed.summary || (primary ? primary.shortUse : ''),
+    uses: primary ? primary.uses : Array.isArray(parsed.uses) ? parsed.uses : [],
+    howToUse: primary ? primary.howToUse : parsed.howToUse || '',
+    safetyNotes: primary ? primary.safetyNotes : parsed.safetyNotes || '',
+    followUpTip: parsed.followUpTip || '',
+    items,
+  };
 }
 
 function stripMarkdownFences(text) {
@@ -126,23 +175,37 @@ function buildDemoResult(customPrompt) {
   const extraNote = customPrompt
     ? ` (Ghi chú câu hỏi của bạn: "${customPrompt}" — ở chế độ thật, AI sẽ phân tích trực tiếp theo ảnh và câu hỏi này.)`
     : '';
-  return {
-    objectName: 'Kết quả mô phỏng (Chế độ Demo)',
-    category: 'Mô phỏng luồng quét AI',
-    confidence: 'Trung bình',
+  return normalizeAnalysisPayload({
     summary:
-      'Đây là dữ liệu mẫu giúp bạn kiểm tra giao diện camera, chụp ảnh và hiển thị kết quả mà chưa cần API key.' +
+      'Đây là dữ liệu mẫu minh họa nhận diện nhiều đồ vật đánh số cùng lúc khi chưa bật API thật.' +
       extraNote,
-    uses: [
-      'Kiểm tra quyền mở camera và chuyển đổi camera trước/sau',
-      'Kiểm tra tính năng nén ảnh trước khi gửi về backend',
-      'Xem trước bố cục hiển thị tên, công dụng và hướng dẫn sử dụng',
+    followUpTip: 'Chụp vật thể nơi đủ sáng để AI khoanh vùng và đánh số chính xác hơn.',
+    items: [
+      {
+        objectName: 'Đồ vật mẫu số 1 (Demo)',
+        category: 'Mô phỏng AI',
+        confidenceScore: 91,
+        box_2d: [160, 140, 620, 560],
+        shortUse: 'Minh họa khung nhận diện số #1 và công dụng chính.',
+        uses: [
+          'Kiểm tra vẽ khung màu và đánh số #1, #2 trên camera',
+          'Chạm vào khung trên ảnh hoặc thẻ bên dưới để xem chi tiết',
+        ],
+        howToUse: 'Mở Cài đặt AI để gắn API key thật nếu chưa cấu hình.',
+        safetyNotes: 'Không có lưu ý đặc biệt.',
+      },
+      {
+        objectName: 'Đồ vật mẫu số 2 (Demo)',
+        category: 'Mô phỏng AI',
+        confidenceScore: 84,
+        box_2d: [380, 580, 820, 890],
+        shortUse: 'Minh họa nhận diện nhiều món trong cùng 1 khung hình.',
+        uses: ['Hiển thị song song nhiều đồ vật', 'Phân biệt nhanh bằng số thứ tự và màu khung'],
+        howToUse: 'Chạm vào thẻ #2 để chuyển sang xem công dụng của món thứ 2.',
+        safetyNotes: 'Không có lưu ý đặc biệt.',
+      },
     ],
-    howToUse:
-      'Để AI nhận diện đồ vật thật từ ảnh của bạn, hãy mở mục Cài đặt và nhập Gemini API Key (hoặc cấu hình GEMINI_API_KEY trong file .env) rồi tắt Chế độ Demo.',
-    safetyNotes: 'Không nên lưu API key trực tiếp trong mã nguồn frontend khi đưa web lên mạng công cộng.',
-    followUpTip: 'Chụp vật thể ở nơi đủ sáng và đặt đồ vật vào giữa khung hình để đạt độ chính xác cao nhất.',
-  };
+  });
 }
 
 async function callGeminiVision({
@@ -179,7 +242,7 @@ async function callGeminiVision({
       ],
       generationConfig: {
         temperature: fastMode ? 0.1 : 0.2,
-        maxOutputTokens: fastMode ? 320 : 700,
+        maxOutputTokens: fastMode ? 750 : 1300,
         responseMimeType: 'application/json',
       },
     }),
@@ -206,16 +269,7 @@ async function callGeminiVision({
 
   try {
     const parsed = JSON.parse(stripMarkdownFences(rawText));
-    return {
-      objectName: parsed.objectName || 'Chưa xác định rõ tên đồ vật',
-      category: parsed.category || 'Khác',
-      confidence: parsed.confidence || 'Trung bình',
-      summary: parsed.summary || '',
-      uses: Array.isArray(parsed.uses) ? parsed.uses : [],
-      howToUse: parsed.howToUse || '',
-      safetyNotes: parsed.safetyNotes || '',
-      followUpTip: parsed.followUpTip || '',
-    };
+    return normalizeAnalysisPayload(parsed);
   } catch {
     return {
       objectName: 'Kết quả phân tích',
@@ -226,6 +280,7 @@ async function callGeminiVision({
       howToUse: '',
       safetyNotes: '',
       followUpTip: '',
+      items: [],
     };
   }
 }

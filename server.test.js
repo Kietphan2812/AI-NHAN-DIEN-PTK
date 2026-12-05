@@ -104,5 +104,10 @@ test('POST /api/analyze supports demoMode simulation', async () => {
     assert.ok(body.result.objectName);
     assert.ok(Array.isArray(body.result.uses));
     assert.ok(body.result.uses.length > 0);
+    assert.ok(Array.isArray(body.result.items));
+    assert.equal(body.result.items.length, 2);
+    assert.equal(body.result.items[0].index, 1);
+    assert.equal(body.result.items[1].index, 2);
+    assert.equal(body.result.items[0].box_2d.length, 4);
   });
 });
