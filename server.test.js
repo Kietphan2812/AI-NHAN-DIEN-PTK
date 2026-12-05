@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { createAppServer } = require('./server');
+const { createAppServer, runWithModelFallback } = require('./server');
 
 async function withServer(run) {
   const server = createAppServer();
@@ -138,4 +138,46 @@ test('POST /api/followup validates question and supports demoMode', async () => 
     assert.equal(demoBody.mode, 'demo');
     assert.match(demoBody.answer, /Giải chi tiết giúp tôi/);
   });
+});
+
+test('runWithModelFallback switches model on transient high-demand errors', async () => {
+  const tried = [];
+  const { data, usedModel } = await runWithModelFallback({
+    primaryModel: 'gemini-3.1-flash-lite',
+    run: async (model) => {
+      tried.push(model);
+      if (model === 'gemini-3.1-flash-lite') {
+        const err = new Error(
+          'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.'
+        );
+        err.upstreamStatus = 503;
+        throw err;
+      }
+      return { ok: true };
+    },
+  });
+
+  assert.deepEqual(data, { ok: true });
+  assert.equal(tried.length, 2);
+  assert.equal(tried[0], 'gemini-3.1-flash-lite');
+  assert.equal(usedModel, tried[1]);
+});
+
+test('runWithModelFallback does not retry on 401 auth failure', async () => {
+  const tried = [];
+  await assert.rejects(
+    () =>
+      runWithModelFallback({
+        primaryModel: 'gemini-3.1-flash-lite',
+        run: async (model) => {
+          tried.push(model);
+          const err = new Error('API key not valid');
+          err.upstreamStatus = 401;
+          err.statusCode = 401;
+          throw err;
+        },
+      }),
+    /API key not valid/
+  );
+  assert.deepEqual(tried, ['gemini-3.1-flash-lite']);
 });

@@ -6,6 +6,13 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const FAST_MODEL = 'gemini-3.1-flash-lite';
+const FALLBACK_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
+];
+const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const MIME_TYPES = {
@@ -240,15 +247,48 @@ function buildDemoResult(customPrompt) {
   });
 }
 
-async function callGeminiVision({
-  apiKey,
-  model,
-  imageBase64,
-  mimeType,
-  customPrompt,
-  fastMode = false,
-  domainMode = 'auto',
-}) {
+function buildModelCandidates(primaryModel) {
+  const candidates = [];
+  for (const name of [primaryModel, ...FALLBACK_MODELS]) {
+    if (name && !candidates.includes(name)) {
+      candidates.push(name);
+    }
+  }
+  return candidates;
+}
+
+function isTransientModelError(err) {
+  if (!err) return false;
+  if (TRANSIENT_STATUS_CODES.has(err.upstreamStatus)) return true;
+  const msg = String(err.message || '');
+  return /high demand|overloaded|try again|unavailable|resource exhausted|rate limit|quota/i.test(msg);
+}
+
+async function runWithModelFallback({ primaryModel, run }) {
+  const candidates = buildModelCandidates(primaryModel);
+  let lastTransientErr = null;
+
+  for (const candidateModel of candidates) {
+    try {
+      const data = await run(candidateModel);
+      return { data, usedModel: candidateModel };
+    } catch (err) {
+      if (!isTransientModelError(err)) {
+        throw err;
+      }
+      lastTransientErr = err;
+    }
+  }
+
+  throw Object.assign(
+    new Error(
+      'Hệ thống AI Google đang quá tải tạm thời trên các model dự phòng. Bạn vui lòng đợi vài giây rồi thử lại nhé.'
+    ),
+    { statusCode: 503, cause: lastTransientErr }
+  );
+}
+
+async function postGeminiGenerateContent({ apiKey, model, requestBody }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent`;
@@ -259,32 +299,14 @@ async function callGeminiVision({
       'Content-Type': 'application/json',
       'x-goog-api-key': apiKey,
     },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode) },
-            {
-              inline_data: {
-                mime_type: mimeType,
-                data: imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: fastMode ? 0.1 : 0.2,
-        maxOutputTokens: fastMode ? 950 : 1800,
-        responseMimeType: 'application/json',
-      },
-    }),
+    body: JSON.stringify(requestBody),
   });
 
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     const apiMessage = payload?.error?.message || `Gemini API trả về lỗi HTTP ${response.status}`;
     const err = new Error(apiMessage);
+    err.upstreamStatus = response.status;
     err.statusCode = response.status === 401 || response.status === 403 ? 401 : 502;
     throw err;
   }
@@ -297,35 +319,74 @@ async function callGeminiVision({
   if (!rawText) {
     throw Object.assign(new Error('AI không trả về nội dung phân tích. Vui lòng thử chụp lại rõ hơn.'), {
       statusCode: 502,
+      upstreamStatus: 502,
     });
   }
 
-  try {
-    const parsed = JSON.parse(stripMarkdownFences(rawText));
-    return normalizeAnalysisPayload(parsed);
-  } catch {
-    return {
-      detectedDomain: 'Tổng quát',
-      objectName: 'Kết quả phân tích',
-      category: 'Tổng quát',
-      confidence: 'Trung bình',
-      summary: rawText,
-      extractedText: '',
-      uses: [],
-      howToUse: '',
-      proInsights: '',
-      safetyNotes: '',
-      followUpTip: '',
-      items: [],
-    };
-  }
+  return rawText;
+}
+
+async function callGeminiVision({
+  apiKey,
+  model,
+  imageBase64,
+  mimeType,
+  customPrompt,
+  fastMode = false,
+  domainMode = 'auto',
+}) {
+  return runWithModelFallback({
+    primaryModel: model,
+    run: async (candidateModel) => {
+      const rawText = await postGeminiGenerateContent({
+        apiKey,
+        model: candidateModel,
+        requestBody: {
+          contents: [
+            {
+              parts: [
+                { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode) },
+                {
+                  inline_data: {
+                    mime_type: mimeType,
+                    data: imageBase64,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: fastMode ? 0.1 : 0.2,
+            maxOutputTokens: fastMode ? 950 : 1800,
+            responseMimeType: 'application/json',
+          },
+        },
+      });
+
+      try {
+        const parsed = JSON.parse(stripMarkdownFences(rawText));
+        return normalizeAnalysisPayload(parsed);
+      } catch {
+        return {
+          detectedDomain: 'Tổng quát',
+          objectName: 'Kết quả phân tích',
+          category: 'Tổng quát',
+          confidence: 'Trung bình',
+          summary: rawText,
+          extractedText: '',
+          uses: [],
+          howToUse: '',
+          proInsights: '',
+          safetyNotes: '',
+          followUpTip: '',
+          items: [],
+        };
+      }
+    },
+  });
 }
 
 async function callGeminiFollowUp({ apiKey, model, imageBase64, mimeType, itemContext, question }) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent`;
-
   const contextText = itemContext
     ? `Đối tượng người dùng đang xem: ${itemContext}.`
     : 'Người dùng đang hỏi thêm về hình ảnh vừa quét.';
@@ -333,54 +394,37 @@ async function callGeminiFollowUp({ apiKey, model, imageBase64, mimeType, itemCo
 Câu hỏi tiếp theo của người dùng: "${question}"
 Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).`;
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: prompt },
-            ...(imageBase64
-              ? [
-                  {
-                    inline_data: {
-                      mime_type: mimeType,
-                      data: imageBase64,
-                    },
-                  },
-                ]
-              : []),
+  return runWithModelFallback({
+    primaryModel: model,
+    run: (candidateModel) =>
+      postGeminiGenerateContent({
+        apiKey,
+        model: candidateModel,
+        requestBody: {
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                ...(imageBase64
+                  ? [
+                      {
+                        inline_data: {
+                          mime_type: mimeType,
+                          data: imageBase64,
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            },
           ],
+          generationConfig: {
+            temperature: 0.25,
+            maxOutputTokens: 1000,
+          },
         },
-      ],
-      generationConfig: {
-        temperature: 0.25,
-        maxOutputTokens: 1000,
-      },
-    }),
+      }),
   });
-
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const apiMessage = payload?.error?.message || `Gemini API trả về lỗi HTTP ${response.status}`;
-    const err = new Error(apiMessage);
-    err.statusCode = response.status === 401 || response.status === 403 ? 401 : 502;
-    throw err;
-  }
-
-  const answer = payload?.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text || '')
-    .join('\n')
-    .trim();
-
-  if (!answer) {
-    throw Object.assign(new Error('AI không trả về câu trả lời. Vui lòng thử lại.'), { statusCode: 502 });
-  }
-  return answer;
 }
 
 function serveStaticFile(reqPath, res) {
@@ -473,7 +517,7 @@ function createAppServer() {
           (typeof modelOverride === 'string' && modelOverride.trim()) ||
           (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
 
-        const result = await callGeminiVision({
+        const { data: result, usedModel } = await callGeminiVision({
           apiKey,
           model,
           imageBase64,
@@ -486,7 +530,7 @@ function createAppServer() {
         sendJson(res, 200, {
           ok: true,
           mode: 'gemini',
-          model,
+          model: usedModel,
           result,
         });
       } catch (err) {
@@ -547,7 +591,7 @@ function createAppServer() {
           (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
         const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
 
-        const answer = await callGeminiFollowUp({
+        const { data: answer, usedModel } = await callGeminiFollowUp({
           apiKey,
           model,
           imageBase64: typeof imageBase64 === 'string' ? imageBase64 : '',
@@ -559,7 +603,7 @@ function createAppServer() {
         sendJson(res, 200, {
           ok: true,
           mode: 'gemini',
-          model,
+          model: usedModel,
           answer,
         });
       } catch (err) {
@@ -589,4 +633,10 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createAppServer, loadDotEnv };
+module.exports = {
+  createAppServer,
+  loadDotEnv,
+  buildModelCandidates,
+  isTransientModelError,
+  runWithModelFallback,
+};
