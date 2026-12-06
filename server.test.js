@@ -8,8 +8,8 @@ const {
   parseAnalysisJsonSafely,
 } = require('./server');
 
-async function withServer(run) {
-  const server = createAppServer();
+async function withServer(run, serverOptions) {
+  const server = createAppServer(serverOptions);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -75,7 +75,9 @@ test('GET path traversal outside public directory is blocked', async () => {
 
 test('POST /api/analyze validates missing imageBase64 and missing API key', async () => {
   const prevKey = process.env.GEMINI_API_KEY;
+  const prevGroqKey = process.env.GROQ_API_KEY;
   delete process.env.GEMINI_API_KEY;
+  delete process.env.GROQ_API_KEY;
 
   try {
     await withServer(async (baseUrl) => {
@@ -98,6 +100,9 @@ test('POST /api/analyze validates missing imageBase64 and missing API key', asyn
   } finally {
     if (prevKey !== undefined) {
       process.env.GEMINI_API_KEY = prevKey;
+    }
+    if (prevGroqKey !== undefined) {
+      process.env.GROQ_API_KEY = prevGroqKey;
     }
   }
 });
@@ -379,4 +384,89 @@ test('POST /api/analyze supports domainMode=study in demoMode with graded items'
     assert.equal(body.result.items[1].gradeStatus, 'wrong');
     assert.ok(body.result.items[1].correctAnswer);
   });
+});
+
+test('POST /api/analyze and /api/followup fall back automatically to Groq when Gemini is overloaded', async () => {
+  resetModelCooldowns();
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevGroq = process.env.GROQ_API_KEY;
+  process.env.GEMINI_API_KEY = 'fake-gemini-key';
+  process.env.GROQ_API_KEY = 'fake-groq-key';
+
+  let sawGroqCall = 0;
+  const mockFetch = async (url) => {
+    const target = String(url);
+    if (target.includes('generativelanguage.googleapis.com')) {
+      return new Response(JSON.stringify({ error: { message: 'Model overloaded' } }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (target.includes('api.groq.com')) {
+      sawGroqCall += 1;
+      const content =
+        sawGroqCall === 1
+          ? JSON.stringify({
+              detectedDomain: 'Đồ vật',
+              summary: 'Quạt bàn đang chạy.',
+              items: [
+                {
+                  objectName: 'Quạt bàn',
+                  category: 'Gia dụng',
+                  confidenceScore: 95,
+                  box_2d: [100, 150, 700, 800],
+                  shortUse: 'Làm mát không khí.',
+                  uses: ['Thổi gió mát'],
+                },
+              ],
+            })
+          : 'Cái số 1 là quạt bàn dùng để làm mát không khí bạn nhé.';
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected URL in mockFetch: ${target}`);
+  };
+
+  try {
+    await withServer(
+      async (baseUrl) => {
+        const analyzeRes = await fetch(`${baseUrl}/api/analyze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: 'AAAA', mimeType: 'image/jpeg', liveMode: true }),
+        });
+        assert.equal(analyzeRes.status, 200);
+        const analyzeBody = await analyzeRes.json();
+        assert.equal(analyzeBody.ok, true);
+        assert.equal(analyzeBody.mode, 'groq');
+        assert.equal(analyzeBody.result.items[0].objectName, 'Quạt bàn');
+
+        const followRes = await fetch(`${baseUrl}/api/followup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: 'AAAA',
+            question: 'Số 1 là cái gì?',
+            itemContext: '#1 Quạt bàn',
+            voiceMode: true,
+          }),
+        });
+        assert.equal(followRes.status, 200);
+        const followBody = await followRes.json();
+        assert.equal(followBody.ok, true);
+        assert.equal(followBody.mode, 'groq');
+        assert.match(followBody.answer, /quạt bàn/);
+      },
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(sawGroqCall, 2);
+  } finally {
+    if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+    else delete process.env.GEMINI_API_KEY;
+    if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq;
+    else delete process.env.GROQ_API_KEY;
+    resetModelCooldowns();
+  }
 });

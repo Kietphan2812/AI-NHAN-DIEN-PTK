@@ -8,8 +8,11 @@ const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const FAST_MODEL = 'gemini-3.5-flash-lite';
 const STUDY_FAST_MODEL = 'gemini-3.5-flash-lite';
 const STUDY_MODEL = 'gemini-3-flash-preview';
+const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
+const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GEMINI_TIMEOUT_MS = 16000;
 const GEMINI_LIVE_TIMEOUT_MS = 12000;
+const GROQ_TIMEOUT_MS = 16000;
 const FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
@@ -711,14 +714,20 @@ async function runWithModelFallback({
   );
 }
 
-async function postGeminiGenerateContent({ apiKey, model, requestBody, timeoutMs = GEMINI_TIMEOUT_MS }) {
+async function postGeminiGenerateContent({
+  apiKey,
+  model,
+  requestBody,
+  timeoutMs = GEMINI_TIMEOUT_MS,
+  fetchImpl = fetch,
+}) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
   )}:generateContent`;
 
   let response;
   try {
-    response = await fetch(endpoint, {
+    response = await fetchImpl(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -762,6 +771,196 @@ async function postGeminiGenerateContent({ apiKey, model, requestBody, timeoutMs
   return rawText;
 }
 
+async function postGroqChatCompletion({
+  groqApiKey,
+  model = DEFAULT_GROQ_VISION_MODEL,
+  messages,
+  responseJson = false,
+  temperature = 0.15,
+  maxTokens = 1600,
+  timeoutMs = GROQ_TIMEOUT_MS,
+  fetchImpl = fetch,
+}) {
+  let response;
+  const body = {
+    model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+  };
+  if (/qwen/i.test(model)) {
+    body.reasoning_effort = 'none';
+  }
+  if (responseJson) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  try {
+    response = await fetchImpl(GROQ_CHAT_COMPLETIONS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${groqApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(body),
+    });
+  } catch (networkErr) {
+    const err = new Error(
+      networkErr?.name === 'TimeoutError'
+        ? `Groq model ${model} phản hồi chậm quá ${Math.round(timeoutMs / 1000)}s.`
+        : networkErr?.message || 'Lỗi kết nối tới Groq API.'
+    );
+    err.statusCode = 504;
+    err.upstreamStatus = 504;
+    throw err;
+  }
+
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const apiMessage = payload?.error?.message || `Groq API trả về lỗi HTTP ${response.status}`;
+    const err = new Error(apiMessage);
+    err.upstreamStatus = response.status;
+    err.statusCode = response.status === 401 || response.status === 403 ? 401 : 502;
+    throw err;
+  }
+
+  const content = payload?.choices?.[0]?.message?.content;
+  const rawText = typeof content === 'string' ? content.trim() : '';
+  if (!rawText) {
+    throw Object.assign(new Error('Groq không trả về nội dung phân tích.'), {
+      statusCode: 502,
+      upstreamStatus: 502,
+    });
+  }
+  return rawText;
+}
+
+function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
+  if (domainMode === 'study') {
+    return `\n\nTRẢ VỀ DUY NHẤT MỘT OBJECT JSON HỢP LỆ theo mẫu:
+{
+  "detectedDomain": "Học tập",
+  "summary": "tóm tắt tiếng Việt",
+  "followUpTip": "",
+  "items": [
+    {
+      "questionLabel": "Câu 1",
+      "objectName": "Câu 1: ...",
+      "category": "Toán học",
+      "confidenceScore": 92,
+      "box_2d": [100, 100, 300, 900],
+      "studentAnswer": "...",
+      "howToUse": "lời giải từng bước",
+      "correctAnswer": "...",
+      "gradeStatus": "correct|wrong|solved|none",
+      "shortUse": "nhận xét ngắn"${liveMode ? '' : ',\n      "uses": ["công thức/đáp án"],\n      "extractedText": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
+    }
+  ]
+}`;
+  }
+
+  return `\n\nTRẢ VỀ DUY NHẤT MỘT OBJECT JSON HỢP LỆ theo mẫu:
+{
+  "detectedDomain": "Đồ vật & Đời sống",
+  "summary": "tóm tắt 1 câu tiếng Việt",
+  "followUpTip": "",
+  "items": [
+    {
+      "objectName": "Tên vật thể bằng tiếng Việt",
+      "category": "Danh mục tiếng Việt",
+      "confidenceScore": 90,
+      "box_2d": [100, 100, 400, 400],
+      "shortUse": "mô tả ngắn gọn bằng tiếng Việt"${liveMode ? '' : ',\n      "uses": ["công dụng 1", "công dụng 2"],\n      "extractedText": "",\n      "howToUse": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
+    }
+  ]
+}`;
+}
+
+async function callGroqVision({
+  groqApiKey,
+  model = (process.env.GROQ_VISION_MODEL || DEFAULT_GROQ_VISION_MODEL).trim(),
+  imageBase64,
+  mimeType,
+  customPrompt,
+  fastMode = false,
+  domainMode = 'auto',
+  liveMode = false,
+  fetchImpl = fetch,
+}) {
+  const promptText =
+    buildAnalysisPrompt(customPrompt, fastMode, domainMode, liveMode) +
+    buildGroqJsonInstruction(domainMode, liveMode);
+  const rawText = await postGroqChatCompletion({
+    groqApiKey,
+    model,
+    responseJson: true,
+    temperature: domainMode === 'study' || fastMode || liveMode ? 0.1 : 0.2,
+    maxTokens: domainMode === 'study' ? (liveMode ? 1200 : 2400) : liveMode ? 1400 : 2400,
+    timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GROQ_TIMEOUT_MS,
+    fetchImpl,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+          },
+          { type: 'text', text: promptText },
+        ],
+      },
+    ],
+  });
+  return { data: parseAnalysisJsonSafely(rawText), usedModel: model };
+}
+
+async function callGroqFollowUp({
+  groqApiKey,
+  model = (process.env.GROQ_VISION_MODEL || DEFAULT_GROQ_VISION_MODEL).trim(),
+  imageBase64,
+  mimeType,
+  itemContext,
+  question,
+  domainMode = 'auto',
+  voiceMode = false,
+  fetchImpl = fetch,
+}) {
+  const contextText = itemContext
+    ? `Ngữ cảnh đối tượng trên màn hình: ${itemContext}.`
+    : 'Người dùng đang hỏi về hình ảnh hiện tại.';
+  const styleInstruction = voiceMode
+    ? 'Đây là trợ lý giọng nói AI: trả lời ngay vào trọng tâm câu hỏi bằng tiếng Việt tự nhiên như đang nói chuyện trực tiếp (1-4 câu rõ ràng, đủ ý). Nếu hỏi theo số thứ tự ("số 1", "#1"...), trả lời ĐÚNG vật thể mang số đó trong ngữ cảnh kèm ảnh. TUYỆT ĐỐI KHÔNG dùng Markdown **, *, #, hay gạch đầu dòng.'
+    : 'Hãy quan sát ảnh đính kèm và ngữ cảnh để trả lời chi tiết, dễ hiểu bằng tiếng Việt.';
+  const prompt = `Bạn là trợ lý AI đa lĩnh vực am hiểu mọi ngành nghề. ${contextText}
+Câu hỏi của người dùng: "${question}"
+${styleInstruction}`;
+
+  const content = imageBase64
+    ? [
+        { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+        { type: 'text', text: prompt },
+      ]
+    : prompt;
+
+  const answer = await postGroqChatCompletion({
+    groqApiKey,
+    model,
+    responseJson: false,
+    temperature: domainMode === 'study' ? 0.15 : 0.25,
+    maxTokens: voiceMode ? 450 : domainMode === 'study' ? 1800 : 1000,
+    fetchImpl,
+    messages: [{ role: 'user', content }],
+  });
+  return { data: answer, usedModel: model };
+}
+
+function shouldFallbackToGroq(err) {
+  if (!err) return false;
+  if (err.statusCode === 401) return false;
+  return true;
+}
+
 async function callGeminiVision({
   apiKey,
   model,
@@ -771,6 +970,7 @@ async function callGeminiVision({
   fastMode = false,
   domainMode = 'auto',
   liveMode = false,
+  fetchImpl = fetch,
 }) {
   const isStudy = domainMode === 'study';
   const fallbackModels = isStudy
@@ -800,6 +1000,7 @@ async function callGeminiVision({
         apiKey,
         model: candidateModel,
         timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GEMINI_TIMEOUT_MS,
+        fetchImpl,
         requestBody: {
           contents: [
             {
@@ -832,6 +1033,7 @@ async function callGeminiFollowUp({
   question,
   domainMode = 'auto',
   voiceMode = false,
+  fetchImpl = fetch,
 }) {
   const contextText = itemContext
     ? `Ngữ cảnh đối tượng trên màn hình: ${itemContext}.`
@@ -850,6 +1052,7 @@ ${styleInstruction}`;
       postGeminiGenerateContent({
         apiKey,
         model: candidateModel,
+        fetchImpl,
         requestBody: {
           contents: [
             {
@@ -908,15 +1111,17 @@ function serveStaticFile(reqPath, res) {
   });
 }
 
-function createAppServer() {
+function createAppServer({ fetchImpl = fetch } = {}) {
   return http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
 
     if (req.method === 'GET' && urlPath === '/api/health') {
       sendJson(res, 200, {
         ok: true,
-        hasServerApiKey: Boolean(process.env.GEMINI_API_KEY),
+        hasServerApiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+        hasGroqApiKey: Boolean((process.env.GROQ_API_KEY || '').trim()),
         model: process.env.GEMINI_MODEL || DEFAULT_MODEL,
+        groqModel: process.env.GROQ_VISION_MODEL || DEFAULT_GROQ_VISION_MODEL,
       });
       return;
     }
@@ -994,13 +1199,14 @@ function createAppServer() {
         const apiKey =
           (typeof apiKeyOverride === 'string' && apiKeyOverride.trim()) ||
           (process.env.GEMINI_API_KEY || '').trim();
+        const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
 
-        if (!apiKey) {
+        if (!apiKey && !groqApiKey) {
           sendJson(res, 400, {
             ok: false,
             code: 'MISSING_API_KEY',
             error:
-              'Chưa có GEMINI_API_KEY. Hãy nhập key trong mục Cài đặt, thêm vào file .env, hoặc bật Chế độ Demo để thử nghiệm.',
+              'Chưa có GEMINI_API_KEY hoặc GROQ_API_KEY. Hãy nhập key trong mục Cài đặt, thêm vào file .env, hoặc bật Chế độ Demo để thử nghiệm.',
           });
           return;
         }
@@ -1017,20 +1223,56 @@ function createAppServer() {
               ? FAST_MODEL
               : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
 
-        const { data: result, usedModel } = await callGeminiVision({
-          apiKey,
-          model,
-          imageBase64,
-          mimeType: safeMimeType,
-          customPrompt,
-          fastMode: useFastMode,
-          domainMode: safeDomainMode,
-          liveMode: isLive,
-        });
+        let result;
+        let usedModel;
+        let usedMode = 'gemini';
+
+        if (apiKey) {
+          try {
+            ({ data: result, usedModel } = await callGeminiVision({
+              apiKey,
+              model,
+              imageBase64,
+              mimeType: safeMimeType,
+              customPrompt,
+              fastMode: useFastMode,
+              domainMode: safeDomainMode,
+              liveMode: isLive,
+              fetchImpl,
+            }));
+          } catch (geminiErr) {
+            if (!groqApiKey || !shouldFallbackToGroq(geminiErr)) {
+              throw geminiErr;
+            }
+            usedMode = 'groq';
+            ({ data: result, usedModel } = await callGroqVision({
+              groqApiKey,
+              imageBase64,
+              mimeType: safeMimeType,
+              customPrompt,
+              fastMode: useFastMode,
+              domainMode: safeDomainMode,
+              liveMode: isLive,
+              fetchImpl,
+            }));
+          }
+        } else {
+          usedMode = 'groq';
+          ({ data: result, usedModel } = await callGroqVision({
+            groqApiKey,
+            imageBase64,
+            mimeType: safeMimeType,
+            customPrompt,
+            fastMode: useFastMode,
+            domainMode: safeDomainMode,
+            liveMode: isLive,
+            fetchImpl,
+          }));
+        }
 
         sendJson(res, 200, {
           ok: true,
-          mode: 'gemini',
+          mode: usedMode,
           model: usedModel,
           result,
         });
@@ -1080,13 +1322,14 @@ function createAppServer() {
         const apiKey =
           (typeof apiKeyOverride === 'string' && apiKeyOverride.trim()) ||
           (process.env.GEMINI_API_KEY || '').trim();
+        const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
 
-        if (!apiKey) {
+        if (!apiKey && !groqApiKey) {
           sendJson(res, 400, {
             ok: false,
             code: 'MISSING_API_KEY',
             error:
-              'Chưa có GEMINI_API_KEY. Hãy nhập key trong mục Cài đặt, thêm vào file .env, hoặc bật Chế độ Demo để thử nghiệm.',
+              'Chưa có GEMINI_API_KEY hoặc GROQ_API_KEY. Hãy nhập key trong mục Cài đặt, thêm vào file .env, hoặc bật Chế độ Demo để thử nghiệm.',
           });
           return;
         }
@@ -1101,21 +1344,60 @@ function createAppServer() {
               ? FAST_MODEL
               : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
         const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
+        const cleanImageBase64 = typeof imageBase64 === 'string' ? imageBase64 : '';
+        const cleanItemContext = typeof itemContext === 'string' ? itemContext : '';
+        const isVoice = Boolean(voiceMode);
 
-        const { data: answer, usedModel } = await callGeminiFollowUp({
-          apiKey,
-          model,
-          imageBase64: typeof imageBase64 === 'string' ? imageBase64 : '',
-          mimeType: safeMimeType,
-          itemContext: typeof itemContext === 'string' ? itemContext : '',
-          question: question.trim(),
-          domainMode: safeDomainMode,
-          voiceMode: Boolean(voiceMode),
-        });
+        let answer;
+        let usedModel;
+        let usedMode = 'gemini';
+
+        if (apiKey) {
+          try {
+            ({ data: answer, usedModel } = await callGeminiFollowUp({
+              apiKey,
+              model,
+              imageBase64: cleanImageBase64,
+              mimeType: safeMimeType,
+              itemContext: cleanItemContext,
+              question: question.trim(),
+              domainMode: safeDomainMode,
+              voiceMode: isVoice,
+              fetchImpl,
+            }));
+          } catch (geminiErr) {
+            if (!groqApiKey || !shouldFallbackToGroq(geminiErr)) {
+              throw geminiErr;
+            }
+            usedMode = 'groq';
+            ({ data: answer, usedModel } = await callGroqFollowUp({
+              groqApiKey,
+              imageBase64: cleanImageBase64,
+              mimeType: safeMimeType,
+              itemContext: cleanItemContext,
+              question: question.trim(),
+              domainMode: safeDomainMode,
+              voiceMode: isVoice,
+              fetchImpl,
+            }));
+          }
+        } else {
+          usedMode = 'groq';
+          ({ data: answer, usedModel } = await callGroqFollowUp({
+            groqApiKey,
+            imageBase64: cleanImageBase64,
+            mimeType: safeMimeType,
+            itemContext: cleanItemContext,
+            question: question.trim(),
+            domainMode: safeDomainMode,
+            voiceMode: isVoice,
+            fetchImpl,
+          }));
+        }
 
         sendJson(res, 200, {
           ok: true,
-          mode: 'gemini',
+          mode: usedMode,
           model: usedModel,
           answer,
         });
