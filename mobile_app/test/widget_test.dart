@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_omni_scanner/models/scan_models.dart';
 import 'package:ai_omni_scanner/screens/scanner_screen.dart';
 import 'package:ai_omni_scanner/services/app_update_service.dart';
+import 'package:ai_omni_scanner/utils/voice_command_parser.dart';
 import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
 
 void main() {
@@ -141,6 +142,53 @@ void main() {
     expect(
       extractQuestionAfterWakeWord('Pê tê ca, số 2 dùng để làm gì?'),
       equals('số 2 dùng để làm gì?'),
+    );
+    expect(
+      extractQuestionAfterWakeWord('Pi ti cây mở quét live đi'),
+      equals('mở quét live đi'),
+    );
+  });
+
+  test('parseVoiceActionCommand maps control commands and preserves questions', () {
+    expect(
+      parseVoiceActionCommand('ở quét live đi')?.type,
+      equals(VoiceActionType.startLiveScan),
+    );
+    expect(
+      parseVoiceActionCommand('mở quét liev đi')?.type,
+      equals(VoiceActionType.startLiveScan),
+    );
+    expect(
+      parseVoiceActionCommand('bật đèn flet đi')?.type,
+      equals(VoiceActionType.enableTorch),
+    );
+    expect(
+      parseVoiceActionCommand('tắt đèn flash')?.type,
+      equals(VoiceActionType.disableTorch),
+    );
+    expect(
+      parseVoiceActionCommand('chụp quét đi')?.type,
+      equals(VoiceActionType.captureAndAnalyze),
+    );
+    expect(
+      parseVoiceActionCommand('quay lại')?.type,
+      equals(VoiceActionType.retakeCamera),
+    );
+    expect(
+      parseVoiceActionCommand('chuyển sang chế độ học tập')?.type,
+      equals(VoiceActionType.setDomainStudy),
+    );
+    expect(
+      parseVoiceActionCommand('mở chi tiết đi')?.type,
+      equals(VoiceActionType.openDetails),
+    );
+    expect(
+      parseVoiceActionCommand('cái số 1 là cái gì bao nhiêu tiền'),
+      isNull,
+    );
+    expect(
+      parseVoiceActionCommand('thuốc này uống thế nào'),
+      isNull,
     );
   });
 

@@ -1,7 +1,7 @@
 {
-  "versionCode": 5,
-  "versionName": "1.0.4",
+  "versionCode": 6,
+  "versionName": "1.0.5",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Thêm chế độ rảnh tay Kêu PTK, giọng đọc AI mượt nhanh hơn, Quét Live nhận diện đầy đủ mọi vật thể và khớp chính xác mục #1/#2.",
+  "releaseNotes": "Sửa lỗi error_no_match khi chờ PTK, thêm điều khiển toàn bộ chức năng app bằng giọng nói (cả Kêu PTK và Mic AI) kèm xác nhận Ok trước khi thực hiện.",
   "forceUpdate": false
 }
