@@ -209,6 +209,7 @@
             <p id="resSummary" class="object-summary"></p>
             <div id="studyScorecard" class="study-scorecard hidden"></div>
             <div id="studyGradeBanner" class="study-grade-banner hidden"></div>
+            <div id="natureToxicityBanner" class="nature-toxicity-banner hidden"></div>
 
             <div id="studyVisualBlock" class="study-visual-card hidden">
               <div class="study-visual-header">
@@ -242,20 +243,9 @@
               <div id="detectedItemsList" class="detected-list"></div>
             </div>
 
-            <div id="studyQuickPlotCard" class="study-quick-plot hidden">
-              <div class="study-quick-plot-header">
-                <h4>Vẽ nhanh đồ thị hàm số y = f(x)</h4>
-                <span class="detected-hint">VD: x^2 - 4*x + 3, sin(x), 1/x</span>
-              </div>
-              <form id="quickPlotForm" class="followup-form">
-                <input
-                  id="quickPlotInput"
-                  type="text"
-                  placeholder="Nhập hàm f(x), VD: x^3 - 3*x"
-                />
-                <button type="submit" class="btn btn-glass-accent btn-xs">Vẽ ngay</button>
-              </form>
-              <div id="quickPlotCanvas" class="study-visual-canvas hidden"></div>
+            <div id="suggestedDishesBlock" class="info-block hidden">
+              <h4>🍳 Món ngon nấu được từ nguyên liệu này</h4>
+              <ul id="resSuggestedDishes" class="uses-list"></ul>
             </div>
 
             <div id="extractedTextBlock" class="info-block hidden">

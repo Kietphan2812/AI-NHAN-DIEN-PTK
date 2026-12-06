@@ -20,6 +20,9 @@ class BoundingBoxesOverlay extends StatelessWidget {
   final ValueChanged<int> onSelectItem;
 
   Color _itemColor(DetectedObjectItem item, int idx) {
+    if (item.isToxic) {
+      return const Color(0xFFEF4444);
+    }
     switch (item.gradeStatus) {
       case GradeStatus.correct:
         return const Color(0xFF22C55E);
@@ -30,6 +33,16 @@ class BoundingBoxesOverlay extends StatelessWidget {
       case GradeStatus.none:
         return kBoxPalette[idx % kBoxPalette.length];
     }
+  }
+
+  bool _isRichStudyItem(DetectedObjectItem item) {
+    if (!item.isStudyGraded) return false;
+    final ans = item.correctAnswer.trim();
+    final how = item.howToUse.trim();
+    if (item.solutionSteps.length >= 2) return true;
+    if (how.length > 48 && ans.length > 18) return true;
+    if (how.length > 90 && !RegExp(r'^[A-D](?:[.\s:-]|$)').hasMatch(ans)) return true;
+    return ans.length > 26;
   }
 
   String _compactAnswer(String raw) {
@@ -118,36 +131,51 @@ class BoundingBoxesOverlay extends StatelessWidget {
             ),
           );
 
-          final isStudy = item.isStudyGraded;
-          final compactTag = isStudy ? _compactStudyChipText(item, i) : '';
-          final double estW = isStudy
-              ? (compactTag.length * 7.2 + 20.0).clamp(62.0, math.min(185.0, viewSize.width * 0.48)).toDouble()
-              : (denseMode ? 148.0 : 172.0);
-          final estH = isStudy ? 22.0 : 26.0;
+          final isStudy = !item.isToxic && item.isStudyGraded;
+          final richStudy = isStudy && _isRichStudyItem(item);
+          final compactTag = isStudy && !richStudy ? _compactStudyChipText(item, i) : '';
+          final double estW = item.isToxic
+              ? math.min(265.0, viewSize.width - 16.0)
+              : richStudy
+                  ? math.min(315.0, viewSize.width - 16.0)
+                  : isStudy
+                      ? (compactTag.length * 7.2 + 20.0)
+                          .clamp(62.0, math.min(185.0, viewSize.width * 0.48))
+                          .toDouble()
+                      : (item.suggestedDishes.isNotEmpty
+                          ? math.min(235.0, viewSize.width * 0.65)
+                          : (denseMode ? 148.0 : 172.0));
+          final estH = richStudy ? 132.0 : (isStudy ? 22.0 : 26.0);
 
           final maxLabelX = math.max(8.0, viewSize.width - estW - 8.0);
           final maxLabelY = math.max(safeTop, maxBottom - estH);
 
-          final candidates = isStudy
+          final candidates = richStudy
               ? <Offset>[
-                  Offset(boxRect.right - estW - 4, boxRect.top + 2),
-                  Offset(boxRect.right + 4, boxRect.top + 2),
-                  Offset(boxRect.left, boxRect.top - estH - 3),
-                  Offset(boxRect.right - estW - 4, boxRect.bottom + 2),
-                  Offset(boxRect.left, boxRect.top + 2),
-                  Offset(boxRect.right - estW * 2 - 12, boxRect.top + 2),
+                  Offset(boxRect.left + 4, boxRect.top + 6),
+                  Offset(boxRect.left + 4, boxRect.bottom + 4),
+                  Offset(8.0, boxRect.top - estH - 4),
                 ]
-              : <Offset>[
-                  Offset(
-                    boxRect.left,
-                    boxRect.top - estH - 4 >= safeTop
-                        ? boxRect.top - estH - 4
-                        : (boxRect.bottom + 4 <= maxLabelY ? boxRect.bottom + 4 : boxRect.top + 4),
-                  ),
-                  Offset(boxRect.left, boxRect.top + 4),
-                  Offset(boxRect.right - estW, boxRect.top - estH - 4),
-                  Offset(boxRect.left, boxRect.bottom + 4),
-                ];
+              : isStudy
+                  ? <Offset>[
+                      Offset(boxRect.right - estW - 4, boxRect.top + 2),
+                      Offset(boxRect.right + 4, boxRect.top + 2),
+                      Offset(boxRect.left, boxRect.top - estH - 3),
+                      Offset(boxRect.right - estW - 4, boxRect.bottom + 2),
+                      Offset(boxRect.left, boxRect.top + 2),
+                      Offset(boxRect.right - estW * 2 - 12, boxRect.top + 2),
+                    ]
+                  : <Offset>[
+                      Offset(
+                        boxRect.left,
+                        boxRect.top - estH - 4 >= safeTop
+                            ? boxRect.top - estH - 4
+                            : (boxRect.bottom + 4 <= maxLabelY ? boxRect.bottom + 4 : boxRect.top + 4),
+                      ),
+                      Offset(boxRect.left, boxRect.top + 4),
+                      Offset(boxRect.right - estW, boxRect.top - estH - 4),
+                      Offset(boxRect.left, boxRect.bottom + 4),
+                    ];
 
           var labelX = candidates.first.dx.clamp(8.0, maxLabelX);
           var labelY = candidates.first.dy.clamp(safeTop, maxLabelY);
@@ -184,6 +212,7 @@ class BoundingBoxesOverlay extends StatelessWidget {
                   denseMode: denseMode,
                   maxWidth: estW,
                   compactStudyText: compactTag,
+                  richStudy: richStudy,
                 ),
               ),
             ),
@@ -224,6 +253,7 @@ class _OverlayPill extends StatelessWidget {
     required this.denseMode,
     required this.maxWidth,
     this.compactStudyText = '',
+    this.richStudy = false,
   });
 
   final DetectedObjectItem item;
@@ -233,9 +263,97 @@ class _OverlayPill extends StatelessWidget {
   final bool denseMode;
   final double maxWidth;
   final String compactStudyText;
+  final bool richStudy;
 
   @override
   Widget build(BuildContext context) {
+    if (item.isToxic) {
+      final pct = item.toxicityPercent > 0 ? item.toxicityPercent : 85;
+      final tox = item.toxinName.isNotEmpty ? ' (${item.toxinName})' : '';
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: const Color(0xEF7F1D1D),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFF87171), width: 1.6),
+            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
+          ),
+          child: Text(
+            '☠ KHÔNG ĂN ĐƯỢC • Độc tố $pct%$tox',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Color(0xFFFEE2E2),
+              fontWeight: FontWeight.w800,
+              fontSize: 11.8,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (richStudy) {
+      final isWrong = item.gradeStatus == GradeStatus.wrong;
+      final qLabel = item.questionLabel.isNotEmpty
+          ? item.questionLabel
+          : '#${item.index > 0 ? item.index : index + 1}';
+      final titleLine = isWrong
+          ? '$qLabel ✗ SAI → Đáp án: ${item.correctAnswer.isNotEmpty ? item.correctAnswer : item.objectName}'
+          : '$qLabel ✓ ${item.correctAnswer.isNotEmpty ? item.correctAnswer : item.objectName}';
+
+      final bodyText = item.solutionSteps.isNotEmpty
+          ? item.solutionSteps.map((s) => '${s.title}: ${s.detail}').join('\n')
+          : item.howToUse;
+
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 155),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: isWrong
+                ? const Color(0xDD450A0A)
+                : const Color(0xDB052E16),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isWrong ? const Color(0xFFF87171) : const Color(0xFF4ADE80),
+              width: isSelected ? 1.8 : 1.2,
+            ),
+            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  titleLine,
+                  style: TextStyle(
+                    color: isWrong ? const Color(0xFFFCA5A5) : const Color(0xFF4ADE80),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+                if (bodyText.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    bodyText,
+                    style: const TextStyle(
+                      color: Color(0xFF86EFAC),
+                      fontWeight: FontWeight.w600,
+                      fontSize: 11.4,
+                      height: 1.32,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     if (item.isStudyGraded) {
       final isWrong = item.gradeStatus == GradeStatus.wrong;
       final bgColor = isWrong
@@ -273,8 +391,11 @@ class _OverlayPill extends StatelessWidget {
       );
     }
 
-    final scoreText = !denseMode ? ' ${item.confidenceScore}%' : '';
-    final labelText = '#${item.index > 0 ? item.index : index + 1} ${item.objectName}$scoreText';
+    final dishHint = item.suggestedDishes.isNotEmpty
+        ? ' • 🍳 ${item.suggestedDishes.take(2).join(', ')}'
+        : '';
+    final scoreText = dishHint.isEmpty && !denseMode ? ' ${item.confidenceScore}%' : '';
+    final labelText = '#${item.index > 0 ? item.index : index + 1} ${item.objectName}$dishHint$scoreText';
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: maxWidth),

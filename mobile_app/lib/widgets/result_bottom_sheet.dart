@@ -297,6 +297,13 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
         ? active!.solutionSteps
         : result.solutionSteps;
     final studyVisual = active?.studyVisual ?? result.studyVisual;
+    final showToxic = (active?.isToxic ?? false) || result.isToxic;
+    final toxPercent = (active?.isToxic ?? false) ? active!.toxicityPercent : result.toxicityPercent;
+    final toxName = (active?.toxinName.isNotEmpty ?? false) ? active!.toxinName : result.toxinName;
+    final edStatus = (active?.isToxic ?? false) ? active!.edibilityStatus : result.edibilityStatus;
+    final dishes = (active?.suggestedDishes.isNotEmpty ?? false)
+        ? active!.suggestedDishes
+        : result.suggestedDishes;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -353,7 +360,29 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
           const SizedBox(height: 10),
           _buildStudyGradeBanner(active),
         ],
+        if (showToxic) ...[
+          const SizedBox(height: 10),
+          _buildNatureToxicityBanner(edStatus, toxPercent, toxName),
+        ],
         if (studyVisual != null) StudyVisualCard(visual: studyVisual),
+        if (!showToxic && dishes.isNotEmpty)
+          _InfoBlock(
+            title: '🍳 Món ngon nấu được từ nguyên liệu này',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: dishes
+                  .map(
+                    (d) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '• $d',
+                        style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
         if (formulas.isNotEmpty)
           _InfoBlock(
             title: 'Công thức / Định lý áp dụng',
@@ -638,8 +667,6 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
               style: const TextStyle(color: Color(0xFFFEF3C7), fontSize: 12.5),
             ),
           ),
-        if (widget.activeDomain == ScanDomain.study || studyVisual != null)
-          const QuickPlotCard(),
         const SizedBox(height: 16),
         const Divider(color: Color(0x4094A3B8)),
         const Text(
@@ -698,6 +725,43 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildNatureToxicityBanner(String status, int pct, String toxinName) {
+    final safePct = pct > 0 ? pct : 85;
+    final deadly = status == 'deadly' || safePct >= 65;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xB37F1D1D),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFF87171), width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            deadly
+                ? '☠ CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI — KHÔNG ĂN ĐƯỢC ($safePct%)'
+                : '⚠ CẢNH BÁO CÓ ĐỘC TỐ — KHÔNG NÊN ĂN ($safePct%)',
+            style: const TextStyle(
+              color: Color(0xFFFCA5A5),
+              fontWeight: FontWeight.w800,
+              fontSize: 14,
+            ),
+          ),
+          if (toxinName.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Chất độc chính: $toxinName',
+                style: const TextStyle(color: Color(0xFFFEE2E2), fontSize: 13),
+              ),
+            ),
+        ],
+      ),
     );
   }
 

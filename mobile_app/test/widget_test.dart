@@ -107,6 +107,92 @@ void main() {
     expect(find.textContaining('2 ✗ FeCl→FeCl2'), findsOneWidget);
   });
 
+  testWidgets('BoundingBoxesOverlay shows full green math/essay cards, toxic red warnings, and dish hints', (tester) async {
+    final items = [
+      const DetectedObjectItem(
+        index: 1,
+        objectName: 'Bài văn tả mùa xuân',
+        category: 'Ngữ văn',
+        confidenceScore: 95,
+        confidence: 'Cao',
+        box2d: [100, 80, 320, 880],
+        questionLabel: 'Bài 1',
+        studentAnswer: '',
+        correctAnswer: 'Đoạn văn mẫu hoàn chỉnh về mùa xuân tươi đẹp trên quê hương em',
+        gradeStatus: GradeStatus.solved,
+        extractedText: '',
+        shortUse: 'Đoạn văn hoàn chỉnh',
+        uses: [],
+        howToUse: 'Mùa xuân đến mang theo làn gió ấm áp cùng muôn hoa khoe sắc rực rỡ khắp làng quê.',
+        proInsights: '',
+        safetyNotes: '',
+      ),
+      const DetectedObjectItem(
+        index: 2,
+        objectName: 'Nấm độc tán trắng',
+        category: 'Nấm rừng',
+        confidenceScore: 98,
+        confidence: 'Cao',
+        box2d: [380, 100, 560, 480],
+        questionLabel: '',
+        studentAnswer: '',
+        correctAnswer: '',
+        gradeStatus: GradeStatus.none,
+        extractedText: '',
+        shortUse: 'Cực độc',
+        uses: [],
+        edibilityStatus: 'deadly',
+        toxicityPercent: 95,
+        toxinName: 'Amatoxin',
+        howToUse: '',
+        proInsights: '',
+        safetyNotes: 'Không được ăn',
+      ),
+      const DetectedObjectItem(
+        index: 3,
+        objectName: 'Cà chua chín',
+        category: 'Thực phẩm',
+        confidenceScore: 96,
+        confidence: 'Cao',
+        box2d: [620, 100, 780, 700],
+        questionLabel: '',
+        studentAnswer: '',
+        correctAnswer: '',
+        gradeStatus: GradeStatus.none,
+        extractedText: '',
+        shortUse: 'An toàn',
+        uses: [],
+        edibilityStatus: 'safe',
+        toxicityPercent: 0,
+        suggestedDishes: ['Trứng chiên cà chua', 'Canh mây'],
+        howToUse: '',
+        proInsights: '',
+        safetyNotes: '',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 800,
+            child: BoundingBoxesOverlay(
+              items: items,
+              selectedIndex: 0,
+              sourceSize: const Size(1000, 2000),
+              onSelectItem: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('Mùa xuân đến mang theo làn gió ấm áp'), findsOneWidget);
+    expect(find.textContaining('KHÔNG ĂN ĐƯỢC • Độc tố 95%'), findsOneWidget);
+    expect(find.textContaining('Trứng chiên cà chua'), findsOneWidget);
+  });
+
   test('MathExpression safely evaluates algebraic and trig formulas', () {
     expect(MathExpression.evaluate('2x^2 - 5x + 6', 3), equals(9.0));
     expect((MathExpression.evaluate('y = sin(pi/2) + sqrt(16)', 0)! - 5.0).abs() < 1e-6, isTrue);

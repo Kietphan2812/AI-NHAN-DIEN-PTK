@@ -625,5 +625,22 @@ test('POST /api/analyze study demoMode returns studyVisual, formulas, and soluti
     assert.ok(Array.isArray(q2.solutionSteps) && q2.solutionSteps.length >= 2);
     assert.equal(q2.studyVisual.type, 'function_plot');
     assert.equal(q2.studyVisual.functions[0].expr, 'x^2 - 5*x + 6');
+
+    const natureRes = await fetch(`${baseUrl}/api/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: 'AAAA',
+        mimeType: 'image/jpeg',
+        domainMode: 'nature',
+        demoMode: true,
+      }),
+    });
+    assert.equal(natureRes.status, 200);
+    const natureBody = await natureRes.json();
+    assert.equal(natureBody.result.items[0].edibilityStatus, 'deadly');
+    assert.equal(natureBody.result.items[0].toxicityPercent, 95);
+    assert.equal(natureBody.result.items[1].edibilityStatus, 'safe');
+    assert.ok(natureBody.result.items[1].suggestedDishes.length >= 2);
   });
 });

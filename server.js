@@ -368,6 +368,13 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
     itemProperties.howToUse = { type: 'STRING' };
     itemProperties.proInsights = { type: 'STRING' };
     itemProperties.safetyNotes = { type: 'STRING' };
+    itemProperties.edibilityStatus = {
+      type: 'STRING',
+      enum: ['safe', 'caution', 'toxic', 'deadly', 'none'],
+    };
+    itemProperties.toxicityPercent = { type: 'INTEGER' };
+    itemProperties.toxinName = { type: 'STRING' };
+    itemProperties.suggestedDishes = { type: 'ARRAY', items: { type: 'STRING' } };
   }
 
   const rootRequired = liveMode
@@ -403,6 +410,46 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
       ? `\nYêu cầu/câu hỏi riêng của người dùng: "${customPrompt.trim()}". Hãy trả lời trực tiếp và chính xác điểm này.`
       : '';
 
+  if (domainMode === 'nature') {
+    return normalizeAnalysisPayload({
+      detectedDomain: 'Thực phẩm & Cây (Demo)',
+      summary: 'Cảnh báo nấm độc chết người và gợi ý món ăn cho nguyên liệu an toàn.' + extraNote,
+      followUpTip: '',
+      items: [
+        {
+          objectName: 'Nấm độc tán trắng (Demo)',
+          category: 'Nấm rừng có độc',
+          confidenceScore: 96,
+          box_2d: [160, 120, 460, 480],
+          edibilityStatus: 'deadly',
+          toxicityPercent: 95,
+          toxinName: 'Amatoxin (gây suy gan cấp)',
+          suggestedDishes: [],
+          shortUse: 'ĐỘC TỐ CHẾT NGƯỜI 95% — TUYỆT ĐỐI KHÔNG ĂN.',
+          uses: ['Không được ăn hoặc chạm miệng dưới mọi hình thức'],
+          howToUse: 'Loại bỏ ngay, rửa tay sạch bằng xà phòng; nếu ăn nhầm phải đi cấp cứu ngay.',
+          safetyNotes: 'CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI (95% Amatoxin): Không nấu chín vì nhiệt độ sôi không phá hủy được độc tố.',
+        },
+        {
+          objectName: 'Cà chua chín & Trứng gà (Demo)',
+          category: 'Thực phẩm tươi sống',
+          confidenceScore: 95,
+          box_2d: [500, 140, 820, 840],
+          edibilityStatus: 'safe',
+          toxicityPercent: 0,
+          toxinName: '',
+          suggestedDishes: [
+            'Trứng chiên sốt cà chua',
+            'Canh mây cà chua trứng',
+            'Mì xào cà chua trứng',
+          ],
+          shortUse: 'An toàn, giàu vitamin C và đạm — chế biến được nhiều món nhanh.',
+          uses: ['Nấu canh chua', 'Làm sốt cà chua', 'Chiên trứng cà chua'],
+          howToUse: 'Rửa sạch cà chua, thái múi cau, xào chín mềm rồi cho trứng đánh tan vào đảo đều 2 phút.',
+        },
+      ],
+    });
+  }
   if (domainMode === 'study') {
     if (liveMode) {
       return `Bạn là gia sư AI siêu giỏi mọi môn học (Toán học, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, GDCD, Tin học/Lập trình, Toán đại học).
@@ -417,28 +464,24 @@ Tìm, giải và chấm ngay tối đa 6 câu hỏi / chỗ trống / phương t
 - BẮT BUỘC có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám khít từng câu hỏi hoặc ô đáp án đó, ymin < ymax, xmin < xmax).${extra}`;
     }
 
-    return `Bạn là giáo sư & gia sư AI khoa học xuất sắc mọi môn học từ cơ bản tới đại học (Toán đại số/giải tích/hình học, Xác suất Thống kê, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, Tin học).
-Bỏ qua hoàn toàn khung UI/thanh điều hướng điện thoại nếu chụp qua màn hình; đọc thật kỹ đề bài, số mũ, phân số, công thức, bảng số liệu và chữ viết tay của học sinh.
-Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / bài tập rõ nhất trong ảnh. Quy tắc bắt buộc (trả lời tiếng Việt, trình bày khoa học bằng ký hiệu Unicode sạch đẹp như x², √, ∫, ∑, Δ, π, ≤, ≥, ±, → — KHÔNG dùng dấu $ hay cú pháp LaTeX thô):
-- Tự kiểm tra kỹ lại phép tính, phương trình, xác suất, thống kê và ngữ pháp trước khi chốt; TUYỆT ĐỐI không đoán bừa.
-- "questionLabel": nhãn gọn (VD: "Câu 1", "Bài 2").
+    return `Bạn là giáo sư & gia sư AI xuất sắc mọi môn học từ cơ bản tới đại học (Toán đại số/hình học/giải tích, Xác suất Thống kê, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, GDCD, Tin học).
+Bỏ qua hoàn toàn khung UI/thanh điều hướng điện thoại nếu chụp qua màn hình; đọc thật kỹ đề bài, số thứ tự câu, số mũ, phân số, công thức và chữ viết tay của học sinh.
+Tìm, chấm điểm và giải ĐẦY ĐỦ TẤT CẢ mọi câu hỏi / bài tập trắc nghiệm, tự luận, giải toán hoặc viết đoạn văn thấy rõ trong ảnh (tối đa 12 câu, BẮT BUỘC khớp đúng 1:1 số thứ tự câu trên đề với từng mục, TUYỆT ĐỐI không bỏ sót hay làm lệch số câu!). Quy tắc trình bày bằng tiếng Việt sạch đẹp (dùng Unicode toán học x², √, ∫, ∑, Δ, π, ≤, ≥, ±, → — KHÔNG dùng dấu $ hay LaTeX thô):
+- Tự kiểm tra kỹ phép tính, điều kiện xác định và ngữ pháp trước khi chốt kết quả.
+- "questionLabel": ghi ĐÚNG nhãn câu trên đề (VD: "Câu 1", "Câu 2", "Bài 3", "Essay").
 - "studentAnswer": ghi gọn đáp án học sinh đã khoanh/viết tay (VD: "C", "x = 2", để "" nếu chưa làm).
-- "correctAnswer": đáp án đúng ngắn gọn và chính xác (VD: "B. had been arranged", "x = 2; 3", "P = 0.35").
+- "correctAnswer": đáp án đúng ngắn gọn (nếu là trắc nghiệm: VD "B. any", "C. cartons"; nếu là tự luận/toán: ghi đáp số cuối VD "x = 2 hoặc x = 3"; nếu là đề viết đoạn văn/bài văn: ghi tiêu đề + câu chốt gọn).
 - "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" hoặc "wrong"; chỉ dùng "solved" khi học sinh chưa làm; dùng "none" nếu chỉ là ghi chú.
-- "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn đúng vị trí câu hỏi đó.
-- "extractedText": chép lại nguyên văn đề bài & dữ kiện/bảng số liệu câu đó.
-- "shortUse": 1 câu tóm tắt lý do đúng/sai hoặc kết luận chính.
-- "uses": 1-3 ý tóm tắt kết quả và kết luận cốt lõi.
-- "formulas": mảng công thức/định lý mấu chốt áp dụng (VD: ["Δ = b² - 4ac", "P(A∩B) = P(A)·P(B|A)"]).
-- "solutionSteps": mảng các bước giải có cấu trúc [{ "title": "Bước 1: ...", "detail": "..." }, ...] rõ ràng, mạch lạc từng bước.
-- "howToUse": tóm tắt toàn bộ lời giải liền mạch (nếu không dùng solutionSteps hoặc bổ sung thêm).
-- "proInsights": bản chất khoa học, phương pháp giải nhanh hoặc mở rộng.
-- "safetyNotes": bẫy sai thường gặp (điều kiện xác định, quy tắc dấu, nhầm biến cố, đổi đơn vị...).
-- "studyVisual" (BẮT BUỘC tạo mỗi khi câu hỏi có hàm số, phương trình bậc 2/3, bất phương trình, tích phân, xác suất thống kê, biểu đồ hoặc hình học!):
-  * Đồ thị hàm số ("type": "function_plot"): điền "title", "subtitle", "xRange": [xmin, xmax], "yRange": [ymin, ymax], "functions": [{ "expr": "x^2 - 4*x + 3", "label": "y = x² - 4x + 3" }] (dùng biểu thức JS/toán chuẩn + - * / ^ sqrt sin cos tan abs ln log pi e với biến x), "points": [{ "x": 2, "y": -1, "label": "I(2,-1)" }], và "shadedArea": { "funcIndex": 0, "fromX": 1, "toX": 3, "label": "S" } nếu tính tích phân/diện tích.
-  * Thống kê & Xác suất phân bố ("type": "statistics_chart"): chọn "chartType" ("bar"|"histogram"|"line"|"pie"|"normal"), điền "title", "subtitle", "labels", "values", "xLabel", "yLabel"; riêng phân bố chuẩn Normal điền "mean", "stdDev", "highlightFrom", "highlightTo".
-  * Hình học phẳng / Không gian 2D chiếu ("type": "geometry"): đặt hệ tọa độ tỷ lệ chuẩn trong "xRange", "yRange", vẽ "polygons", "segments" (dùng "dashed": true cho đường khuất/đường phụ), "circles", "points" (đặt nhãn đỉnh A, B, C, O...), "rightAngles" (đánh dấu góc vuông).
-  * Cây xác suất ("type": "probability_tree"): điền "title", "rootLabel", "branches": [{ "label": "A", "prob": "0.6", "children": [{ "label": "B|A", "prob": "0.7", "outcome": "0.42" }] }].${extra}`;
+- "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn ĐÚNG dòng/vùng đề bài của chính câu đó.
+- "extractedText": chép lại nguyên văn đề bài câu đó.
+- "shortUse": 1 câu giải thích ngắn trọng tâm tại sao đúng/sai hoặc ý chính.
+- "uses": 1-3 ý tóm tắt đáp án và công thức cốt lõi.
+- "formulas": CHỈ điền mảng công thức nếu là bài Toán/Lý/Hóa/Thống kê (để [] với trắc nghiệm từ vựng/đọc hiểu thông thường).
+- "solutionSteps": mảng các bước giải có cấu trúc [{ "title": "Bước 1: ...", "detail": "..." }, ...] rõ ràng từng bước cho bài giải toán/tự luận/hóa/lý.
+- "howToUse": lời giải chi tiết đầy đủ bằng chữ (đặc biệt nếu là đề VIẾT ĐOẠN VĂN / BÀI VĂN / TỰ LUẬN, BẮT BUỘC viết trọn vẹn đoạn văn/bài làm hoàn chỉnh rõ ràng ngay trong "howToUse" để hiển thị thẳng lên màn hình điện thoại!).
+- "proInsights": kiến thức, định lý hoặc quy tắc ngữ pháp áp dụng.
+- "safetyNotes": bẫy sai thường gặp khi đi thi.
+- "studyVisual": CHỈ KHI bài tập THỰC SỰ thuộc môn Toán học / Xác suất Thống kê / Hình học hoặc Đồ thị hàm số cần hình minh họa mới tạo field này (VD: đồ thị "function_plot", hình học "geometry", bảng/biểu đồ số liệu thực hoặc phân bố chuẩn "statistics_chart", cây xác suất "probability_tree"). TUYỆT ĐỐI KHÔNG tự bịa biểu đồ cho câu Tiếng Anh, Ngữ văn, Sử, Địa hay câu tính toán đơn giản không cần hình.${extra}`;
   }
 
   if (liveMode) {
@@ -452,6 +495,13 @@ Liệt kê ĐẦY ĐỦ tất cả đồ vật nhìn thấy rõ (tối đa 16 đ
     ? 'Giữ mô tả mỗi mục ngắn gọn 1 câu súc tích (howToUse/proInsights/safetyNotes để ngắn hoặc chuỗi rỗng nếu là vật dụng quen thuộc) để liệt kê đầy đủ hết toàn bộ danh sách.'
     : 'Giải thích đầy đủ, chuyên sâu theo đúng chuyên ngành cho các đối tượng chính và ngắn gọn cho các vật phụ để vẫn liệt kê đủ toàn bộ ảnh.';
 
+  const natureFoodInstruction =
+    domainMode === 'nature' || domainMode === 'auto'
+      ? `\n- ĐẶC BIỆT VỚI THỰC PHẨM, RAU CỦ, QUẢ, NẤM, CÂY CỎ, ĐỘNG VẬT:
+  + Nếu AN TOÀN ĂN ĐƯỢC: đặt "edibilityStatus": "safe" (hoặc "caution" nếu cần nấu chín/loại nhựa kỹ như măng tươi, củ mì), "toxicityPercent": 0 (hoặc % nhẹ nếu ăn sống), "toxinName": "", và BẮT BUỘC điền mảng "suggestedDishes" gồm 3–5 món ngon nấu được từ nguyên liệu/quả/thịt/cá đó kèm cách chế biến ngắn gọn vào "howToUse".
+  + Nếu CÂY, LÁ, QUẢ DẠI, NẤM ĐỘC HOẶC ĐỘNG VẬT CÓ ĐỘC TỐ / CHẾT NGƯỜI (VD: lá ngón, nấm độc tán trắng/đỏ, cà độc dược, trúc đào, khoai tây mọc mầm xanh, cóc, cá nóc...): BẮT BUỘC đặt "edibilityStatus": "deadly" (gây chết người) hoặc "toxic" (ngộ độc nặng), điền "toxicityPercent" (số nguyên 1..100 ước tính mức độ nguy hiểm/độc tố, VD 95), điền tên độc tố vào "toxinName", cảnh báo chữ in hoa rõ ràng "CẢNH BÁO ĐỘC TỐ — KHÔNG ĐƯỢC ĂN..." vào "safetyNotes", và để "suggestedDishes": [].`
+      : '';
+
   return `Bạn là chuyên gia AI thị giác máy tính siêu tỉ mỉ chuyên kiểm kê toàn bộ mọi đối tượng trong ảnh (${domainHint}).
 Nếu ảnh có giao diện nút bấm/thanh pin điện thoại (ảnh chụp màn hình), hãy bỏ qua các nút UI đó và chỉ quét khung cảnh thực tế bên trong.
 BẮT BUỘC 100% THUẦN TIẾNG VIỆT: toàn bộ tên đối tượng ("objectName"), danh mục ("category"), mô tả ("shortUse"), công dụng ("uses"), hướng dẫn ("howToUse") và tóm tắt ("summary") PHẢI viết hoàn toàn bằng tiếng Việt tự nhiên (VD: viết "Máy tính xách tay", "Bộ chuyển đổi mạng", "Cốc nước"; TUYỆT ĐỐI KHÔNG chêm tiếng Anh hay mở ngoặc dịch tiếng Anh kiểu "Bàn phím (Keyboard)"). Ngoại lệ duy nhất là khi trích chữ gốc trên nhãn sản phẩm hoặc bài tập ngoại ngữ trong "extractedText".
@@ -461,7 +511,7 @@ Quét có hệ thống từ TRÊN XUỐNG DƯỚI, từ TRÁI SANG PHẢI qua 4 
 
 Bước 2 — Điền mảng "items":
 Với MỖI tên đã liệt kê trong "sceneInventory", bắt buộc tạo đúng 1 phần tử tương ứng trong "items" (đầy đủ 1:1 theo thứ tự, KHÔNG được cắt bớt chỉ còn 3–4 món) kèm "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám sát vật thể đó, ymin < ymax, xmin < xmax). ${detailRule}
-- Nếu trong ảnh có bài tập, công thức, code hoặc văn bản: đọc chữ vào "extractedText", tóm tắt bằng tiếng Việt vào "shortUse", nêu cách giải/sửa bằng tiếng Việt vào "howToUse" và "proInsights".
+- Nếu trong ảnh có bài tập, công thức, code hoặc văn bản: đọc chữ vào "extractedText", tóm tắt bằng tiếng Việt vào "shortUse", nêu cách giải/sửa bằng tiếng Việt vào "howToUse" và "proInsights".${natureFoodInstruction}
 - "followUpTip": để chuỗi rỗng nếu ảnh rõ; chỉ điền nếu ảnh mờ/thiếu sáng.
 - Chỉ trả về items là [] nếu ảnh hoàn toàn trống trơn.
 
@@ -723,6 +773,14 @@ function normalizeSolutionSteps(raw) {
     .filter((s) => s.detail || s.title);
 }
 
+function normalizeEdibilityStatus(rawStatus, toxicityPercent = 0) {
+  const val = String(rawStatus || '').trim().toLowerCase();
+  if (['safe', 'caution', 'toxic', 'deadly'].includes(val)) return val;
+  if (toxicityPercent >= 65) return 'deadly';
+  if (toxicityPercent >= 25) return 'toxic';
+  return 'none';
+}
+
 function normalizeAnalysisPayload(parsed) {
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
   const items = rawItems
@@ -739,6 +797,13 @@ function normalizeAnalysisPayload(parsed) {
         : [];
       const solutionSteps = normalizeSolutionSteps(item.solutionSteps);
       const studyVisual = normalizeStudyVisual(item.studyVisual);
+      const rawTox = Number(item.toxicityPercent);
+      const toxicityPercent = Number.isFinite(rawTox) ? Math.max(0, Math.min(100, Math.round(rawTox))) : 0;
+      const edibilityStatus = normalizeEdibilityStatus(item.edibilityStatus, toxicityPercent);
+      const toxinName = typeof item.toxinName === 'string' ? item.toxinName.trim() : '';
+      const suggestedDishes = Array.isArray(item.suggestedDishes)
+        ? item.suggestedDishes.map((d) => String(d ?? '').trim()).filter(Boolean).slice(0, 8)
+        : [];
       const polygon = normalizePolygon(item.polygon);
       const box2d = normalizeBox2d(item.box_2d) || polygonToBox2d(polygon);
       const studentAnswer = cleanStudentAnswer(item.studentAnswer);
@@ -761,6 +826,10 @@ function normalizeAnalysisPayload(parsed) {
         formulas,
         solutionSteps,
         ...(studyVisual ? { studyVisual } : {}),
+        edibilityStatus,
+        toxicityPercent,
+        toxinName,
+        suggestedDishes,
         howToUse: item.howToUse || '',
         proInsights: item.proInsights || '',
         safetyNotes: item.safetyNotes || '',
@@ -779,6 +848,10 @@ function normalizeAnalysisPayload(parsed) {
     formulas: primary ? primary.formulas : [],
     solutionSteps: primary ? primary.solutionSteps : [],
     ...(primary?.studyVisual ? { studyVisual: primary.studyVisual } : {}),
+    edibilityStatus: primary ? primary.edibilityStatus : 'none',
+    toxicityPercent: primary ? primary.toxicityPercent : 0,
+    toxinName: primary ? primary.toxinName : '',
+    suggestedDishes: primary ? primary.suggestedDishes : [],
     howToUse: primary ? primary.howToUse : parsed.howToUse || '',
     proInsights: primary ? primary.proInsights : parsed.proInsights || '',
     safetyNotes: primary ? primary.safetyNotes : parsed.safetyNotes || '',
@@ -903,6 +976,46 @@ function buildDemoResult(customPrompt, domainMode = 'auto') {
   const extraNote = customPrompt
     ? ` (Ghi chú câu hỏi của bạn: "${customPrompt}" — ở chế độ thật, AI sẽ phân tích trực tiếp theo ảnh và câu hỏi này.)`
     : '';
+  if (domainMode === 'nature') {
+    return normalizeAnalysisPayload({
+      detectedDomain: 'Thực phẩm & Cây (Demo)',
+      summary: 'Cảnh báo nấm độc chết người và gợi ý món ăn cho nguyên liệu an toàn.' + extraNote,
+      followUpTip: '',
+      items: [
+        {
+          objectName: 'Nấm độc tán trắng (Demo)',
+          category: 'Nấm rừng có độc',
+          confidenceScore: 96,
+          box_2d: [160, 120, 460, 480],
+          edibilityStatus: 'deadly',
+          toxicityPercent: 95,
+          toxinName: 'Amatoxin (gây suy gan cấp)',
+          suggestedDishes: [],
+          shortUse: 'ĐỘC TỐ CHẾT NGƯỜI 95% — TUYỆT ĐỐI KHÔNG ĂN.',
+          uses: ['Không được ăn hoặc chạm miệng dưới mọi hình thức'],
+          howToUse: 'Loại bỏ ngay, rửa tay sạch bằng xà phòng; nếu ăn nhầm phải đi cấp cứu ngay.',
+          safetyNotes: 'CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI (95% Amatoxin): Không nấu chín vì nhiệt độ sôi không phá hủy được độc tố.',
+        },
+        {
+          objectName: 'Cà chua chín & Trứng gà (Demo)',
+          category: 'Thực phẩm tươi sống',
+          confidenceScore: 95,
+          box_2d: [500, 140, 820, 840],
+          edibilityStatus: 'safe',
+          toxicityPercent: 0,
+          toxinName: '',
+          suggestedDishes: [
+            'Trứng chiên sốt cà chua',
+            'Canh mây cà chua trứng',
+            'Mì xào cà chua trứng',
+          ],
+          shortUse: 'An toàn, giàu vitamin C và đạm — chế biến được nhiều món nhanh.',
+          uses: ['Nấu canh chua', 'Làm sốt cà chua', 'Chiên trứng cà chua'],
+          howToUse: 'Rửa sạch cà chua, thái múi cau, xào chín mềm rồi cho trứng đánh tan vào đảo đều 2 phút.',
+        },
+      ],
+    });
+  }
   if (domainMode === 'study') {
     return normalizeAnalysisPayload({
       detectedDomain: 'Học tập — Chấm bài & Giải chi tiết (Demo)',
@@ -1217,6 +1330,46 @@ async function postGroqChatCompletion({
 }
 
 function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
+  if (domainMode === 'nature') {
+    return normalizeAnalysisPayload({
+      detectedDomain: 'Thực phẩm & Cây (Demo)',
+      summary: 'Cảnh báo nấm độc chết người và gợi ý món ăn cho nguyên liệu an toàn.' + extraNote,
+      followUpTip: '',
+      items: [
+        {
+          objectName: 'Nấm độc tán trắng (Demo)',
+          category: 'Nấm rừng có độc',
+          confidenceScore: 96,
+          box_2d: [160, 120, 460, 480],
+          edibilityStatus: 'deadly',
+          toxicityPercent: 95,
+          toxinName: 'Amatoxin (gây suy gan cấp)',
+          suggestedDishes: [],
+          shortUse: 'ĐỘC TỐ CHẾT NGƯỜI 95% — TUYỆT ĐỐI KHÔNG ĂN.',
+          uses: ['Không được ăn hoặc chạm miệng dưới mọi hình thức'],
+          howToUse: 'Loại bỏ ngay, rửa tay sạch bằng xà phòng; nếu ăn nhầm phải đi cấp cứu ngay.',
+          safetyNotes: 'CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI (95% Amatoxin): Không nấu chín vì nhiệt độ sôi không phá hủy được độc tố.',
+        },
+        {
+          objectName: 'Cà chua chín & Trứng gà (Demo)',
+          category: 'Thực phẩm tươi sống',
+          confidenceScore: 95,
+          box_2d: [500, 140, 820, 840],
+          edibilityStatus: 'safe',
+          toxicityPercent: 0,
+          toxinName: '',
+          suggestedDishes: [
+            'Trứng chiên sốt cà chua',
+            'Canh mây cà chua trứng',
+            'Mì xào cà chua trứng',
+          ],
+          shortUse: 'An toàn, giàu vitamin C và đạm — chế biến được nhiều món nhanh.',
+          uses: ['Nấu canh chua', 'Làm sốt cà chua', 'Chiên trứng cà chua'],
+          howToUse: 'Rửa sạch cà chua, thái múi cau, xào chín mềm rồi cho trứng đánh tan vào đảo đều 2 phút.',
+        },
+      ],
+    });
+  }
   if (domainMode === 'study') {
     return `\n\nTRẢ VỀ DUY NHẤT MỘT OBJECT JSON HỢP LỆ theo mẫu:
 {
@@ -1234,7 +1387,7 @@ function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
       "howToUse": "lời giải từng bước",
       "correctAnswer": "...",
       "gradeStatus": "correct|wrong|solved|none",
-      "shortUse": "nhận xét ngắn"${liveMode ? '' : ',\n      "uses": ["công thức/đáp án"],\n      "formulas": ["công thức mấu chốt"],\n      "solutionSteps": [{"title": "Bước 1", "detail": "..."}],\n      "studyVisual": {"type": "function_plot|statistics_chart|geometry|probability_tree", "title": "..."},\n      "extractedText": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
+      "shortUse": "nhận xét ngắn"${liveMode ? '' : ',\n      "uses": ["công thức/đáp án"],\n      "formulas": ["nếu là Toán/Lý/Hóa"],\n      "solutionSteps": [{"title": "Bước 1", "detail": "..."}],\n      "studyVisual": "CHỈ tạo khi thực sự là Toán hình/Đồ thị hàm số/Biểu đồ thống kê, tuyệt đối KHÔNG tạo cho câu chữ/Tiếng Anh",\n      "extractedText": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
     }
   ]
 }`;
@@ -1251,7 +1404,7 @@ function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
       "category": "Danh mục tiếng Việt",
       "confidenceScore": 90,
       "box_2d": [100, 100, 400, 400],
-      "shortUse": "mô tả ngắn gọn bằng tiếng Việt"${liveMode ? '' : ',\n      "uses": ["công dụng 1", "công dụng 2"],\n      "extractedText": "",\n      "howToUse": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
+      "shortUse": "mô tả ngắn gọn bằng tiếng Việt"${liveMode ? '' : ',\n      "uses": ["công dụng 1", "công dụng 2"],\n      "edibilityStatus": "safe|caution|toxic|deadly|none",\n      "toxicityPercent": 0,\n      "toxinName": "",\n      "suggestedDishes": ["gợi ý món ăn nếu là thực phẩm an toàn"],\n      "extractedText": "",\n      "howToUse": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
     }
   ]
 }`;

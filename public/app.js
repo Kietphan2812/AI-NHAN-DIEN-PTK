@@ -77,6 +77,7 @@ const els = {
   resSummary: document.getElementById('resSummary'),
   studyScorecard: document.getElementById('studyScorecard'),
   studyGradeBanner: document.getElementById('studyGradeBanner'),
+  natureToxicityBanner: document.getElementById('natureToxicityBanner'),
   studyVisualBlock: document.getElementById('studyVisualBlock'),
   studyVisualTitle: document.getElementById('studyVisualTitle'),
   studyVisualSubtitle: document.getElementById('studyVisualSubtitle'),
@@ -87,10 +88,8 @@ const els = {
   resFormulas: document.getElementById('resFormulas'),
   stepsBlock: document.getElementById('stepsBlock'),
   resStepsList: document.getElementById('resStepsList'),
-  studyQuickPlotCard: document.getElementById('studyQuickPlotCard'),
-  quickPlotForm: document.getElementById('quickPlotForm'),
-  quickPlotInput: document.getElementById('quickPlotInput'),
-  quickPlotCanvas: document.getElementById('quickPlotCanvas'),
+  suggestedDishesBlock: document.getElementById('suggestedDishesBlock'),
+  resSuggestedDishes: document.getElementById('resSuggestedDishes'),
   visualZoomDialog: document.getElementById('visualZoomDialog'),
   visualZoomTitle: document.getElementById('visualZoomTitle'),
   visualZoomBody: document.getElementById('visualZoomBody'),
@@ -590,6 +589,23 @@ function formatCompactBadgeAnswer(raw) {
   return s.length > 15 ? `${s.slice(0, 14)}…` : s;
 }
 
+function isToxicItem(item) {
+  if (!item) return false;
+  const st = String(item.edibilityStatus || '').toLowerCase();
+  return st === 'deadly' || st === 'toxic' || Number(item.toxicityPercent || 0) >= 25;
+}
+
+function isRichStudyOverlay(item) {
+  if (!item || !isStudyGradedItem(item)) return false;
+  const ans = String(item.correctAnswer || '').trim();
+  const how = String(item.howToUse || '').trim();
+  const steps = Array.isArray(item.solutionSteps) ? item.solutionSteps : [];
+  if (steps.length >= 2) return true;
+  if (how.length > 48 && ans.length > 18) return true;
+  if (how.length > 90 && !/^[A-D](?:[.\s:-]|$)/i.test(ans)) return true;
+  return ans.length > 26;
+}
+
 function renderBoundingBoxes() {
   clearBoundingBoxes();
   const result = state.lastResult;
@@ -628,16 +644,18 @@ function renderBoundingBoxes() {
     const height = bottom - top;
     if (width < 10 || height < 10) return;
 
-    const gradeMeta = getGradeStyleMeta(item);
-    const color = gradeMeta ? gradeMeta.color : BOX_COLORS[idx % BOX_COLORS.length];
+    const toxic = isToxicItem(item);
+    const gradeMeta = toxic ? null : getGradeStyleMeta(item);
+    const color = toxic ? '#ef4444' : (gradeMeta ? gradeMeta.color : BOX_COLORS[idx % BOX_COLORS.length]);
     const isSelected = idx === state.selectedItemIndex;
     const isStudy = Boolean(gradeMeta);
+    const richStudy = isStudy && isRichStudyOverlay(item);
 
     const boxBtn = document.createElement('button');
     boxBtn.type = 'button';
     boxBtn.className =
       'bbox-item' +
-      (gradeMeta ? ` ${gradeMeta.cls}` : '') +
+      (toxic ? ' toxic-danger' : gradeMeta ? ` ${gradeMeta.cls}` : '') +
       (isSelected ? ' selected' : '');
     boxBtn.style.setProperty('--box-color', color);
     boxBtn.style.left = `${left}px`;
@@ -652,11 +670,47 @@ function renderBoundingBoxes() {
     labelBtn.type = 'button';
     labelBtn.className =
       'bbox-label' +
-      (gradeMeta ? ` study-badge ${gradeMeta.cls}` : denseMode ? ' compact' : '') +
+      (toxic
+        ? ' toxic-danger'
+        : richStudy
+          ? ` study-essay-box ${gradeMeta.cls}`
+          : gradeMeta
+            ? ` study-badge ${gradeMeta.cls}`
+            : denseMode
+              ? ' compact'
+              : '') +
       (isSelected ? ' selected' : '');
     labelBtn.style.setProperty('--box-color', color);
 
-    if (gradeMeta) {
+    if (toxic) {
+      const pct = Number(item.toxicityPercent || 85);
+      const tox = item.toxinName ? ` (${item.toxinName})` : '';
+      labelBtn.textContent = `☠ KHÔNG ĂN ĐƯỢC • Độc tố ${pct}%${tox}`;
+    } else if (richStudy) {
+      const qLabel = item.questionLabel || `#${item.index || idx + 1}`;
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'study-essay-title';
+      titleDiv.textContent =
+        item.gradeStatus === 'wrong'
+          ? `${qLabel} ✗ SAI → Đáp án: ${item.correctAnswer || item.objectName}`
+          : `${qLabel} ✓ ${item.correctAnswer || item.objectName}`;
+      labelBtn.appendChild(titleDiv);
+
+      const bodyLines = [];
+      if (Array.isArray(item.solutionSteps) && item.solutionSteps.length > 0) {
+        item.solutionSteps.forEach((st) => {
+          bodyLines.push(`${st.title}: ${st.detail}`);
+        });
+      } else if (item.howToUse) {
+        bodyLines.push(item.howToUse);
+      }
+      if (bodyLines.length > 0) {
+        const bodyDiv = document.createElement('div');
+        bodyDiv.className = 'study-essay-body';
+        bodyDiv.textContent = bodyLines.join('\n');
+        labelBtn.appendChild(bodyDiv);
+      }
+    } else if (gradeMeta) {
       const qShort = (item.questionLabel || `${item.index || idx + 1}`)
         .replace(/^Câu\s+/i, '')
         .trim();
@@ -680,8 +734,13 @@ function renderBoundingBoxes() {
       }
       labelBtn.title = `${item.questionLabel || `#${idx + 1}`}: ${item.correctAnswer || item.objectName}`;
     } else {
-      const scorePart = !denseMode && item.confidenceScore ? ` ${item.confidenceScore}%` : '';
-      labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
+      const dishes = Array.isArray(item.suggestedDishes) ? item.suggestedDishes : [];
+      if (dishes.length > 0) {
+        labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName} • 🍳 ${dishes.slice(0, 2).join(', ')}`;
+      } else {
+        const scorePart = !denseMode && item.confidenceScore ? ` ${item.confidenceScore}%` : '';
+        labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
+      }
     }
 
     labelBtn.style.left = '8px';
@@ -690,22 +749,26 @@ function renderBoundingBoxes() {
     els.boxesOverlay.appendChild(labelBtn);
 
     const rect = labelBtn.getBoundingClientRect();
-    const measuredW = Math.ceil(rect.width) || (isStudy ? 96 : 140);
-    const measuredH = Math.ceil(rect.height) || 22;
+    const measuredW = Math.ceil(rect.width) || (richStudy ? 240 : isStudy ? 96 : 140);
+    const measuredH = Math.ceil(rect.height) || (richStudy ? 80 : 22);
     const maxSafeX = Math.max(8, containerW - measuredW - 8);
     const maxSafeTop = Math.max(minLabelY, containerH - 128 - measuredH);
 
-    // For study badges, prefer right edge / top-right corner so printed left text stays readable
-    const preferredX = isStudy
-      ? Math.max(8, Math.min(maxSafeX, right - measuredW - 4))
-      : Math.max(8, Math.min(maxSafeX, left));
-    const preferredY = isStudy
-      ? Math.max(minLabelY, Math.min(maxSafeTop, top + 2))
-      : top - measuredH - 4 >= minLabelY
-        ? top - measuredH - 4
-        : bottom + 4 <= maxSafeTop
-          ? bottom + 4
-          : top + 4;
+    // Rich essay/math boxes sit directly over the question; compact multiple-choice chips hug right edge
+    const preferredX = richStudy
+      ? Math.max(8, Math.min(maxSafeX, left + 4))
+      : isStudy
+        ? Math.max(8, Math.min(maxSafeX, right - measuredW - 4))
+        : Math.max(8, Math.min(maxSafeX, left));
+    const preferredY = richStudy
+      ? Math.max(minLabelY, Math.min(maxSafeTop, top + 6))
+      : isStudy
+        ? Math.max(minLabelY, Math.min(maxSafeTop, top + 2))
+        : top - measuredH - 4 >= minLabelY
+          ? top - measuredH - 4
+          : bottom + 4 <= maxSafeTop
+            ? bottom + 4
+            : top + 4;
 
     const overlapArea = (x, y) => {
       let area = 0;
@@ -907,6 +970,34 @@ function renderStudyVisualBlock(active, fallbackResult) {
   }
 }
 
+function renderNatureToxicityBanner(active, fallbackResult) {
+  const banner = els.natureToxicityBanner;
+  if (!banner) return;
+  const target = isToxicItem(active) ? active : isToxicItem(fallbackResult) ? fallbackResult : null;
+  if (!target) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const pct = Number(target.toxicityPercent || 85);
+  const isDeadly = String(target.edibilityStatus || '').toLowerCase() === 'deadly' || pct >= 65;
+  banner.classList.remove('hidden');
+  banner.innerHTML = '';
+
+  const titleDiv = document.createElement('div');
+  titleDiv.className = 'nature-toxicity-title';
+  titleDiv.textContent = isDeadly
+    ? `☠ CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI — KHÔNG ĂN ĐƯỢC (${pct}%)`
+    : `⚠ CẢNH BÁO CÓ ĐỘC TỐ — KHÔNG NÊN ĂN (${pct}%)`;
+  banner.appendChild(titleDiv);
+
+  if (target.toxinName) {
+    const toxinDiv = document.createElement('div');
+    toxinDiv.textContent = `Chất độc chính: ${target.toxinName}`;
+    banner.appendChild(toxinDiv);
+  }
+}
+
 function renderSelectedItemDetails(item, fallbackResult, meta) {
   const active = item || fallbackResult;
   els.resDomain.textContent = fallbackResult.detectedDomain || 'Đa lĩnh vực';
@@ -928,11 +1019,22 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
 
   renderStudyScorecard(fallbackResult);
   renderStudyGradeBanner(item);
+  renderNatureToxicityBanner(active, fallbackResult);
   renderStudyVisualBlock(item, fallbackResult);
 
-  if (els.studyQuickPlotCard) {
-    const showQuickPlot = state.domainMode === 'study' || Boolean(active.studyVisual);
-    els.studyQuickPlotCard.classList.toggle('hidden', !showQuickPlot);
+  const dishes = Array.isArray(active.suggestedDishes) && active.suggestedDishes.length > 0
+    ? active.suggestedDishes
+    : Array.isArray(fallbackResult.suggestedDishes) ? fallbackResult.suggestedDishes : [];
+  if (els.suggestedDishesBlock && dishes.length > 0 && !isToxicItem(active)) {
+    els.suggestedDishesBlock.classList.remove('hidden');
+    els.resSuggestedDishes.innerHTML = '';
+    dishes.forEach((d) => {
+      const li = document.createElement('li');
+      li.textContent = d;
+      els.resSuggestedDishes.appendChild(li);
+    });
+  } else {
+    els.suggestedDishesBlock?.classList.add('hidden');
   }
 
   const formulas = Array.isArray(active.formulas) && active.formulas.length > 0
@@ -2639,25 +2741,6 @@ function initVoiceAndPwa() {
   }
   if (els.closeVisualZoomBtn && els.visualZoomDialog) {
     els.closeVisualZoomBtn.addEventListener('click', () => els.visualZoomDialog.close());
-  }
-  if (els.quickPlotForm) {
-    els.quickPlotForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const expr = els.quickPlotInput?.value?.trim() || '';
-      if (!expr || !window.StudyVisual) return;
-      const svg = window.StudyVisual.renderStudyVisualSvg({
-        type: 'function_plot',
-        title: `Đồ thị y = ${expr}`,
-        xRange: [-6, 6],
-        yRange: [-6, 6],
-        functions: [{ expr, label: `y = ${expr}` }],
-        points: [],
-      });
-      if (svg && els.quickPlotCanvas) {
-        els.quickPlotCanvas.innerHTML = svg;
-        els.quickPlotCanvas.classList.remove('hidden');
-      }
-    });
   }
 }
 

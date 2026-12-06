@@ -1318,8 +1318,7 @@ input:focus {
   box-shadow: 0 0 0 1.5px #ffffff;
 }
 
-.study-visual-card,
-.study-quick-plot {
+.study-visual-card {
   margin: 0 0 12px;
   padding: 10px 12px;
   border-radius: 12px;
@@ -1329,19 +1328,87 @@ input:focus {
   gap: 8px;
 }
 
-.study-visual-header,
-.study-quick-plot-header {
+.study-visual-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
 
-.study-visual-header h4,
-.study-quick-plot-header h4 {
+.study-visual-header h4 {
   margin: 0;
   font-size: 0.86rem;
   color: #6ee7b7;
+}
+
+.bbox-label.study-essay-box {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: min(320px, 86vw);
+  max-height: 155px;
+  overflow-y: auto;
+  text-align: left;
+  background: rgba(5, 46, 22, 0.86);
+  border: 1px solid rgba(74, 222, 128, 0.85);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
+}
+
+.bbox-label.study-essay-box.grade-wrong {
+  background: rgba(69, 10, 10, 0.88);
+  border-color: rgba(248, 113, 113, 0.9);
+}
+
+.study-essay-title {
+  font-weight: 800;
+  font-size: 0.74rem;
+  color: #4ade80;
+}
+
+.grade-wrong .study-essay-title {
+  color: #fca5a5;
+}
+
+.study-essay-body {
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #86efac;
+}
+
+.bbox-item.toxic-danger {
+  border-width: 2.5px;
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.bbox-label.toxic-danger {
+  background: rgba(127, 29, 29, 0.94);
+  border-color: #f87171;
+  color: #fecaca;
+  max-width: min(260px, 78vw);
+}
+
+.nature-toxicity-banner {
+  margin: 0 0 12px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: rgba(127, 29, 29, 0.65);
+  border: 1.5px solid rgba(248, 113, 113, 0.9);
+  color: #fee2e2;
+  display: grid;
+  gap: 4px;
+  font-size: 0.86rem;
+}
+
+.nature-toxicity-title {
+  color: #fca5a5;
+  font-weight: 800;
+  font-size: 0.92rem;
 }
 
 .study-visual-subtitle {
