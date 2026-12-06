@@ -155,6 +155,21 @@ test('POST /api/followup validates question and supports demoMode', async () => 
     assert.equal(demoBody.ok, true);
     assert.equal(demoBody.mode, 'demo');
     assert.match(demoBody.answer, /Giải chi tiết giúp tôi/);
+
+    const voiceRes = await fetch(`${baseUrl}/api/followup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Trong ảnh số 1 là cái gì?',
+        itemContext: '#1 Bàn phím',
+        demoMode: true,
+        voiceMode: true,
+      }),
+    });
+    assert.equal(voiceRes.status, 200);
+    const voiceBody = await voiceRes.json();
+    assert.equal(voiceBody.ok, true);
+    assert.match(voiceBody.answer, /Trong ảnh số 1 là cái gì\?/);
   });
 });
 

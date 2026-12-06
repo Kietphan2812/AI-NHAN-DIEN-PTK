@@ -9,6 +9,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_mlkit_object_detection/google_mlkit_object_detection.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 import '../models/scan_models.dart';
 import '../services/api_client.dart';
@@ -41,6 +42,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   final NativeVisionService _visionService = NativeVisionService();
   final ImagePicker _picker = ImagePicker();
   final FlutterTts _tts = FlutterTts();
+  final SpeechToText _speech = SpeechToText();
   final TextEditingController _customPromptCtrl = TextEditingController();
 
   List<CameraDescription> _cameras = const [];
@@ -73,6 +75,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Uint8List? _pinnedCloudSig;
 
   EncodedFrame? _capturedPhoto;
+  EncodedFrame? _lastLiveEncoded;
   Size? _sourceSize;
   ScanAnalysisResult? _result;
   String _resultModel = AppSettings.defaultModel;
@@ -82,11 +85,28 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   String _overlayStatusText = '';
   List<ScanHistoryEntry> _history = const [];
 
+  bool _speechReady = false;
+  bool _voiceListening = false;
+  bool _voiceAnswering = false;
+  bool _voiceSpeaking = false;
+  bool _voiceSubmittedForTurn = false;
+  String _voiceQuestion = '';
+  String _voiceAnswer = '';
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _tts.setLanguage('vi-VN');
+    _tts.setCompletionHandler(() {
+      if (mounted) setState(() => _voiceSpeaking = false);
+    });
+    _tts.setCancelHandler(() {
+      if (mounted) setState(() => _voiceSpeaking = false);
+    });
+    _tts.setErrorHandler((_) {
+      if (mounted) setState(() => _voiceSpeaking = false);
+    });
     _initAll();
   }
 
@@ -144,6 +164,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _customPromptCtrl.dispose();
     _controller?.dispose();
     _visionService.dispose();
+    _speech.cancel();
     _tts.stop();
     super.dispose();
   }
@@ -514,6 +535,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         ),
       );
       if (!_liveRunning || !mounted) return;
+      _lastLiveEncoded = encoded;
 
       final response = await _apiClient.analyzeImage(
         settings: _settings,
@@ -641,6 +663,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   void _retakeCamera() {
     setState(() {
       _capturedPhoto = null;
+      _lastLiveEncoded = null;
       _result = null;
       _errorBanner = null;
       _overlayStatusText = '';
@@ -759,21 +782,201 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _sheetOpen = false;
   }
 
-  Future<String> _askFollowUp(String question) async {
+  String _buildFollowUpContext() {
     final res = _result;
-    final items = res?.items ?? const <DetectedObjectItem>[];
-    final active = items.isNotEmpty ? items[_selectedIndex.clamp(0, items.length - 1)] : null;
-    final ctx = active != null
-        ? '${active.objectName} (${active.category}): ${active.shortUse}'
-        : (res?.objectName ?? '');
+    if (res == null) return '';
+    final items = res.items;
+    if (items.isEmpty) return res.objectName;
 
+    final listSummary = items
+        .map((it) => '#${it.index} ${it.objectName} (${it.shortUse})')
+        .join('; ');
+    final active = items[_selectedIndex.clamp(0, items.length - 1)];
+    return 'Các đối tượng được đánh số trên màn hình: $listSummary. Mục đang chọn: #${active.index} ${active.objectName}.';
+  }
+
+  Future<String> _resolveFollowUpImageBase64() async {
+    if (_capturedPhoto != null) {
+      return _capturedPhoto!.base64Data;
+    }
+    if (_lastLiveEncoded != null) {
+      return _lastLiveEncoded!.base64Data;
+    }
+    final ctrl = _controller;
+    if (ctrl != null && ctrl.value.isInitialized) {
+      final wasStreaming = ctrl.value.isStreamingImages;
+      if (wasStreaming) {
+        try {
+          await ctrl.stopImageStream();
+        } catch (_) {}
+      }
+      final xFile = await ctrl.takePicture();
+      final rawBytes = await xFile.readAsBytes();
+      final frame = await compressAndEncodeImage(rawBytes, maxDim: 960, quality: 78);
+      _lastLiveEncoded = frame;
+      if (wasStreaming && _liveRunning && mounted) {
+        try {
+          await ctrl.startImageStream(_onCameraFrame);
+        } catch (_) {}
+      }
+      return frame.base64Data;
+    }
+    return '';
+  }
+
+  Future<String> _askFollowUp(String question, {bool voiceMode = false}) async {
+    final imageBase64 = await _resolveFollowUpImageBase64();
     return _apiClient.askFollowUp(
       settings: _settings,
-      imageBase64: _capturedPhoto?.base64Data ?? '',
-      itemContext: ctx,
+      imageBase64: imageBase64,
+      itemContext: _buildFollowUpContext(),
       question: question,
       domain: _domain,
+      voiceMode: voiceMode,
     );
+  }
+
+  String _cleanTextForSpeech(String text) {
+    return text
+        .replaceAll(RegExp(r'[*_`#]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Future<void> _speakText(String text) async {
+    final clean = _cleanTextForSpeech(text);
+    if (clean.isEmpty) return;
+    await _tts.stop();
+    if (mounted) setState(() => _voiceSpeaking = true);
+    await _tts.speak(clean);
+  }
+
+  Future<void> _toggleVoiceMic() async {
+    if (_voiceAnswering) return;
+
+    if (_voiceListening) {
+      await _speech.stop();
+      final q = _voiceQuestion.trim();
+      if (q.isNotEmpty) {
+        await _submitVoiceQuestion(q);
+      } else if (mounted) {
+        setState(() => _voiceListening = false);
+      }
+      return;
+    }
+
+    await _tts.stop();
+    if (mounted) {
+      setState(() {
+        _errorBanner = null;
+        _voiceSpeaking = false;
+      });
+    }
+
+    try {
+      if (!_speechReady) {
+        _speechReady = await _speech.initialize(
+          onStatus: (status) {
+            if (!mounted) return;
+            if ((status == 'done' || status == 'notListening') &&
+                _voiceListening &&
+                !_voiceSubmittedForTurn) {
+              final q = _voiceQuestion.trim();
+              if (q.isNotEmpty) {
+                unawaited(_submitVoiceQuestion(q));
+              } else {
+                setState(() => _voiceListening = false);
+              }
+            }
+          },
+          onError: (err) {
+            if (!mounted) return;
+            setState(() => _voiceListening = false);
+            if (_voiceQuestion.trim().isEmpty) {
+              _showError('Không nhận được giọng nói (${err.errorMsg}). Hãy thử lại.');
+            }
+          },
+        );
+      }
+
+      if (!_speechReady) {
+        _showError('Thiết bị chưa cấp quyền micro hoặc chưa có dịch vụ nhận giọng nói.');
+        return;
+      }
+
+      _voiceSubmittedForTurn = false;
+      setState(() {
+        _voiceListening = true;
+        _voiceQuestion = '';
+        _voiceAnswer = '';
+      });
+
+      await _speech.listen(
+        listenOptions: SpeechListenOptions(
+          localeId: 'vi_VN',
+          listenMode: ListenMode.confirmation,
+          partialResults: true,
+          cancelOnError: true,
+        ),
+        onResult: (result) {
+          if (!mounted) return;
+          final words = result.recognizedWords.trim();
+          setState(() => _voiceQuestion = words);
+          if (result.finalResult && words.isNotEmpty && !_voiceSubmittedForTurn) {
+            unawaited(_submitVoiceQuestion(words));
+          }
+        },
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _voiceListening = false);
+      _showError('Không mở được micro AI: $e');
+    }
+  }
+
+  Future<void> _submitVoiceQuestion(String question) async {
+    final trimmed = question.trim();
+    if (trimmed.isEmpty || _voiceSubmittedForTurn) return;
+    _voiceSubmittedForTurn = true;
+
+    try {
+      await _speech.stop();
+    } catch (_) {}
+
+    if (!mounted) return;
+    setState(() {
+      _voiceListening = false;
+      _voiceAnswering = true;
+      _voiceQuestion = trimmed;
+      _voiceAnswer = '';
+      _errorBanner = null;
+    });
+
+    try {
+      final answer = await _askFollowUp(trimmed, voiceMode: true);
+      if (!mounted) return;
+      setState(() {
+        _voiceAnswering = false;
+        _voiceAnswer = answer;
+      });
+      await _speakText(answer);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _voiceAnswering = false);
+      _showError(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  void _closeVoiceCard() {
+    _speech.cancel();
+    _tts.stop();
+    setState(() {
+      _voiceListening = false;
+      _voiceAnswering = false;
+      _voiceSpeaking = false;
+      _voiceQuestion = '';
+      _voiceAnswer = '';
+    });
   }
 
   Future<void> _speakLastResult() async {
@@ -1000,6 +1203,15 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                         style: const TextStyle(color: Color(0xFFFEE2E2), fontSize: 12.5),
                       ),
                     ),
+                  if (_voiceListening || _voiceAnswering || _voiceAnswer.isNotEmpty)
+                    _buildVoiceAssistantCard(),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 7),
+                      child: _buildVoiceMicButton(),
+                    ),
+                  ),
                   if (_liveRunning || _result != null || _overlayStatusText.isNotEmpty)
                     _buildSummaryBanner(items),
                   Row(
@@ -1128,6 +1340,168 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           height: previewSize.width,
           child: CameraPreview(_controller!),
         ),
+      ),
+    );
+  }
+
+  Widget _buildVoiceMicButton() {
+    final isBusy = _voiceAnswering;
+    final bgColor = _voiceListening
+        ? const Color(0xCCDC2626)
+        : (_voiceSpeaking ? const Color(0xCC0284C7) : const Color(0xCC059669));
+    final borderColor = _voiceListening
+        ? const Color(0xFFFCA5A5)
+        : (_voiceSpeaking ? const Color(0xFF7DD3FC) : const Color(0xFF6EE7B7));
+    final label = _voiceListening
+        ? 'Đang nghe... (Chạm gửi)'
+        : (_voiceAnswering
+            ? 'AI đang trả lời...'
+            : (_voiceSpeaking ? 'Đang đọc • Hỏi tiếp' : 'Mic AI'));
+    final icon = _voiceListening
+        ? Icons.graphic_eq_rounded
+        : (_voiceAnswering
+            ? Icons.hourglass_top_rounded
+            : (_voiceSpeaking ? Icons.volume_up_rounded : Icons.mic_rounded));
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: isBusy ? null : _toggleVoiceMic,
+        borderRadius: BorderRadius.circular(999),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: borderColor, width: 1.2),
+            boxShadow: const [
+              BoxShadow(color: Color(0x55000000), blurRadius: 10, offset: Offset(0, 3)),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: Colors.white, size: 18),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVoiceAssistantCard() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xD90F172A),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: _voiceListening
+              ? const Color(0xFFF87171)
+              : const Color(0xFF34D399),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                _voiceListening ? Icons.mic_rounded : Icons.smart_toy_rounded,
+                size: 16,
+                color: _voiceListening
+                    ? const Color(0xFFFCA5A5)
+                    : const Color(0xFF34D399),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _voiceQuestion.isNotEmpty
+                      ? _voiceQuestion
+                      : 'Hãy nói câu hỏi của bạn (VD: "Trong ảnh số 1 là cái gì?")',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFCBD5E1),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (_voiceAnswer.isNotEmpty)
+                IconButton(
+                  constraints: const BoxConstraints(),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  icon: Icon(
+                    _voiceSpeaking ? Icons.stop_circle_outlined : Icons.volume_up_rounded,
+                    size: 19,
+                    color: const Color(0xFF7DD3FC),
+                  ),
+                  onPressed: () async {
+                    if (_voiceSpeaking) {
+                      await _tts.stop();
+                      if (mounted) setState(() => _voiceSpeaking = false);
+                    } else {
+                      await _speakText(_voiceAnswer);
+                    }
+                  },
+                ),
+              IconButton(
+                constraints: const BoxConstraints(),
+                padding: const EdgeInsets.only(left: 4),
+                icon: const Icon(Icons.close_rounded, size: 18, color: Color(0xFF94A3B8)),
+                onPressed: _closeVoiceCard,
+              ),
+            ],
+          ),
+          if (_voiceAnswering) ...[
+            const SizedBox(height: 6),
+            const Row(
+              children: [
+                SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFF34D399),
+                  ),
+                ),
+                SizedBox(width: 8),
+                Text(
+                  'Đang phân tích và chuẩn bị đọc...',
+                  style: TextStyle(color: Color(0xFFE2E8F0), fontSize: 12.5),
+                ),
+              ],
+            ),
+          ] else if (_voiceAnswer.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 110),
+              child: SingleChildScrollView(
+                child: Text(
+                  _voiceAnswer,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

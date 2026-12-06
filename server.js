@@ -826,13 +826,17 @@ async function callGeminiFollowUp({
   itemContext,
   question,
   domainMode = 'auto',
+  voiceMode = false,
 }) {
   const contextText = itemContext
-    ? `Đối tượng người dùng đang xem: ${itemContext}.`
-    : 'Người dùng đang hỏi thêm về hình ảnh vừa quét.';
+    ? `Ngữ cảnh đối tượng trên màn hình: ${itemContext}.`
+    : 'Người dùng đang hỏi về hình ảnh hiện tại.';
+  const styleInstruction = voiceMode
+    ? 'Đây là trợ lý giọng nói AI: trả lời ngay vào trọng tâm câu hỏi bằng tiếng Việt tự nhiên như đang nói chuyện trực tiếp (khoảng 1-4 câu rõ ràng, đủ ý; nếu người dùng hỏi số thứ tự như "số 1", "số 2" thì đối chiếu đúng mục được đánh số và ảnh đính kèm). TUYỆT ĐỐI KHÔNG dùng ký tự Markdown như **, *, #, hay dấu gạch đầu dòng để phần đọc thành tiếng tự nhiên.'
+    : 'Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng theo đúng chuyên ngành; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).';
   const prompt = `Bạn là trợ lý AI đa lĩnh vực am hiểu mọi ngành nghề. ${contextText}
-Câu hỏi tiếp theo của người dùng: "${question}"
-Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng theo đúng chuyên ngành; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).`;
+Câu hỏi của người dùng: "${question}"
+${styleInstruction}`;
 
   return runWithModelFallback({
     primaryModel: model,
@@ -861,7 +865,11 @@ Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, 
           ],
           generationConfig: {
             temperature: domainMode === 'study' ? 0.15 : 0.25,
-            maxOutputTokens: domainMode === 'study' ? 2048 : 1000,
+            maxOutputTokens: voiceMode
+              ? 450
+              : domainMode === 'study'
+                ? 2048
+                : 1000,
           },
         },
       }),
@@ -1043,6 +1051,7 @@ function createAppServer() {
           demoMode,
           fastMode,
           domainMode,
+          voiceMode,
         } = body;
 
         if (!question || typeof question !== 'string' || !question.trim()) {
@@ -1051,11 +1060,14 @@ function createAppServer() {
         }
 
         if (demoMode === true) {
+          const isVoice = Boolean(voiceMode);
           sendJson(res, 200, {
             ok: true,
             mode: 'demo',
             model: 'demo-simulator',
-            answer: `[Demo] Với câu hỏi "${question.trim()}", khi bật API thật AI sẽ đọc lại ảnh vừa chụp và giải đáp chi tiết theo đúng chuyên ngành của đối tượng.`,
+            answer: isVoice
+              ? `Đang ở chế độ Demo. Với câu hỏi ${question.trim()}, khi bật API thật tôi sẽ nhìn thẳng vào ảnh và trả lời tự nhiên bằng giọng nói cho bạn.`
+              : `[Demo] Với câu hỏi "${question.trim()}", khi bật API thật AI sẽ đọc lại ảnh vừa chụp và giải đáp chi tiết theo đúng chuyên ngành của đối tượng.`,
           });
           return;
         }
@@ -1093,6 +1105,7 @@ function createAppServer() {
           itemContext: typeof itemContext === 'string' ? itemContext : '',
           question: question.trim(),
           domainMode: safeDomainMode,
+          voiceMode: Boolean(voiceMode),
         });
 
         sendJson(res, 200, {

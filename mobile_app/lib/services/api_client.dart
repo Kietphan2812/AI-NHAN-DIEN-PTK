@@ -109,6 +109,7 @@ class ScannerApiClient {
     required String itemContext,
     required String question,
     required ScanDomain domain,
+    bool voiceMode = false,
     String mimeType = 'image/jpeg',
   }) async {
     final baseUrl = _normalizeBaseUrl(settings.serverUrl);
@@ -126,6 +127,7 @@ class ScannerApiClient {
             'demoMode': settings.demoMode,
             'fastMode': settings.fastMode,
             'domainMode': domain.id,
+            'voiceMode': voiceMode,
           }),
         )
         .timeout(const Duration(seconds: 25));

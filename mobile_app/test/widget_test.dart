@@ -125,6 +125,7 @@ void main() {
     expect(find.text('Quét Live'), findsOneWidget);
     expect(find.text('Chụp & Quét'), findsOneWidget);
     expect(find.text('Tự động'), findsOneWidget);
+    expect(find.text('Mic AI'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
