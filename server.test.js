@@ -470,3 +470,77 @@ test('POST /api/analyze and /api/followup fall back automatically to Groq when G
     resetModelCooldowns();
   }
 });
+
+test('POST /api/stt transcribes audio via Groq Whisper and validates inputs', async () => {
+  const prevGroq = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = 'fake-groq-stt-key';
+
+  let receivedUrl = '';
+  let receivedMethod = '';
+  const mockFetch = async (url, init) => {
+    receivedUrl = String(url);
+    receivedMethod = init?.method || '';
+    return new Response(JSON.stringify({ text: '  Quét Live ngay cho tôi  ' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    await withServer(
+      async (baseUrl) => {
+        const badRes = await fetch(`${baseUrl}/api/stt`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mimeType: 'audio/mp4' }),
+        });
+        assert.equal(badRes.status, 400);
+
+        const sttRes = await fetch(`${baseUrl}/api/stt`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64: Buffer.from('fake-audio-bytes').toString('base64'),
+            mimeType: 'audio/mp4',
+            language: 'vi',
+          }),
+        });
+        assert.equal(sttRes.status, 200);
+        const sttBody = await sttRes.json();
+        assert.equal(sttBody.ok, true);
+        assert.equal(sttBody.mode, 'groq');
+        assert.equal(sttBody.model, 'whisper-large-v3-turbo');
+        assert.equal(sttBody.text, 'Quét Live ngay cho tôi');
+        assert.equal(receivedMethod, 'POST');
+        assert.match(receivedUrl, /api\.groq\.com\/openai\/v1\/audio\/transcriptions/);
+      },
+      { fetchImpl: mockFetch }
+    );
+  } finally {
+    if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq;
+    else delete process.env.GROQ_API_KEY;
+  }
+});
+
+test('PWA manifest, service worker, and iOS/Android icons are served with proper MIME types', async () => {
+  await withServer(async (baseUrl) => {
+    const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get('content-type') || '', /application\/manifest\+json/);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, 'standalone');
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.match(swRes.headers.get('content-type') || '', /javascript/);
+
+    for (const iconPath of ['/icon-192.png', '/icon-512.png', '/apple-touch-icon.png']) {
+      const iconRes = await fetch(`${baseUrl}${iconPath}`);
+      assert.equal(iconRes.status, 200, `Expected 200 for ${iconPath}`);
+      assert.equal(iconRes.headers.get('content-type'), 'image/png');
+      const buf = Buffer.from(await iconRes.arrayBuffer());
+      assert.ok(buf.length > 200, `Icon ${iconPath} should not be empty`);
+    }
+  });
+});

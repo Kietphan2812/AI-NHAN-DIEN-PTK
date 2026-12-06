@@ -5,6 +5,7 @@ const STORAGE_KEYS = {
   fastMode: 'ai_scanner_fast_mode',
   domainMode: 'ai_scanner_domain_mode',
   history: 'ai_scanner_history',
+  iosTipDismissed: 'ai_scanner_ios_tip_dismissed',
 };
 
 const MAX_IMAGE_DIM = 1600;
@@ -91,8 +92,22 @@ const els = {
   resTip: document.getElementById('resTip'),
   followupForm: document.getElementById('followupForm'),
   followupInput: document.getElementById('followupInput'),
+  followupMicBtn: document.getElementById('followupMicBtn'),
   followupSendBtn: document.getElementById('followupSendBtn'),
   followupAnswerBox: document.getElementById('followupAnswerBox'),
+
+  iosInstallBanner: document.getElementById('iosInstallBanner'),
+  dismissIosBannerBtn: document.getElementById('dismissIosBannerBtn'),
+  voiceCard: document.getElementById('voiceCard'),
+  voiceStateBadge: document.getElementById('voiceStateBadge'),
+  stopSpeakBtn: document.getElementById('stopSpeakBtn'),
+  closeVoiceCardBtn: document.getElementById('closeVoiceCardBtn'),
+  voiceHeardText: document.getElementById('voiceHeardText'),
+  voiceAnswerText: document.getElementById('voiceAnswerText'),
+  wakePtkBtn: document.getElementById('wakePtkBtn'),
+  voiceMicBtn: document.getElementById('voiceMicBtn'),
+  voiceMicIcon: document.getElementById('voiceMicIcon'),
+  voiceMicLabel: document.getElementById('voiceMicLabel'),
 
   historyList: document.getElementById('historyList'),
   clearHistoryBtn: document.getElementById('clearHistoryBtn'),
@@ -121,6 +136,8 @@ const state = {
   stream: null,
   facingMode: 'environment',
   hasServerApiKey: false,
+  hasGroqApiKey: false,
+  hasGroqStt: false,
   serverModel: 'gemini-3.5-flash-lite',
   pendingUploadImage: null, // { base64, mimeType, dataUrl } when user picks a file
   lastCapturedImage: null,
@@ -139,6 +156,11 @@ const state = {
   zoomStepIndex: 0,
   focusResetTimer: null,
   domainMode: localStorage.getItem(STORAGE_KEYS.domainMode) || 'auto',
+  voiceState: 'idle', // 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
+  wakeEnabled: false,
+  wakeRecognition: null,
+  activeRecorderStop: null,
+  voiceAbortRequested: false,
 };
 
 const diffCanvas = document.createElement('canvas');
@@ -162,7 +184,7 @@ function updateStatusBadge() {
   if (demoMode) {
     els.statusBadge.textContent = 'Demo';
     els.statusDot.classList.add('demo');
-  } else if (state.hasServerApiKey || apiKey) {
+  } else if (state.hasServerApiKey || state.hasGroqApiKey || apiKey) {
     const vh = els.cameraVideo?.videoHeight || 0;
     const vw = els.cameraVideo?.videoWidth || 0;
     const minSide = Math.min(vw, vh);
@@ -179,9 +201,13 @@ async function checkServerHealth() {
     const res = await fetch('/api/health');
     const data = await res.json();
     state.hasServerApiKey = Boolean(data.hasServerApiKey);
+    state.hasGroqApiKey = Boolean(data.hasGroqApiKey);
+    state.hasGroqStt = Boolean(data.hasGroqStt || data.hasGroqApiKey);
     if (data.model) state.serverModel = data.model;
   } catch {
     state.hasServerApiKey = false;
+    state.hasGroqApiKey = false;
+    state.hasGroqStt = false;
   }
   updateStatusBadge();
 }
@@ -1517,42 +1543,105 @@ function initDomainChips() {
   }
 }
 
+function buildFollowUpContext() {
+  if (!state.lastResult) return '';
+  const items = Array.isArray(state.lastResult.items) ? state.lastResult.items : [];
+  const activeItem = items[state.selectedItemIndex] || state.lastResult;
+  const parts = [];
+  if (state.lastResult.detectedDomain) {
+    parts.push(`Lĩnh vực: ${state.lastResult.detectedDomain}`);
+  }
+  if (state.lastResult.summary) {
+    parts.push(`Tóm tắt: ${state.lastResult.summary}`);
+  }
+  if (items.length > 0) {
+    const numbered = items
+      .slice(0, 16)
+      .map((it, idx) => {
+        const num = it.index || idx + 1;
+        const extra = it.correctAnswer
+          ? ` [Đáp án: ${it.correctAnswer}]`
+          : it.shortUse
+            ? ` (${it.shortUse})`
+            : '';
+        return `#${num} ${it.objectName || 'Mục'}${extra}`;
+      })
+      .join('; ');
+    parts.push(`Danh sách trên màn hình: ${numbered}`);
+  } else if (activeItem) {
+    parts.push(
+      `Đối tượng chính: ${activeItem.objectName || ''} (${activeItem.category || ''}): ${activeItem.shortUse || activeItem.summary || ''}`
+    );
+  }
+  if (items.length > 0 && activeItem) {
+    const selNum = activeItem.index || state.selectedItemIndex + 1;
+    parts.push(`Đang chọn: #${selNum} ${activeItem.objectName || ''}`);
+  }
+  return parts.join(' | ');
+}
+
+function getFollowUpImage() {
+  if (state.lastCapturedImage?.base64) {
+    return {
+      base64: state.lastCapturedImage.base64,
+      mimeType: state.lastCapturedImage.mimeType || 'image/jpeg',
+    };
+  }
+  if (state.pendingUploadImage?.base64) {
+    return {
+      base64: state.pendingUploadImage.base64,
+      mimeType: state.pendingUploadImage.mimeType || 'image/jpeg',
+    };
+  }
+  if (els.cameraVideo && els.cameraVideo.videoWidth > 0 && !els.cameraVideo.classList.contains('hidden')) {
+    try {
+      const snap = captureLiveVideoFrame(true, 960, 0.85);
+      state.lastCapturedImage = snap;
+      return { base64: snap.base64, mimeType: snap.mimeType };
+    } catch {
+      // Ignore camera frame failure and continue with context-only question
+    }
+  }
+  return { base64: '', mimeType: 'image/jpeg' };
+}
+
+async function askFollowUpApi(question, { voiceMode = false } = {}) {
+  const settings = getSettings();
+  const img = getFollowUpImage();
+  const response = await fetch('/api/followup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: img.base64,
+      mimeType: img.mimeType,
+      itemContext: buildFollowUpContext(),
+      question,
+      apiKeyOverride: settings.apiKey,
+      modelOverride: settings.fastMode ? '' : settings.model,
+      demoMode: settings.demoMode,
+      fastMode: settings.fastMode,
+      domainMode: state.domainMode,
+      voiceMode,
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok) {
+    throw new Error(data.error || 'Không thể trả lời câu hỏi này.');
+  }
+  return data;
+}
+
 async function handleFollowUpSubmit(e) {
   e.preventDefault();
   const question = els.followupInput.value.trim();
   if (!question) return;
-
-  const settings = getSettings();
-  const activeItem =
-    state.lastResult?.items?.[state.selectedItemIndex] || state.lastResult;
-  const itemContext = activeItem
-    ? `${activeItem.objectName} (${activeItem.category}): ${activeItem.shortUse || activeItem.summary || ''}`
-    : '';
 
   els.followupSendBtn.disabled = true;
   els.followupAnswerBox.classList.remove('hidden');
   els.followupAnswerBox.textContent = 'AI đang suy nghĩ câu trả lời...';
 
   try {
-    const response = await fetch('/api/followup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        imageBase64: state.lastCapturedImage?.base64 || '',
-        mimeType: state.lastCapturedImage?.mimeType || 'image/jpeg',
-        itemContext,
-        question,
-        apiKeyOverride: settings.apiKey,
-        modelOverride: settings.fastMode ? '' : settings.model,
-        demoMode: settings.demoMode,
-        fastMode: settings.fastMode,
-        domainMode: state.domainMode,
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Không thể trả lời câu hỏi này.');
-    }
+    const data = await askFollowUpApi(question, { voiceMode: false });
     els.followupAnswerBox.textContent = data.answer;
     els.followupInput.value = '';
   } catch (err) {
@@ -1642,14 +1731,741 @@ els.settingsForm.addEventListener('submit', (e) => {
   els.settingsDialog.close();
 });
 
-els.speakBtn.addEventListener('click', speakLastResult);
+els.speakBtn.addEventListener('click', () => {
+  primeSpeechSynthesis();
+  speakLastResult();
+});
 
 els.clearHistoryBtn.addEventListener('click', () => {
   localStorage.removeItem(STORAGE_KEYS.history);
   renderHistory();
 });
 
+// ================= Web Voice AI & PWA Support =================
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+let ttsUnlocked = false;
+let activeSpeechResolve = null;
+
+function primeSpeechSynthesis() {
+  if (ttsUnlocked || !('speechSynthesis' in window)) return;
+  try {
+    const primer = new SpeechSynthesisUtterance(' ');
+    primer.volume = 0;
+    primer.lang = 'vi-VN';
+    window.speechSynthesis.speak(primer);
+    ttsUnlocked = true;
+  } catch {
+    // Ignore unlock failure on restricted browsers
+  }
+}
+
+function cleanTextForSpeech(text) {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*#_`~>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stopSpeaking() {
+  if ('speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore cancel error
+    }
+  }
+  if (activeSpeechResolve) {
+    const done = activeSpeechResolve;
+    activeSpeechResolve = null;
+    done();
+  }
+  if (els.stopSpeakBtn) {
+    els.stopSpeakBtn.classList.add('hidden');
+  }
+}
+
+function speakTextAndWait(rawText) {
+  const cleaned = cleanTextForSpeech(rawText);
+  if (!cleaned || !('speechSynthesis' in window)) {
+    return Promise.resolve();
+  }
+  stopSpeaking();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      activeSpeechResolve = null;
+      if (els.stopSpeakBtn) els.stopSpeakBtn.classList.add('hidden');
+      resolve();
+    };
+    activeSpeechResolve = finish;
+
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    utterance.lang = 'vi-VN';
+    utterance.rate = 1.02;
+    const voices = window.speechSynthesis.getVoices?.() || [];
+    const viVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('vi'));
+    if (viVoice) utterance.voice = viVoice;
+
+    const timeoutMs = Math.min(28000, Math.max(4000, cleaned.length * 105));
+    const safetyTimer = setTimeout(finish, timeoutMs);
+    utterance.onend = () => {
+      clearTimeout(safetyTimer);
+      finish();
+    };
+    utterance.onerror = () => {
+      clearTimeout(safetyTimer);
+      finish();
+    };
+
+    if (els.stopSpeakBtn) els.stopSpeakBtn.classList.remove('hidden');
+    try {
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      clearTimeout(safetyTimer);
+      finish();
+    }
+  });
+}
+
+function setVoiceUiState(mode, { heard = '', answer = '', showCard = false } = {}) {
+  state.voiceState = mode;
+  if (els.voiceMicBtn) {
+    els.voiceMicBtn.classList.toggle('listening', mode === 'listening' || mode === 'transcribing');
+    els.voiceMicBtn.classList.toggle('thinking', mode === 'thinking' || mode === 'speaking');
+  }
+  if (els.voiceMicIcon && els.voiceMicLabel) {
+    if (mode === 'listening') {
+      els.voiceMicIcon.textContent = '⏹';
+      els.voiceMicLabel.textContent = 'Đang nghe...';
+    } else if (mode === 'transcribing') {
+      els.voiceMicIcon.textContent = '⋯';
+      els.voiceMicLabel.textContent = 'Đang dịch giọng...';
+    } else if (mode === 'thinking') {
+      els.voiceMicIcon.textContent = '✦';
+      els.voiceMicLabel.textContent = 'Đang trả lời...';
+    } else if (mode === 'speaking') {
+      els.voiceMicIcon.textContent = '🔊';
+      els.voiceMicLabel.textContent = 'Đang đọc...';
+    } else {
+      els.voiceMicIcon.textContent = '🎤';
+      els.voiceMicLabel.textContent = 'Mic AI';
+    }
+  }
+  if (!els.voiceCard) return;
+  if (showCard || heard || answer) {
+    els.voiceCard.classList.remove('hidden');
+  }
+  const badgeMap = {
+    listening: 'Đang nghe bạn nói...',
+    transcribing: 'Đang nhận diện giọng nói...',
+    thinking: 'AI PTK đang suy nghĩ...',
+    speaking: 'PTK đang trả lời',
+    idle: 'Trợ lý AI PTK',
+  };
+  if (els.voiceStateBadge) {
+    els.voiceStateBadge.textContent = badgeMap[mode] || 'Trợ lý AI PTK';
+  }
+  if (els.voiceHeardText) {
+    if (heard) {
+      els.voiceHeardText.textContent = `Bạn nói: "${heard}"`;
+      els.voiceHeardText.classList.remove('hidden');
+    } else if (mode === 'listening') {
+      els.voiceHeardText.classList.add('hidden');
+    }
+  }
+  if (els.voiceAnswerText && answer !== undefined) {
+    els.voiceAnswerText.textContent = answer;
+  }
+}
+
+function normalizeVietnameseText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[.,!?;:"'()\[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractQuestionAfterWakeWord(rawTranscript) {
+  const original = String(rawTranscript || '').trim();
+  if (!original) return null;
+  const wakeRegex = /(?:^|[\s,.;:!?])(p\s*t\s*k|pe\s*te\s*ca|pe\s*te\s*ka|be\s*te\s*ca|be\s*te\s*ka|pê\s*tê\s*ca|bê\s*tê\s*ca|bê\s*tê\s*ka)(?:$|[\s,.;:!?])/i;
+  const match = wakeRegex.exec(original);
+  if (!match) return null;
+  const after = original.slice(match.index + match[0].length).replace(/^[\s,.:;!?-]+/, '').trim();
+  return after;
+}
+
+function switchDomainFromVoice(domainId) {
+  const chip = els.domainChips?.querySelector(`.domain-chip[data-domain="${domainId}"]`);
+  if (chip) chip.click();
+}
+
+function parseVoiceActionCommand(rawTranscript) {
+  const norm = normalizeVietnameseText(rawTranscript);
+  if (!norm) return null;
+
+  if (
+    (norm.includes('dung') || norm.includes('tat') || norm.includes('ngung')) &&
+    (norm.includes('live') || norm.includes('lien tuc'))
+  ) {
+    return {
+      confirmText: 'Ok, tôi sẽ dừng chế độ quét liên tục.',
+      run: () => stopLiveScan(),
+    };
+  }
+  if (norm.includes('quet live') || norm.includes('quet lien tuc') || norm.includes('bat live')) {
+    return {
+      confirmText: 'Ok, tôi sẽ bật chế độ quét liên tục ngay.',
+      run: () => startLiveScan(),
+    };
+  }
+  if (
+    norm.includes('chup') ||
+    norm.includes('quet anh') ||
+    norm.includes('phan tich anh') ||
+    norm === 'quet'
+  ) {
+    return {
+      confirmText: 'Ok, tôi sẽ chụp và phân tích ảnh ngay.',
+      run: () => analyzeCurrentImage(),
+    };
+  }
+  if (norm.includes('flash') || norm.includes('den pin') || norm.includes('bat den') || norm.includes('tat den')) {
+    const turnOn = !(norm.includes('tat') || (state.torchOn && !norm.includes('bat')));
+    return {
+      confirmText: els.torchBtn.classList.contains('hidden')
+        ? 'Trình duyệt trên thiết bị này chưa hỗ trợ điều khiển đèn flash trực tiếp.'
+        : turnOn
+          ? 'Ok, tôi sẽ bật đèn flash.'
+          : 'Ok, tôi sẽ tắt đèn flash.',
+      run: async () => {
+        if (!els.torchBtn.classList.contains('hidden') && state.torchOn !== turnOn) {
+          await toggleTorch();
+        }
+      },
+    };
+  }
+  if (norm.includes('doi cam') || norm.includes('chuyen cam') || norm.includes('camera truoc') || norm.includes('camera sau')) {
+    return {
+      confirmText:
+        state.facingMode === 'environment'
+          ? 'Ok, tôi sẽ chuyển sang camera trước.'
+          : 'Ok, tôi sẽ chuyển sang camera sau.',
+      run: () => {
+        state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+        return startCamera();
+      },
+    };
+  }
+  if (norm.includes('phong to') || norm.includes('zoom')) {
+    return {
+      confirmText: els.zoomBtn.classList.contains('hidden')
+        ? 'Camera hiện tại không hỗ trợ nút thu phóng nhanh.'
+        : 'Ok, tôi sẽ đổi mức thu phóng camera.',
+      run: () => {
+        if (!els.zoomBtn.classList.contains('hidden')) return cycleCameraZoom();
+      },
+    };
+  }
+  if (norm.includes('quay lai') || norm.includes('chup lai') || norm.includes('mo camera')) {
+    return {
+      confirmText: 'Ok, tôi sẽ quay lại màn hình camera.',
+      run: () => {
+        els.retakeBtn.click();
+      },
+    };
+  }
+  if (norm.includes('mo anh') || norm.includes('tai anh') || norm.includes('chon anh') || norm.includes('thu vien')) {
+    return {
+      confirmText: 'Ok, tôi sẽ mở thư viện ảnh cho bạn chọn.',
+      run: () => els.fileInput.click(),
+    };
+  }
+  if (norm.includes('cai dat')) {
+    return {
+      confirmText: 'Ok, tôi sẽ mở phần cài đặt.',
+      run: () => openSettings(),
+    };
+  }
+  if ((norm.includes('dong') || norm.includes('thu gon')) && norm.includes('chi tiet')) {
+    return {
+      confirmText: 'Ok, tôi sẽ thu gọn bảng chi tiết.',
+      run: () => closeResultSheet(),
+    };
+  }
+  if (norm.includes('chi tiet') || norm.includes('ket qua')) {
+    if (norm.includes('doc')) {
+      return {
+        confirmText: 'Ok, tôi sẽ đọc kết quả vừa quét.',
+        run: () => speakLastResult(),
+      };
+    }
+    return {
+      confirmText: 'Ok, tôi sẽ mở bảng chi tiết.',
+      run: () => openResultSheet(),
+    };
+  }
+  if (norm.includes('hoc tap') || norm.includes('giai bai') || norm.includes('cham bai')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển sang chế độ học tập và giải bài.',
+      run: () => switchDomainFromVoice('study'),
+    };
+  }
+  if (norm.includes('do vat')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển sang chế độ đồ vật.',
+      run: () => switchDomainFromVoice('objects'),
+    };
+  }
+  if (norm.includes('ky thuat') || norm.includes('linh kien')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển sang chế độ kỹ thuật.',
+      run: () => switchDomainFromVoice('tech'),
+    };
+  }
+  if (norm.includes('thuoc') || norm.includes('my pham') || norm.includes('thuc pham')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển sang chế độ thuốc và thực phẩm.',
+      run: () => switchDomainFromVoice('health'),
+    };
+  }
+  if (norm.includes('thuc vat') || norm.includes('dong vat') || norm.includes('cay coi')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển sang chế độ thực vật và động vật.',
+      run: () => switchDomainFromVoice('nature'),
+    };
+  }
+  if (norm.includes('dich chu') || norm.includes('tai lieu')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển sang chế độ dịch chữ và tài liệu.',
+      run: () => switchDomainFromVoice('text'),
+    };
+  }
+  if (norm.includes('che do tu dong') || norm.includes('tu dong tat ca')) {
+    return {
+      confirmText: 'Ok, tôi sẽ chuyển về chế độ tự động.',
+      run: () => switchDomainFromVoice('auto'),
+    };
+  }
+  return null;
+}
+
+function pickSupportedAudioMimeType() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // Ignore probe error
+    }
+  }
+  return '';
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Không đọc được dữ liệu ghi âm.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function recordWithMediaRecorderAndVad() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    throw new Error('Trình duyệt không hỗ trợ ghi âm.');
+  }
+
+  const audioStream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
+
+  const chosenMime = pickSupportedAudioMimeType();
+  const recorder = chosenMime
+    ? new MediaRecorder(audioStream, { mimeType: chosenMime })
+    : new MediaRecorder(audioStream);
+
+  const chunks = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  let audioCtx = null;
+  let vadTimer = null;
+  let maxTimer = null;
+  let stopped = false;
+
+  const blob = await new Promise((resolve, reject) => {
+    const finishStop = () => {
+      if (stopped) return;
+      stopped = true;
+      state.activeRecorderStop = null;
+      if (vadTimer) clearInterval(vadTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      if (audioCtx) audioCtx.close().catch(() => null);
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          resolve(new Blob(chunks, { type: recorder.mimeType || chosenMime || 'audio/webm' }));
+        }
+      }
+    };
+
+    state.activeRecorderStop = finishStop;
+    recorder.onstop = () => {
+      resolve(new Blob(chunks, { type: recorder.mimeType || chosenMime || 'audio/webm' }));
+    };
+    recorder.onerror = () => reject(new Error('Lỗi khi ghi âm micro.'));
+
+    recorder.start(200);
+    const startedAt = performance.now();
+    let spokeAt = 0;
+    let lastLoudAt = startedAt;
+
+    // Web Audio energy VAD to auto-stop ~1.35s after user finishes speaking
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      try {
+        audioCtx = new AudioCtx();
+        const source = audioCtx.createMediaStreamSource(audioStream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.fftSize);
+        vadTimer = setInterval(() => {
+          analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i += 1) {
+            const centered = (data[i] - 128) / 128;
+            sumSq += centered * centered;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const now = performance.now();
+          if (rms > 0.022) {
+            if (!spokeAt) spokeAt = now;
+            lastLoudAt = now;
+          } else if (spokeAt && now - spokeAt > 650 && now - lastLoudAt > 1350) {
+            finishStop();
+          } else if (!spokeAt && now - startedAt > 5200) {
+            finishStop();
+          }
+        }, 90);
+      } catch {
+        // Fallback to manual stop or maxTimer if AudioContext is blocked
+      }
+    }
+
+    maxTimer = setTimeout(finishStop, 9500);
+  }).finally(() => {
+    state.activeRecorderStop = null;
+    for (const track of audioStream.getTracks()) {
+      track.stop();
+    }
+  });
+
+  if (state.voiceAbortRequested) return '';
+  if (!blob || blob.size < 400) return '';
+
+  setVoiceUiState('transcribing', { answer: 'Đang chuyển giọng nói sang chữ...', showCard: true });
+  const audioBase64 = await blobToBase64(blob);
+  const res = await fetch('/api/stt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      audioBase64,
+      mimeType: blob.type || chosenMime || 'audio/webm',
+      language: 'vi',
+      prompt: 'PTK, Quét Live, Chụp và Quét, Đổi Cam, Bật Flash, Tắt Flash, Phóng to, Chi tiết, Đọc kết quả, Học tập, Số 1, Số 2, Câu 1, Câu 2.',
+      demoMode: getSettings().demoMode,
+    }),
+  });
+  const payload = await res.json();
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || 'Không nhận diện được giọng nói.');
+  }
+  return (payload.text || '').trim();
+}
+
+function listenWithBrowserSpeech() {
+  if (!SpeechRecognitionCtor) {
+    throw new Error('Thiết bị chưa cấu hình Groq STT hoặc SpeechRecognition.');
+  }
+  return new Promise((resolve, reject) => {
+    const rec = new SpeechRecognitionCtor();
+    rec.lang = 'vi-VN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    let transcript = '';
+    let settled = false;
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      state.activeRecorderStop = null;
+      if (err) reject(err);
+      else resolve(transcript.trim());
+    };
+
+    state.activeRecorderStop = () => {
+      try {
+        rec.stop();
+      } catch {
+        finish();
+      }
+    };
+    rec.onresult = (ev) => {
+      transcript = ev.results?.[0]?.[0]?.transcript || '';
+    };
+    rec.onerror = (ev) => {
+      if (ev.error === 'no-speech' || ev.error === 'aborted') finish();
+      else finish(new Error(`Lỗi micro trình duyệt (${ev.error}).`));
+    };
+    rec.onend = () => finish();
+    rec.start();
+  });
+}
+
+async function captureSpokenTranscript() {
+  const settings = getSettings();
+  if (
+    state.hasGroqStt &&
+    !settings.demoMode &&
+    navigator.mediaDevices?.getUserMedia &&
+    typeof MediaRecorder !== 'undefined'
+  ) {
+    return recordWithMediaRecorderAndVad();
+  }
+  if (SpeechRecognitionCtor) {
+    return listenWithBrowserSpeech();
+  }
+  if (settings.demoMode) {
+    throw new Error('Hãy tắt Chế độ Demo trong Cài đặt để dùng Mic AI với Groq Whisper.');
+  }
+  throw new Error('Server chưa có GROQ_API_KEY và trình duyệt không hỗ trợ SpeechRecognition.');
+}
+
+async function handleSpokenInput(spokenText) {
+  const text = String(spokenText || '').trim();
+  if (!text) {
+    setVoiceUiState('idle', { answer: 'Chưa nghe rõ giọng bạn, vui lòng bấm Mic AI nói lại nhé.', showCard: true });
+    return;
+  }
+
+  const command = parseVoiceActionCommand(text);
+  if (command) {
+    setVoiceUiState('speaking', { heard: text, answer: command.confirmText, showCard: true });
+    await speakTextAndWait(command.confirmText);
+    await Promise.resolve(command.run());
+    setVoiceUiState('idle', { heard: text, answer: command.confirmText, showCard: true });
+    return;
+  }
+
+  setVoiceUiState('thinking', {
+    heard: text,
+    answer: 'Ok, tôi sẽ kiểm tra và trả lời bạn ngay.',
+    showCard: true,
+  });
+
+  const confirmPromise = speakTextAndWait('Ok, tôi sẽ kiểm tra và trả lời bạn ngay.');
+  const answerPromise = askFollowUpApi(text, { voiceMode: true });
+
+  try {
+    const [data] = await Promise.all([answerPromise, confirmPromise]);
+    const answer = data.answer || 'Tôi chưa tìm thấy thông tin rõ ràng cho câu hỏi này.';
+    setVoiceUiState('speaking', { heard: text, answer, showCard: true });
+    if (els.followupAnswerBox) {
+      els.followupAnswerBox.textContent = answer;
+      els.followupAnswerBox.classList.remove('hidden');
+    }
+    await speakTextAndWait(answer);
+    setVoiceUiState('idle', { heard: text, answer, showCard: true });
+  } catch (err) {
+    const msg = err?.message || 'Không thể kết nối AI lúc này.';
+    setVoiceUiState('idle', { heard: text, answer: `Lỗi: ${msg}`, showCard: true });
+    await speakTextAndWait(msg);
+  }
+}
+
+async function startMicConversation({ fillFollowupInput = false } = {}) {
+  primeSpeechSynthesis();
+  if (state.voiceState === 'listening' && state.activeRecorderStop) {
+    state.activeRecorderStop();
+    return;
+  }
+  if (state.voiceState !== 'idle') {
+    stopSpeaking();
+    state.voiceAbortRequested = true;
+    state.activeRecorderStop?.();
+    setVoiceUiState('idle');
+    return;
+  }
+
+  state.voiceAbortRequested = false;
+  pauseWakeListenerTemporarily();
+  stopSpeaking();
+  setVoiceUiState('listening', { heard: '', answer: 'Hãy nói câu hỏi hoặc lệnh điều khiển...', showCard: !fillFollowupInput });
+
+  try {
+    const transcript = await captureSpokenTranscript();
+    if (!transcript) {
+      setVoiceUiState('idle', {
+        answer: 'Không nghe thấy tiếng nói. Nhấn Mic AI để thử lại.',
+        showCard: !fillFollowupInput,
+      });
+      return;
+    }
+    if (fillFollowupInput && els.followupInput) {
+      els.followupInput.value = transcript;
+      els.followupForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      setVoiceUiState('idle');
+      return;
+    }
+    await handleSpokenInput(transcript);
+  } catch (err) {
+    setVoiceUiState('idle', {
+      answer: err?.message || 'Không thể dùng micro. Hãy kiểm tra quyền Micro trong trình duyệt.',
+      showCard: true,
+    });
+  } finally {
+    if (state.wakeEnabled) {
+      startWakeListener();
+    }
+  }
+}
+
+function pauseWakeListenerTemporarily() {
+  if (state.wakeRecognition) {
+    try {
+      state.wakeRecognition.onend = null;
+      state.wakeRecognition.stop();
+    } catch {
+      // Ignore stop error
+    }
+    state.wakeRecognition = null;
+  }
+}
+
+function startWakeListener() {
+  if (!SpeechRecognitionCtor || !state.wakeEnabled) return;
+  if (state.voiceState !== 'idle') return;
+  pauseWakeListenerTemporarily();
+
+  const rec = new SpeechRecognitionCtor();
+  rec.lang = 'vi-VN';
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+
+  rec.onresult = async (ev) => {
+    if (state.voiceState !== 'idle' || window.speechSynthesis?.speaking) return;
+    const latest = ev.results?.[ev.results.length - 1]?.[0]?.transcript || '';
+    const remainder = extractQuestionAfterWakeWord(latest);
+    if (remainder === null) return;
+
+    pauseWakeListenerTemporarily();
+    primeSpeechSynthesis();
+    if (!remainder) {
+      await speakTextAndWait('Dạ, tôi nghe đây');
+      await startMicConversation({ fillFollowupInput: false });
+    } else {
+      await handleSpokenInput(remainder);
+      if (state.wakeEnabled) startWakeListener();
+    }
+  };
+
+  rec.onerror = () => {
+    if (state.wakeEnabled && state.voiceState === 'idle') {
+      setTimeout(() => startWakeListener(), 900);
+    }
+  };
+  rec.onend = () => {
+    if (state.wakeEnabled && state.voiceState === 'idle') {
+      setTimeout(() => startWakeListener(), 350);
+    }
+  };
+
+  state.wakeRecognition = rec;
+  try {
+    rec.start();
+  } catch {
+    state.wakeRecognition = null;
+  }
+}
+
+function initVoiceAndPwa() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => null);
+  }
+
+  const ua = navigator.userAgent || '';
+  const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  if (isIos && !isStandalone && els.iosInstallBanner && !localStorage.getItem(STORAGE_KEYS.iosTipDismissed)) {
+    els.iosInstallBanner.classList.remove('hidden');
+  }
+  if (els.dismissIosBannerBtn) {
+    els.dismissIosBannerBtn.addEventListener('click', () => {
+      localStorage.setItem(STORAGE_KEYS.iosTipDismissed, '1');
+      els.iosInstallBanner.classList.add('hidden');
+    });
+  }
+
+  if (SpeechRecognitionCtor && els.wakePtkBtn) {
+    els.wakePtkBtn.classList.remove('hidden');
+    els.wakePtkBtn.addEventListener('click', () => {
+      primeSpeechSynthesis();
+      state.wakeEnabled = !state.wakeEnabled;
+      els.wakePtkBtn.classList.toggle('active', state.wakeEnabled);
+      els.wakePtkBtn.textContent = state.wakeEnabled ? 'Kêu PTK: Bật' : 'Kêu PTK: Tắt';
+      if (state.wakeEnabled) {
+        startWakeListener();
+      } else {
+        pauseWakeListenerTemporarily();
+      }
+    });
+  }
+
+  if (els.voiceMicBtn) {
+    els.voiceMicBtn.addEventListener('click', () => startMicConversation({ fillFollowupInput: false }));
+  }
+  if (els.followupMicBtn) {
+    els.followupMicBtn.addEventListener('click', () => startMicConversation({ fillFollowupInput: true }));
+  }
+  if (els.stopSpeakBtn) {
+    els.stopSpeakBtn.addEventListener('click', stopSpeaking);
+  }
+  if (els.closeVoiceCardBtn) {
+    els.closeVoiceCardBtn.addEventListener('click', () => {
+      stopSpeaking();
+      els.voiceCard?.classList.add('hidden');
+    });
+  }
+}
+
 initDomainChips();
+initVoiceAndPwa();
 checkServerHealth();
 renderHistory();
 if (window.RealtimeVision) {

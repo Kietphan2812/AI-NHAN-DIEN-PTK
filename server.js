@@ -9,10 +9,13 @@ const FAST_MODEL = 'gemini-3.5-flash-lite';
 const STUDY_FAST_MODEL = 'gemini-3.5-flash-lite';
 const STUDY_MODEL = 'gemini-3-flash-preview';
 const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
+const DEFAULT_GROQ_STT_MODEL = 'whisper-large-v3-turbo';
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_AUDIO_TRANSCRIPTIONS_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const GEMINI_TIMEOUT_MS = 16000;
 const GEMINI_LIVE_TIMEOUT_MS = 12000;
 const GROQ_TIMEOUT_MS = 16000;
+const GROQ_STT_TIMEOUT_MS = 20000;
 const FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
@@ -59,6 +62,7 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 /**
@@ -955,6 +959,82 @@ ${styleInstruction}`;
   return { data: answer, usedModel: model };
 }
 
+function resolveAudioExtension(mimeType = '') {
+  const lower = String(mimeType).toLowerCase();
+  if (lower.includes('mp4') || lower.includes('m4a') || lower.includes('aac')) return 'm4a';
+  if (lower.includes('ogg')) return 'ogg';
+  if (lower.includes('wav')) return 'wav';
+  if (lower.includes('mpeg') || lower.includes('mp3')) return 'mp3';
+  return 'webm';
+}
+
+async function callGroqSpeechToText({
+  groqApiKey,
+  model = (process.env.GROQ_STT_MODEL || DEFAULT_GROQ_STT_MODEL).trim(),
+  audioBase64,
+  mimeType = 'audio/webm',
+  language = 'vi',
+  prompt = '',
+  timeoutMs = GROQ_STT_TIMEOUT_MS,
+  fetchImpl = fetch,
+}) {
+  const cleanBase64 = String(audioBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+  if (!cleanBase64) {
+    throw Object.assign(new Error('Dữ liệu âm thanh trống.'), { statusCode: 400 });
+  }
+  const audioBuffer = Buffer.from(cleanBase64, 'base64');
+  if (!audioBuffer.length) {
+    throw Object.assign(new Error('Không đọc được dữ liệu âm thanh hợp lệ.'), { statusCode: 400 });
+  }
+
+  const baseMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+  const ext = resolveAudioExtension(baseMime);
+  const form = new FormData();
+  form.append('file', new Blob([audioBuffer], { type: baseMime }), `voice.${ext}`);
+  form.append('model', model);
+  if (language) {
+    form.append('language', String(language).trim());
+  }
+  if (prompt && String(prompt).trim()) {
+    form.append('prompt', String(prompt).trim());
+  }
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+
+  let response;
+  try {
+    response = await fetchImpl(GROQ_AUDIO_TRANSCRIPTIONS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${groqApiKey}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: form,
+    });
+  } catch (networkErr) {
+    const err = new Error(
+      networkErr?.name === 'TimeoutError'
+        ? `Groq STT ${model} phản hồi chậm quá ${Math.round(timeoutMs / 1000)}s.`
+        : networkErr?.message || 'Lỗi kết nối tới Groq STT API.'
+    );
+    err.statusCode = 504;
+    err.upstreamStatus = 504;
+    throw err;
+  }
+
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const apiMessage = payload?.error?.message || `Groq STT trả về lỗi HTTP ${response.status}`;
+    const err = new Error(apiMessage);
+    err.upstreamStatus = response.status;
+    err.statusCode = response.status === 401 || response.status === 403 ? 401 : 502;
+    throw err;
+  }
+
+  const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+  return { text, usedModel: model };
+}
+
 function shouldFallbackToGroq(err) {
   if (!err) return false;
   if (err.statusCode === 401) return false;
@@ -1120,8 +1200,10 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         ok: true,
         hasServerApiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
         hasGroqApiKey: Boolean((process.env.GROQ_API_KEY || '').trim()),
+        hasGroqStt: Boolean((process.env.GROQ_API_KEY || '').trim()),
         model: process.env.GEMINI_MODEL || DEFAULT_MODEL,
         groqModel: process.env.GROQ_VISION_MODEL || DEFAULT_GROQ_VISION_MODEL,
+        groqSttModel: process.env.GROQ_STT_MODEL || DEFAULT_GROQ_STT_MODEL,
       });
       return;
     }
@@ -1405,6 +1487,60 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         sendJson(res, err.statusCode || 500, {
           ok: false,
           error: err.message || 'Lỗi máy chủ khi hỏi thêm.',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/stt') {
+      try {
+        const body = await readJsonBody(req);
+        const { audioBase64, mimeType, language, prompt, demoMode } = body || {};
+
+        if (!audioBase64 || typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+          sendJson(res, 400, { ok: false, error: 'Thiếu dữ liệu âm thanh audioBase64.' });
+          return;
+        }
+
+        if (demoMode === true) {
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'demo',
+            model: 'demo-stt',
+            text: 'Chế độ demo không chuyển âm thanh thật.',
+          });
+          return;
+        }
+
+        const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
+        if (!groqApiKey) {
+          sendJson(res, 400, {
+            ok: false,
+            code: 'MISSING_GROQ_KEY',
+            error: 'Server chưa cấu hình GROQ_API_KEY để nhận diện giọng nói trên web.',
+          });
+          return;
+        }
+
+        const { text, usedModel } = await callGroqSpeechToText({
+          groqApiKey,
+          audioBase64,
+          mimeType,
+          language: typeof language === 'string' && language.trim() ? language.trim() : 'vi',
+          prompt: typeof prompt === 'string' ? prompt : '',
+          fetchImpl,
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'groq',
+          model: usedModel,
+          text,
+        });
+      } catch (err) {
+        sendJson(res, err.statusCode || 500, {
+          ok: false,
+          error: err.message || 'Lỗi máy chủ khi nhận diện giọng nói.',
         });
       }
       return;

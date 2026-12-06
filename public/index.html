@@ -3,7 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>AI Omni Scanner — Quét Camera Đa Lĩnh Vực</title>
+    <meta name="theme-color" content="#02050c" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="AI PTK" />
+    <title>AI Omni Scanner PTK — Quét Camera Đa Lĩnh Vực</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -68,6 +75,26 @@
       <div class="hud-bottom">
         <div id="errorBanner" class="alert alert-error hidden"></div>
 
+        <div id="iosInstallBanner" class="ios-install-banner hidden" role="note">
+          <span>
+            <strong>iPhone/iPad:</strong> Nhấn <strong>Chia sẻ (⎙)</strong> →
+            <strong>Thêm vào Màn hình chính</strong> để dùng như App.
+          </span>
+          <button id="dismissIosBannerBtn" type="button" class="btn btn-ghost btn-xxs">Đóng</button>
+        </div>
+
+        <div id="voiceCard" class="voice-card hidden" aria-live="polite">
+          <div class="voice-card-header">
+            <span id="voiceStateBadge" class="voice-state-badge">Trợ lý AI</span>
+            <div class="voice-card-actions">
+              <button id="stopSpeakBtn" type="button" class="btn btn-glass btn-xxs hidden">Dừng đọc</button>
+              <button id="closeVoiceCardBtn" type="button" class="btn btn-ghost btn-xxs">Đóng</button>
+            </div>
+          </div>
+          <div id="voiceHeardText" class="voice-heard hidden"></div>
+          <div id="voiceAnswerText" class="voice-answer"></div>
+        </div>
+
         <div id="liveOverlay" class="live-overlay hidden" aria-live="polite">
           <div class="live-overlay-row">
             <span id="livePulseDot" class="live-dot" aria-hidden="true"></span>
@@ -77,6 +104,26 @@
             </button>
           </div>
           <div id="liveStatusText" class="live-status">Đang khởi động...</div>
+        </div>
+
+        <div class="voice-controls-row">
+          <button
+            id="wakePtkBtn"
+            type="button"
+            class="btn btn-glass btn-ptk-wake hidden"
+            title="Bật/tắt chế độ rảnh tay gọi PTK"
+          >
+            Kêu PTK: Tắt
+          </button>
+          <button
+            id="voiceMicBtn"
+            type="button"
+            class="btn btn-glass-accent btn-mic-ai"
+            title="Nói lệnh điều khiển hoặc hỏi AI về ảnh"
+          >
+            <span id="voiceMicIcon" aria-hidden="true">🎤</span>
+            <span id="voiceMicLabel">Mic AI</span>
+          </button>
         </div>
 
         <div class="hud-controls">
@@ -207,6 +254,14 @@
                   type="text"
                   placeholder="Ví dụ: Giải chi tiết hơn, thành phần có an toàn không..."
                 />
+                <button
+                  id="followupMicBtn"
+                  type="button"
+                  class="btn btn-glass btn-xs"
+                  title="Hỏi bằng giọng nói"
+                >
+                  🎤
+                </button>
                 <button id="followupSendBtn" type="submit" class="btn btn-glass-accent btn-xs">
                   Hỏi AI
                 </button>
