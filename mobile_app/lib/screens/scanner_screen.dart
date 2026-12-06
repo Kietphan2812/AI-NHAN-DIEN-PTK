@@ -63,9 +63,11 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Timer? _focusRingTimer;
 
   bool _liveRunning = false;
+  bool _mlKitInFlight = false;
   bool _cloudInFlight = false;
   bool _analyzingSnapshot = false;
   bool _sheetOpen = false;
+  DateTime _lastMlKitAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastLiveScanAt = DateTime.fromMillisecondsSinceEpoch(0);
   Uint8List? _lastLiveSig;
   Uint8List? _pinnedCloudSig;
@@ -432,54 +434,64 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     final currentSig = computeNv21Signature(nv21, camImage.width, camImage.height);
     if (_pinnedCloudSig != null) {
       final moved = frameSignatureDiff(currentSig, _pinnedCloudSig);
-      if (moved >= 20.0) {
+      if (moved >= 14.0) {
         _pinnedCloudSig = null;
       }
     }
 
-    // 1. Native on-device ML Kit tracking when not pinned to detailed Cloud boxes (and disabled in Study mode)
-    if (_pinnedCloudSig == null && _domain != ScanDomain.study) {
-      final localItems = await _visionService.processCameraFrame(
-        nv21Bytes: nv21,
-        width: camImage.width,
-        height: camImage.height,
-        rotation: rotation,
-        isFrontCamera: camDesc.lensDirection == CameraLensDirection.front,
-      );
-      if (localItems != null &&
-          localItems.isNotEmpty &&
-          mounted &&
-          _liveRunning &&
-          _pinnedCloudSig == null) {
-        setState(() {
-          _sourceSize = uprightSize;
-          _resultMode = 'realtime';
-          _resultModel = 'Nhận diện tức thì';
-          _overlayStatusText = 'Nhận diện tức thì • ${localItems.length} đối tượng';
-          _result = ScanAnalysisResult(
-            detectedDomain: 'Nhận diện tức thì',
-            objectName: localItems.first.objectName,
-            category: localItems.first.category,
-            confidence: localItems.first.confidence,
-            summary: localItems.map((it) => '#${it.index} ${it.objectName}').join(' • '),
-            extractedText: '',
-            uses: localItems.first.uses,
-            howToUse: '',
-            proInsights: '',
-            safetyNotes: '',
-            followUpTip: '',
-            items: localItems,
-          );
-          _selectedIndex = 0;
-        });
+    // 1. Native on-device ML Kit tracking (~8fps throttled) when not pinned to Cloud boxes
+    final now = DateTime.now();
+    if (_pinnedCloudSig == null &&
+        _domain != ScanDomain.study &&
+        !_mlKitInFlight &&
+        now.difference(_lastMlKitAt).inMilliseconds >= 120) {
+      _mlKitInFlight = true;
+      _lastMlKitAt = now;
+      try {
+        final localItems = await _visionService.processCameraFrame(
+          nv21Bytes: nv21,
+          width: camImage.width,
+          height: camImage.height,
+          rotation: rotation,
+          isFrontCamera: camDesc.lensDirection == CameraLensDirection.front,
+        );
+        if (localItems != null &&
+            localItems.isNotEmpty &&
+            mounted &&
+            _liveRunning &&
+            _pinnedCloudSig == null) {
+          setState(() {
+            _sourceSize = uprightSize;
+            _resultMode = 'realtime';
+            _resultModel = 'Nhận diện tức thì';
+            _overlayStatusText = 'Nhận diện tức thì • ${localItems.length} đối tượng';
+            _result = ScanAnalysisResult(
+              detectedDomain: 'Nhận diện tức thì',
+              objectName: localItems.first.objectName,
+              category: localItems.first.category,
+              confidence: localItems.first.confidence,
+              summary: localItems.map((it) => '#${it.index} ${it.objectName}').join(' • '),
+              extractedText: '',
+              uses: localItems.first.uses,
+              howToUse: '',
+              proInsights: '',
+              safetyNotes: '',
+              followUpTip: '',
+              items: localItems,
+            );
+            _selectedIndex = 0;
+          });
+        }
+      } finally {
+        _mlKitInFlight = false;
       }
     }
 
     // 2. Periodically sync rich Gemini vision analysis in background isolate
     final diff = frameSignatureDiff(currentSig, _lastLiveSig);
-    final elapsedMs = DateTime.now().difference(_lastLiveScanAt).inMilliseconds;
+    final elapsedMs = now.difference(_lastLiveScanAt).inMilliseconds;
     final shouldCallCloud =
-        !_cloudInFlight && (_lastLiveSig == null || diff >= 9.0 || elapsedMs >= 15000);
+        !_cloudInFlight && (_lastLiveSig == null || diff >= 7.5 || elapsedMs >= 6500);
     if (!shouldCallCloud) return;
 
     _cloudInFlight = true;
@@ -497,8 +509,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           height: camImage.height,
           rotationDegrees: rotDeg,
           mirrorHorizontal: camDesc.lensDirection == CameraLensDirection.front,
-          maxDim: isStudy ? 960 : 860,
-          quality: isStudy ? 84 : 80,
+          maxDim: isStudy ? 880 : 640,
+          quality: isStudy ? 78 : 68,
         ),
       );
       if (!_liveRunning || !mounted) return;
