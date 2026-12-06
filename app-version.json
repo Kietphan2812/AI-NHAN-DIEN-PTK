@@ -1,7 +1,7 @@
 {
-  "versionCode": 8,
-  "versionName": "1.0.7",
+  "versionCode": 9,
+  "versionName": "1.0.8",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Sửa lỗi tự thoát app sau 3 giây khi bật Kêu PTK bằng model Sherpa-ONNX 2025-12-20 ổn định.",
+  "releaseNotes": "Nâng cấp Học tập khoa học: nhãn chấm bài gọn không che đề, bảng điểm, công thức, lời giải từng bước, vẽ đồ thị hàm số, biểu đồ thống kê, phân bố chuẩn, hình học & cây xác suất.",
   "forceUpdate": false
 }
