@@ -12,11 +12,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/scan_models.dart';
 import '../services/api_client.dart';
+import '../services/app_update_service.dart';
 import '../services/native_vision_service.dart';
 import '../utils/image_utils.dart';
 import '../widgets/overlay_boxes.dart';
 import '../widgets/result_bottom_sheet.dart';
 import '../widgets/settings_dialog.dart';
+import '../widgets/update_dialog.dart';
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -35,6 +37,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   static const String _prefHistory = 'omni_scan_history';
 
   final ScannerApiClient _apiClient = ScannerApiClient();
+  final AppUpdateService _updateService = AppUpdateService();
   final NativeVisionService _visionService = NativeVisionService();
   final ImagePicker _picker = ImagePicker();
   final FlutterTts _tts = FlutterTts();
@@ -88,7 +91,34 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Future<void> _initAll() async {
     await _loadPreferences();
     _checkHealth();
+    _checkAppUpdate(silent: true);
     await _initCameras();
+  }
+
+  Future<void> _checkAppUpdate({required bool silent}) async {
+    try {
+      final check = await _updateService.checkForUpdate(_settings.serverUrl);
+      if (!mounted) return;
+      if (check.hasUpdate) {
+        await showAppUpdateDialog(
+          context,
+          check,
+          updateService: _updateService,
+        );
+      } else if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Bạn đang dùng bản mới nhất (v${check.currentVersionName}).',
+            ),
+          ),
+        );
+      }
+    } catch (err) {
+      if (!silent && mounted) {
+        _showError('Không kiểm tra được cập nhật: ${err.toString().replaceFirst('Exception: ', '')}');
+      }
+    }
   }
 
   @override
@@ -637,7 +667,10 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Future<void> _openSettings() async {
     final updated = await showDialog<AppSettings>(
       context: context,
-      builder: (_) => SettingsDialog(initialSettings: _settings),
+      builder: (_) => SettingsDialog(
+        initialSettings: _settings,
+        onCheckUpdate: () => _checkAppUpdate(silent: false),
+      ),
     );
     if (updated != null) {
       await _saveSettings(updated);

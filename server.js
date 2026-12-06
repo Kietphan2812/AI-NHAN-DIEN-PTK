@@ -902,6 +902,42 @@ function createAppServer() {
       return;
     }
 
+    if (req.method === 'GET' && urlPath === '/api/app-version') {
+      let fileMeta = {};
+      const versionFile = path.join(__dirname, 'app-version.json');
+      if (fs.existsSync(versionFile)) {
+        try {
+          fileMeta = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+        } catch {
+          fileMeta = {};
+        }
+      }
+      const envCode = Number.parseInt(process.env.APP_LATEST_VERSION_CODE || '', 10);
+      const versionCode = Number.isFinite(envCode) && envCode > 0
+        ? envCode
+        : (Number.isFinite(Number(fileMeta.versionCode)) ? Number(fileMeta.versionCode) : 1);
+      const versionName = (process.env.APP_LATEST_VERSION_NAME || fileMeta.versionName || '1.0.0').toString();
+      const apkUrl = (
+        process.env.APP_LATEST_APK_URL ||
+        fileMeta.apkUrl ||
+        'https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk'
+      ).toString();
+      const releaseNotes = (process.env.APP_LATEST_RELEASE_NOTES || fileMeta.releaseNotes || '').toString();
+      const forceUpdate = process.env.APP_FORCE_UPDATE !== undefined
+        ? process.env.APP_FORCE_UPDATE === 'true'
+        : Boolean(fileMeta.forceUpdate);
+
+      sendJson(res, 200, {
+        ok: true,
+        versionCode,
+        versionName,
+        apkUrl,
+        releaseNotes,
+        forceUpdate,
+      });
+      return;
+    }
+
     if (req.method === 'POST' && urlPath === '/api/analyze') {
       try {
         const body = await readJsonBody(req);

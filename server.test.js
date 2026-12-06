@@ -31,6 +31,19 @@ test('GET /api/health returns service status and default model', async () => {
   });
 });
 
+test('GET /api/app-version returns latest mobile release metadata', async () => {
+  await withServer(async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/app-version`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(typeof body.versionCode, 'number');
+    assert.ok(body.versionCode >= 1);
+    assert.ok(body.versionName);
+    assert.match(body.apkUrl, /^https?:\/\//);
+  });
+});
+
 test('GET / serves index.html and static assets including root with query params', async () => {
   await withServer(async (baseUrl) => {
     const htmlRes = await fetch(`${baseUrl}/`);

@@ -6,9 +6,11 @@ class SettingsDialog extends StatefulWidget {
   const SettingsDialog({
     super.key,
     required this.initialSettings,
+    this.onCheckUpdate,
   });
 
   final AppSettings initialSettings;
+  final VoidCallback? onCheckUpdate;
 
   @override
   State<SettingsDialog> createState() => _SettingsDialogState();
@@ -98,6 +100,29 @@ class _SettingsDialogState extends State<SettingsDialog> {
               ),
               onChanged: (v) => setState(() => _demoMode = v),
             ),
+            if (widget.onCheckUpdate != null) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF34D399),
+                    side: BorderSide(color: const Color(0xFF10B981).withValues(alpha: 0.45)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    widget.onCheckUpdate?.call();
+                  },
+                  icon: const Icon(Icons.system_update_rounded, size: 18),
+                  label: const Text(
+                    'Kiểm tra cập nhật ứng dụng',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

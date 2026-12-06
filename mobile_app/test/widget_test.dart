@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_omni_scanner/models/scan_models.dart';
 import 'package:ai_omni_scanner/screens/scanner_screen.dart';
+import 'package:ai_omni_scanner/services/app_update_service.dart';
 import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
 
 void main() {
@@ -125,5 +126,29 @@ void main() {
     expect(find.text('Chụp & Quét'), findsOneWidget);
     expect(find.text('Tự động'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('AppUpdateCheckResult detects newer versionCode cleanly', () {
+    final latest = AppVersionInfo.fromJson({
+      'versionCode': 3,
+      'versionName': '1.0.2',
+      'apkUrl': 'https://example.com/app-release.apk',
+      'releaseNotes': 'Sửa lỗi và cải thiện tốc độ',
+      'forceUpdate': false,
+    });
+
+    final updateAvailable = AppUpdateCheckResult(
+      currentVersionCode: 2,
+      currentVersionName: '1.0.1',
+      latest: latest,
+    );
+    expect(updateAvailable.hasUpdate, isTrue);
+
+    final upToDate = AppUpdateCheckResult(
+      currentVersionCode: 3,
+      currentVersionName: '1.0.2',
+      latest: latest,
+    );
+    expect(upToDate.hasUpdate, isFalse);
   });
 }

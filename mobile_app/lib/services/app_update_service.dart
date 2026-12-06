@@ -1,0 +1,144 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+import 'package:open_filex/open_filex.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../models/scan_models.dart';
+
+class AppVersionInfo {
+  const AppVersionInfo({
+    required this.versionCode,
+    required this.versionName,
+    required this.apkUrl,
+    required this.releaseNotes,
+    required this.forceUpdate,
+  });
+
+  final int versionCode;
+  final String versionName;
+  final String apkUrl;
+  final String releaseNotes;
+  final bool forceUpdate;
+
+  factory AppVersionInfo.fromJson(Map<String, dynamic> json) {
+    final rawCode = json['versionCode'];
+    final parsedCode = rawCode is num
+        ? rawCode.toInt()
+        : int.tryParse(rawCode?.toString() ?? '') ?? 1;
+    return AppVersionInfo(
+      versionCode: parsedCode,
+      versionName: (json['versionName'] ?? '1.0.0').toString(),
+      apkUrl: (json['apkUrl'] ?? '').toString().trim(),
+      releaseNotes: (json['releaseNotes'] ?? '').toString().trim(),
+      forceUpdate: json['forceUpdate'] == true,
+    );
+  }
+}
+
+class AppUpdateCheckResult {
+  const AppUpdateCheckResult({
+    required this.currentVersionCode,
+    required this.currentVersionName,
+    required this.latest,
+  });
+
+  final int currentVersionCode;
+  final String currentVersionName;
+  final AppVersionInfo latest;
+
+  bool get hasUpdate =>
+      latest.versionCode > currentVersionCode && latest.apkUrl.isNotEmpty;
+}
+
+class AppUpdateService {
+  AppUpdateService({http.Client? httpClient}) : _http = httpClient ?? http.Client();
+
+  final http.Client _http;
+
+  String _normalizeBaseUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return AppSettings.defaultServerUrl;
+    return trimmed.endsWith('/') ? trimmed.substring(0, trimmed.length - 1) : trimmed;
+  }
+
+  Future<AppUpdateCheckResult> checkForUpdate(String serverUrl) async {
+    final pkg = await PackageInfo.fromPlatform();
+    final currentCode = int.tryParse(pkg.buildNumber) ?? 1;
+    final currentName = pkg.version.isEmpty ? '1.0.0' : pkg.version;
+
+    final baseUrl = _normalizeBaseUrl(serverUrl);
+    final res = await _http
+        .get(Uri.parse('$baseUrl/api/app-version'))
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      throw Exception('Máy chủ trả về HTTP ${res.statusCode}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (data['ok'] != true) {
+      throw Exception((data['error'] ?? 'Không đọc được thông tin phiên bản.').toString());
+    }
+
+    return AppUpdateCheckResult(
+      currentVersionCode: currentCode,
+      currentVersionName: currentName,
+      latest: AppVersionInfo.fromJson(data),
+    );
+  }
+
+  Future<void> downloadAndInstallApk(
+    String apkUrl, {
+    required void Function(double progress, int receivedBytes, int totalBytes) onProgress,
+  }) async {
+    final uri = Uri.tryParse(apkUrl.trim());
+    if (uri == null || !uri.hasScheme) {
+      throw Exception('Đường dẫn tải APK không hợp lệ.');
+    }
+
+    final tempDir = await getTemporaryDirectory();
+    final apkFile = File('${tempDir.path}/ai_omni_update.apk');
+    if (await apkFile.exists()) {
+      await apkFile.delete();
+    }
+
+    final request = http.Request('GET', uri);
+    final streamed = await _http.send(request).timeout(const Duration(seconds: 30));
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      throw Exception('Không tải được file APK (HTTP ${streamed.statusCode}).');
+    }
+
+    final totalBytes = streamed.contentLength ?? 0;
+    int receivedBytes = 0;
+    final sink = apkFile.openWrite();
+
+    try {
+      await for (final chunk in streamed.stream) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        final progress = totalBytes > 0
+            ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
+            : 0.0;
+        onProgress(progress, receivedBytes, totalBytes);
+      }
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+
+    final openResult = await OpenFilex.open(
+      apkFile.path,
+      type: 'application/vnd.android.package-archive',
+    );
+    if (openResult.type != ResultType.done) {
+      throw Exception(
+        openResult.message.isNotEmpty
+            ? openResult.message
+            : 'Không thể mở trình cài đặt APK trên thiết bị.',
+      );
+    }
+  }
+}
