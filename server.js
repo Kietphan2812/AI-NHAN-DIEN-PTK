@@ -267,9 +267,10 @@ Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / chỗ trốn
   if (liveMode) {
     return `Bạn là AI thị giác đa lĩnh vực (${domainHint}) đang quét Live trực tiếp.
 Nếu ảnh có thanh trạng thái hoặc nút bấm điện thoại, bỏ qua các nút UI và nền tường/sàn trống; chỉ tập trung vào mọi đồ vật thật bên trong cảnh.
-Bước 1 — Điền mảng "sceneInventory": quét kỹ đủ 4 vùng (Tường/Trần: đèn, tranh, lịch, rèm, cửa; Trái/Giữa: bàn ghế, tủ, cột, thùng, bình nước, cây; Phải/Sau: vật nằm xa; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách, bút, đồ dùng...) và liệt kê TÊN TẤT CẢ vật thể nhìn thấy được (tối đa 16 món, KHÔNG được dừng sớm ở 3–4 món).
+BẮT BUỘC 100% THUẦN TIẾNG VIỆT: mọi tên đối tượng ("objectName"), danh mục ("category"), mô tả ("shortUse"), công dụng ("uses") và tóm tắt ("summary") PHẢI viết 100% bằng tiếng Việt tự nhiên (VD: viết "Máy tính xách tay", "Quạt bàn", "Sổ tay"; TUYỆT ĐỐI KHÔNG dùng từ tiếng Anh hoặc chêm tiếng Anh trong ngoặc đơn).
+Bước 1 — Điền mảng "sceneInventory": quét kỹ đủ 4 vùng (Tường/Trần: đèn, tranh, lịch, rèm, cửa; Trái/Giữa: bàn ghế, tủ, cột, thùng, bình nước, cây; Phải/Sau: vật nằm xa; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách, bút, đồ dùng...) và liệt kê TÊN TIẾNG VIỆT TẤT CẢ vật thể nhìn thấy được (tối đa 16 món, KHÔNG được dừng sớm ở 3–4 món).
 Bước 2 — Với MỖI tên trong "sceneInventory", tạo đúng 1 phần tử tương ứng trong "items" kèm "box_2d": [ymin, xmin, ymax, xmax] (0-1000 bám sát vật thể, ymin < ymax, xmin < xmax), "shortUse" 1 câu ngắn và "uses" gồm 1–2 công dụng chi tiết ngắn gọn bằng tiếng Việt.
-Bước 3 — Điền "summary" tóm tắt ngắn gọn sau khi xong "items".${extra}`;
+Bước 3 — Điền "summary" tóm tắt ngắn gọn bằng tiếng Việt sau khi xong "items".${extra}`;
   }
 
   const detailRule = fastMode
@@ -278,17 +279,18 @@ Bước 3 — Điền "summary" tóm tắt ngắn gọn sau khi xong "items".${e
 
   return `Bạn là chuyên gia AI thị giác máy tính siêu tỉ mỉ chuyên kiểm kê toàn bộ mọi đối tượng trong ảnh (${domainHint}).
 Nếu ảnh có giao diện nút bấm/thanh pin điện thoại (ảnh chụp màn hình), hãy bỏ qua các nút UI đó và chỉ quét khung cảnh thực tế bên trong.
+BẮT BUỘC 100% THUẦN TIẾNG VIỆT: toàn bộ tên đối tượng ("objectName"), danh mục ("category"), mô tả ("shortUse"), công dụng ("uses"), hướng dẫn ("howToUse") và tóm tắt ("summary") PHẢI viết hoàn toàn bằng tiếng Việt tự nhiên (VD: viết "Máy tính xách tay", "Bộ chuyển đổi mạng", "Cốc nước"; TUYỆT ĐỐI KHÔNG chêm tiếng Anh hay mở ngoặc dịch tiếng Anh kiểu "Bàn phím (Keyboard)"). Ngoại lệ duy nhất là khi trích chữ gốc trên nhãn sản phẩm hoặc bài tập ngoại ngữ trong "extractedText".
 
 Bước 1 — Điền mảng "sceneInventory":
-Quét có hệ thống từ TRÊN XUỐNG DƯỚI, từ TRÁI SANG PHẢI qua 4 vùng (Trần/Tường: đèn, rèm, tranh, lịch, đồng hồ, cửa; Trái/Giữa: bàn ghế, tủ, tượng/cột gỗ, thùng, bình nước, cây cối; Phải/Phía sau: đồ vật nằm xa hoặc khuất một phần; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách vở, bút, đồ dùng nhỏ...) và liệt kê TÊN TẤT CẢ mọi đồ vật/nội dung nhìn thấy được (tối đa 25 mục, TUYỆT ĐỐI KHÔNG BỎ SÓT món nào dù nhỏ hay ở rìa ảnh).
+Quét có hệ thống từ TRÊN XUỐNG DƯỚI, từ TRÁI SANG PHẢI qua 4 vùng (Trần/Tường: đèn, rèm, tranh, lịch, đồng hồ, cửa; Trái/Giữa: bàn ghế, tủ, tượng/cột gỗ, thùng, bình nước, cây cối; Phải/Phía sau: đồ vật nằm xa hoặc khuất một phần; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách vở, bút, đồ dùng nhỏ...) và liệt kê TÊN TIẾNG VIỆT TẤT CẢ mọi đồ vật/nội dung nhìn thấy được (tối đa 25 mục, TUYỆT ĐỐI KHÔNG BỎ SÓT món nào dù nhỏ hay ở rìa ảnh).
 
 Bước 2 — Điền mảng "items":
 Với MỖI tên đã liệt kê trong "sceneInventory", bắt buộc tạo đúng 1 phần tử tương ứng trong "items" (đầy đủ 1:1 theo thứ tự, KHÔNG được cắt bớt chỉ còn 3–4 món) kèm "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám sát vật thể đó, ymin < ymax, xmin < xmax). ${detailRule}
-- Nếu trong ảnh có bài tập, công thức, code hoặc văn bản: đọc chữ vào "extractedText", tóm tắt vào "shortUse", nêu cách giải/sửa vào "howToUse" và "proInsights".
+- Nếu trong ảnh có bài tập, công thức, code hoặc văn bản: đọc chữ vào "extractedText", tóm tắt bằng tiếng Việt vào "shortUse", nêu cách giải/sửa bằng tiếng Việt vào "howToUse" và "proInsights".
 - "followUpTip": để chuỗi rỗng nếu ảnh rõ; chỉ điền nếu ảnh mờ/thiếu sáng.
 - Chỉ trả về items là [] nếu ảnh hoàn toàn trống trơn.
 
-Bước 3 — Điền "summary" tóm tắt ngắn gọn bức ảnh sau khi đã liệt kê xong toàn bộ "items".${extra}`;
+Bước 3 — Điền "summary" tóm tắt ngắn gọn bằng tiếng Việt sau khi đã liệt kê xong toàn bộ "items".${extra}`;
 }
 
 function normalizeBox2d(rawBox) {

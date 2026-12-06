@@ -1286,7 +1286,7 @@ function startRealtimeContourLoop() {
       items,
     };
 
-    renderResult(realtimeResult, { mode: 'realtime', model: 'Edge AI tức thì' }, { boxesOnly: true });
+    renderResult(realtimeResult, { mode: 'realtime', model: 'Nhận diện tức thì' }, { boxesOnly: true });
     updateOverlaySummary(
       realtimeResult,
       `Tức thì 20fps • ${items.length} đối tượng`,
