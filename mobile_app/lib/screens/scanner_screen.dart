@@ -862,48 +862,62 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
-                          width: 8,
-                          height: 8,
+                          width: 7,
+                          height: 7,
                           decoration: BoxDecoration(color: readyColor, shape: BoxShape.circle),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         const Text(
                           'AI Omni',
                           style: TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w700,
-                            fontSize: 12.5,
+                            fontSize: 11.5,
                           ),
                         ),
-                        const SizedBox(width: 5),
+                        const SizedBox(width: 4),
                         Text(
                           statusLabel,
-                          style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 11),
+                          style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 10.5),
                         ),
                       ],
                     ),
                   ),
-                  const Spacer(),
-                  if (_zoomSteps.length > 1) ...[
-                    _GlassBtn(
-                      label: '${_zoomSteps[_zoomStepIdx].toStringAsFixed(_zoomSteps[_zoomStepIdx] % 1 == 0 ? 0 : 1)}x',
-                      onTap: _cycleZoom,
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_zoomSteps.length > 1) ...[
+                              _GlassBtn(
+                                label:
+                                    '${_zoomSteps[_zoomStepIdx].toStringAsFixed(_zoomSteps[_zoomStepIdx] % 1 == 0 ? 0 : 1)}x',
+                                onTap: _cycleZoom,
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            _GlassBtn(
+                              label: _torchOn ? 'Tắt Flash' : 'Flash',
+                              highlighted: _torchOn,
+                              onTap: _toggleTorch,
+                            ),
+                            const SizedBox(width: 4),
+                            if (_cameras.length > 1) ...[
+                              _GlassBtn(label: 'Đổi Cam', onTap: _switchCamera),
+                              const SizedBox(width: 4),
+                            ],
+                            _GlassBtn(label: 'Ảnh', onTap: _pickGalleryImage),
+                            const SizedBox(width: 4),
+                            _GlassBtn(label: 'Cài đặt', onTap: _openSettings),
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 5),
-                  ],
-                  _GlassBtn(
-                    label: _torchOn ? 'Tắt Flash' : 'Flash',
-                    highlighted: _torchOn,
-                    onTap: _toggleTorch,
                   ),
-                  const SizedBox(width: 5),
-                  if (_cameras.length > 1) ...[
-                    _GlassBtn(label: 'Đổi Cam', onTap: _switchCamera),
-                    const SizedBox(width: 5),
-                  ],
-                  _GlassBtn(label: 'Ảnh', onTap: _pickGalleryImage),
-                  const SizedBox(width: 5),
-                  _GlassBtn(label: 'Cài đặt', onTap: _openSettings),
                 ],
               ),
             ),
@@ -946,6 +960,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                   Row(
                     children: [
                       Expanded(
+                        flex: 10,
                         child: _ActionButton(
                           label: _liveRunning ? 'Dừng Live' : 'Quét Live',
                           borderColor: _liveRunning
@@ -957,7 +972,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                           onTap: _toggleLiveScan,
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       Expanded(
                         flex: 12,
                         child: _ActionButton(
@@ -968,8 +983,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                         ),
                       ),
                       if (_capturedPhoto != null) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         Expanded(
+                          flex: 9,
                           child: _ActionButton(
                             label: 'Quay lại',
                             borderColor: const Color(0x45FFFFFF),
@@ -978,8 +994,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                           ),
                         ),
                       ],
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 5),
                       Expanded(
+                        flex: 11,
                         child: _ActionButton(
                           label: _domain.shortLabel,
                           countBadge: items.isNotEmpty ? items.length : null,
@@ -1165,7 +1182,7 @@ class _GlassPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
         color: const Color(0x38000000),
         borderRadius: BorderRadius.circular(999),
@@ -1189,7 +1206,7 @@ class _GlassBtn extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 5.5),
         decoration: BoxDecoration(
           color: highlighted ? const Color(0x45F59E0B) : const Color(0x38000000),
           borderRadius: BorderRadius.circular(999),
@@ -1201,7 +1218,7 @@ class _GlassBtn extends StatelessWidget {
           label,
           style: const TextStyle(
             color: Colors.white,
-            fontSize: 11.5,
+            fontSize: 11,
             fontWeight: FontWeight.w700,
           ),
         ),
@@ -1231,47 +1248,47 @@ class _ActionButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 11),
         decoration: BoxDecoration(
           color: bgColor,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: borderColor, width: 1.3),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
                 label,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 12.8,
+                  fontSize: 12.2,
                   fontWeight: FontWeight.w700,
                 ),
               ),
-            ),
-            if (countBadge != null && countBadge! > 0) ...[
-              const SizedBox(width: 5),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: const Color(0xD910B981),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '$countBadge',
-                  style: const TextStyle(
-                    color: Color(0xFF032217),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
+              if (countBadge != null && countBadge! > 0) ...[
+                const SizedBox(width: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD910B981),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$countBadge',
+                    style: const TextStyle(
+                      color: Color(0xFF032217),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

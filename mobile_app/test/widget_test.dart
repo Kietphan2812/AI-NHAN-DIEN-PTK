@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_omni_scanner/models/scan_models.dart';
+import 'package:ai_omni_scanner/screens/scanner_screen.dart';
 import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
 
 void main() {
@@ -100,5 +101,29 @@ void main() {
 
     expect(find.textContaining('Câu 1 ✓ ĐÚNG: x = 4'), findsOneWidget);
     expect(find.textContaining('Câu 2 ✗ SAI: "FeCl"'), findsOneWidget);
+  });
+
+  testWidgets('ScannerScreen renders all top and bottom HUD buttons without overflow on 360px phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: ScannerScreen(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('Flash'), findsOneWidget);
+    expect(find.text('Ảnh'), findsOneWidget);
+    expect(find.text('Cài đặt'), findsOneWidget);
+    expect(find.text('Quét Live'), findsOneWidget);
+    expect(find.text('Chụp & Quét'), findsOneWidget);
+    expect(find.text('Tự động'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
