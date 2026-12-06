@@ -64,6 +64,26 @@ const List<Color> kBoxPalette = [
   Color(0xFF4ADE80),
 ];
 
+class SolutionStep {
+  const SolutionStep({required this.title, required this.detail});
+
+  final String title;
+  final String detail;
+
+  factory SolutionStep.fromJson(Map<String, dynamic> json, int fallbackIndex) {
+    final t = (json['title'] ?? '').toString().trim();
+    return SolutionStep(
+      title: t.isNotEmpty ? t : 'Bước $fallbackIndex',
+      detail: (json['detail'] ?? '').toString().trim(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'detail': detail,
+      };
+}
+
 class DetectedObjectItem {
   const DetectedObjectItem({
     required this.index,
@@ -79,6 +99,9 @@ class DetectedObjectItem {
     required this.extractedText,
     required this.shortUse,
     required this.uses,
+    this.formulas = const [],
+    this.solutionSteps = const [],
+    this.studyVisual,
     required this.howToUse,
     required this.proInsights,
     required this.safetyNotes,
@@ -98,6 +121,9 @@ class DetectedObjectItem {
   final String extractedText;
   final String shortUse;
   final List<String> uses;
+  final List<String> formulas;
+  final List<SolutionStep> solutionSteps;
+  final Map<String, dynamic>? studyVisual;
   final String howToUse;
   final String proInsights;
   final String safetyNotes;
@@ -119,6 +145,22 @@ class DetectedObjectItem {
     final usesList = rawUses is List
         ? rawUses.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
         : <String>[];
+    final rawFormulas = json['formulas'];
+    final formulasList = rawFormulas is List
+        ? rawFormulas.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
+        : <String>[];
+    final rawSteps = json['solutionSteps'];
+    final stepsList = <SolutionStep>[];
+    if (rawSteps is List) {
+      for (var i = 0; i < rawSteps.length; i++) {
+        final s = rawSteps[i];
+        if (s is Map) {
+          stepsList.add(SolutionStep.fromJson(Map<String, dynamic>.from(s), i + 1));
+        }
+      }
+    }
+    final rawVisual = json['studyVisual'];
+    final visualMap = rawVisual is Map ? Map<String, dynamic>.from(rawVisual) : null;
 
     final score = (json['confidenceScore'] as num?)?.round().clamp(1, 99) ?? 85;
     final confStr = (json['confidence'] ?? '').toString().trim();
@@ -138,6 +180,9 @@ class DetectedObjectItem {
       extractedText: (json['extractedText'] ?? '').toString().trim(),
       shortUse: (json['shortUse'] ?? (usesList.isNotEmpty ? usesList.first : '')).toString().trim(),
       uses: usesList,
+      formulas: formulasList,
+      solutionSteps: stepsList,
+      studyVisual: visualMap,
       howToUse: (json['howToUse'] ?? '').toString().trim(),
       proInsights: (json['proInsights'] ?? '').toString().trim(),
       safetyNotes: (json['safetyNotes'] ?? '').toString().trim(),
@@ -159,6 +204,9 @@ class DetectedObjectItem {
         'extractedText': extractedText,
         'shortUse': shortUse,
         'uses': uses,
+        if (formulas.isNotEmpty) 'formulas': formulas,
+        if (solutionSteps.isNotEmpty) 'solutionSteps': solutionSteps.map((e) => e.toJson()).toList(),
+        if (studyVisual != null) 'studyVisual': studyVisual,
         'howToUse': howToUse,
         'proInsights': proInsights,
         'safetyNotes': safetyNotes,
@@ -174,6 +222,9 @@ class ScanAnalysisResult {
     required this.summary,
     required this.extractedText,
     required this.uses,
+    this.formulas = const [],
+    this.solutionSteps = const [],
+    this.studyVisual,
     required this.howToUse,
     required this.proInsights,
     required this.safetyNotes,
@@ -188,6 +239,9 @@ class ScanAnalysisResult {
   final String summary;
   final String extractedText;
   final List<String> uses;
+  final List<String> formulas;
+  final List<SolutionStep> solutionSteps;
+  final Map<String, dynamic>? studyVisual;
   final String howToUse;
   final String proInsights;
   final String safetyNotes;
@@ -212,6 +266,22 @@ class ScanAnalysisResult {
     final usesList = rawUses is List
         ? rawUses.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
         : <String>[];
+    final rawFormulas = json['formulas'];
+    final formulasList = rawFormulas is List
+        ? rawFormulas.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
+        : <String>[];
+    final rawSteps = json['solutionSteps'];
+    final stepsList = <SolutionStep>[];
+    if (rawSteps is List) {
+      for (var i = 0; i < rawSteps.length; i++) {
+        final s = rawSteps[i];
+        if (s is Map) {
+          stepsList.add(SolutionStep.fromJson(Map<String, dynamic>.from(s), i + 1));
+        }
+      }
+    }
+    final rawVisual = json['studyVisual'];
+    final visualMap = rawVisual is Map ? Map<String, dynamic>.from(rawVisual) : null;
 
     return ScanAnalysisResult(
       detectedDomain: (json['detectedDomain'] ?? 'Đa lĩnh vực').toString(),
@@ -221,6 +291,9 @@ class ScanAnalysisResult {
       summary: (json['summary'] ?? '').toString(),
       extractedText: (json['extractedText'] ?? '').toString(),
       uses: usesList,
+      formulas: formulasList,
+      solutionSteps: stepsList,
+      studyVisual: visualMap,
       howToUse: (json['howToUse'] ?? '').toString(),
       proInsights: (json['proInsights'] ?? '').toString(),
       safetyNotes: (json['safetyNotes'] ?? '').toString(),
@@ -237,6 +310,9 @@ class ScanAnalysisResult {
         'summary': summary,
         'extractedText': extractedText,
         'uses': uses,
+        if (formulas.isNotEmpty) 'formulas': formulas,
+        if (solutionSteps.isNotEmpty) 'solutionSteps': solutionSteps.map((e) => e.toJson()).toList(),
+        if (studyVisual != null) 'studyVisual': studyVisual,
         'howToUse': howToUse,
         'proInsights': proInsights,
         'safetyNotes': safetyNotes,

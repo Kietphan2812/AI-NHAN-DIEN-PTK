@@ -32,6 +32,27 @@ class BoundingBoxesOverlay extends StatelessWidget {
     }
   }
 
+  String _compactAnswer(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    final mc = RegExp(r'^([A-D])(?=[.)\s:-]|$)', caseSensitive: false).firstMatch(s);
+    if (mc != null && s.length > 4) {
+      return mc.group(1)!.toUpperCase();
+    }
+    return s.length > 14 ? '${s.substring(0, 13)}…' : s;
+  }
+
+  double _overlapArea(Rect candidate, List<Rect> placed) {
+    var area = 0.0;
+    for (final prev in placed) {
+      final inter = candidate.intersect(prev);
+      if (inter.width > 0 && inter.height > 0) {
+        area += inter.width * inter.height;
+      }
+    }
+    return area;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty || sourceSize == null || sourceSize!.isEmpty) {
@@ -45,7 +66,7 @@ class BoundingBoxesOverlay extends StatelessWidget {
 
         final safeTop = MediaQuery.paddingOf(context).top + 54.0;
         final maxBottom = math.max(safeTop + 40.0, viewSize.height - 150.0);
-        final denseMode = items.length >= 6;
+        final denseMode = items.length >= 5;
         final placed = <Rect>[];
         final widgets = <Widget>[];
 
@@ -78,25 +99,16 @@ class BoundingBoxesOverlay extends StatelessWidget {
                 onTap: () => onSelectItem(i),
                 child: Container(
                   decoration: BoxDecoration(
+                    color: item.isStudyGraded ? color.withValues(alpha: 0.06) : Colors.transparent,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: color,
-                      width: isSelected ? 3.2 : 2.3,
+                      color: item.isStudyGraded ? color.withValues(alpha: 0.85) : color,
+                      width: isSelected ? 2.6 : (item.isStudyGraded ? 1.6 : 2.1),
                     ),
                     boxShadow: [
-                      if (item.gradeStatus == GradeStatus.wrong)
+                      if (isSelected)
                         BoxShadow(
-                          color: const Color(0xFFEF4444).withValues(alpha: 0.32),
-                          blurRadius: 10,
-                        )
-                      else if (item.isStudyGraded)
-                        BoxShadow(
-                          color: const Color(0xFF22C55E).withValues(alpha: 0.28),
-                          blurRadius: 10,
-                        )
-                      else if (isSelected)
-                        BoxShadow(
-                          color: Colors.white.withValues(alpha: 0.5),
+                          color: Colors.white.withValues(alpha: 0.55),
                           blurRadius: 8,
                         ),
                     ],
@@ -107,30 +119,53 @@ class BoundingBoxesOverlay extends StatelessWidget {
           );
 
           final isStudy = item.isStudyGraded;
-          final estW = isStudy ? math.min(250.0, viewSize.width * 0.72) : (denseMode ? 148.0 : 172.0);
-          final estH = isStudy
-              ? (item.gradeStatus == GradeStatus.wrong && item.correctAnswer.isNotEmpty ? 46.0 : 30.0)
-              : 26.0;
+          final compactTag = isStudy ? _compactStudyChipText(item, i) : '';
+          final double estW = isStudy
+              ? (compactTag.length * 7.2 + 20.0).clamp(62.0, math.min(185.0, viewSize.width * 0.48)).toDouble()
+              : (denseMode ? 148.0 : 172.0);
+          final estH = isStudy ? 22.0 : 26.0;
 
           final maxLabelX = math.max(8.0, viewSize.width - estW - 8.0);
           final maxLabelY = math.max(safeTop, maxBottom - estH);
-          var labelX = boxRect.left.clamp(8.0, maxLabelX);
-          var labelY = (boxRect.top - estH - 4 >= safeTop
-                  ? boxRect.top - estH - 4
-                  : (boxRect.bottom + 4 <= maxLabelY ? boxRect.bottom + 4 : boxRect.top + 4))
-              .clamp(safeTop, maxLabelY);
 
-          for (final prev in placed) {
-            final curr = Rect.fromLTWH(labelX, labelY, estW, estH);
-            if (curr.overlaps(prev.inflate(3))) {
-              if (prev.bottom + 4 <= maxLabelY) {
-                labelY = (prev.bottom + 4).clamp(safeTop, maxLabelY);
-              } else if (prev.right + 6 <= maxLabelX) {
-                labelX = (prev.right + 6).clamp(8.0, maxLabelX);
-              }
+          final candidates = isStudy
+              ? <Offset>[
+                  Offset(boxRect.right - estW - 4, boxRect.top + 2),
+                  Offset(boxRect.right + 4, boxRect.top + 2),
+                  Offset(boxRect.left, boxRect.top - estH - 3),
+                  Offset(boxRect.right - estW - 4, boxRect.bottom + 2),
+                  Offset(boxRect.left, boxRect.top + 2),
+                  Offset(boxRect.right - estW * 2 - 12, boxRect.top + 2),
+                ]
+              : <Offset>[
+                  Offset(
+                    boxRect.left,
+                    boxRect.top - estH - 4 >= safeTop
+                        ? boxRect.top - estH - 4
+                        : (boxRect.bottom + 4 <= maxLabelY ? boxRect.bottom + 4 : boxRect.top + 4),
+                  ),
+                  Offset(boxRect.left, boxRect.top + 4),
+                  Offset(boxRect.right - estW, boxRect.top - estH - 4),
+                  Offset(boxRect.left, boxRect.bottom + 4),
+                ];
+
+          var labelX = candidates.first.dx.clamp(8.0, maxLabelX);
+          var labelY = candidates.first.dy.clamp(safeTop, maxLabelY);
+          var bestOverlap = double.infinity;
+
+          for (final cand in candidates) {
+            final cx = cand.dx.clamp(8.0, maxLabelX);
+            final cy = cand.dy.clamp(safeTop, maxLabelY);
+            final area = _overlapArea(Rect.fromLTWH(cx, cy, estW, estH), placed);
+            if (area < bestOverlap) {
+              bestOverlap = area;
+              labelX = cx;
+              labelY = cy;
+              if (area == 0) break;
             }
           }
-          placed.add(Rect.fromLTWH(labelX, labelY, estW, estH));
+
+          placed.add(Rect.fromLTWH(labelX - 2, labelY - 2, estW + 4, estH + 4));
 
           widgets.add(
             AnimatedPositioned(
@@ -148,6 +183,7 @@ class BoundingBoxesOverlay extends StatelessWidget {
                   isSelected: isSelected,
                   denseMode: denseMode,
                   maxWidth: estW,
+                  compactStudyText: compactTag,
                 ),
               ),
             ),
@@ -157,6 +193,25 @@ class BoundingBoxesOverlay extends StatelessWidget {
         return Stack(clipBehavior: Clip.hardEdge, children: widgets);
       },
     );
+  }
+
+  String _compactStudyChipText(DetectedObjectItem item, int index) {
+    final rawQ = item.questionLabel.isNotEmpty
+        ? item.questionLabel
+        : '#${item.index > 0 ? item.index : index + 1}';
+    final qShort = rawQ.replaceFirst(RegExp(r'^Câu\s+', caseSensitive: false), '').trim();
+    if (item.gradeStatus == GradeStatus.wrong) {
+      final stu = _compactAnswer(item.studentAnswer);
+      final cor = _compactAnswer(item.correctAnswer);
+      final suffix = cor.isNotEmpty ? (stu.isNotEmpty ? '$stu→$cor' : cor) : stu;
+      return suffix.isNotEmpty ? '$qShort ✗ $suffix' : '$qShort ✗';
+    }
+    final ans = _compactAnswer(
+      item.correctAnswer.isNotEmpty
+          ? item.correctAnswer
+          : (item.studentAnswer.isNotEmpty ? item.studentAnswer : item.objectName),
+    );
+    return ans.isNotEmpty ? '$qShort ✓ $ans' : '$qShort ✓';
   }
 }
 
@@ -168,6 +223,7 @@ class _OverlayPill extends StatelessWidget {
     required this.isSelected,
     required this.denseMode,
     required this.maxWidth,
+    this.compactStudyText = '',
   });
 
   final DetectedObjectItem item;
@@ -176,85 +232,42 @@ class _OverlayPill extends StatelessWidget {
   final bool isSelected;
   final bool denseMode;
   final double maxWidth;
+  final String compactStudyText;
 
   @override
   Widget build(BuildContext context) {
     if (item.isStudyGraded) {
       final isWrong = item.gradeStatus == GradeStatus.wrong;
       final bgColor = isWrong
-          ? const Color(0xFF450A0A).withValues(alpha: 0.92)
-          : const Color(0xFF052E16).withValues(alpha: 0.90);
-      final mainColor = isWrong ? const Color(0xFFFF6B6B) : const Color(0xFF4ADE80);
-      final qPrefix = item.questionLabel.isNotEmpty
-          ? '${item.questionLabel} '
-          : '#${item.index > 0 ? item.index : index + 1} ';
-
-      final String mainLine;
-      if (isWrong) {
-        final stu = item.studentAnswer.isNotEmpty ? ': "${item.studentAnswer}"' : '';
-        mainLine = '$qPrefix✗ SAI$stu';
-      } else if (item.gradeStatus == GradeStatus.correct) {
-        final ans = item.correctAnswer.isNotEmpty
-            ? item.correctAnswer
-            : (item.studentAnswer.isNotEmpty ? item.studentAnswer : item.objectName);
-        mainLine = '$qPrefix✓ ĐÚNG: $ans';
-      } else {
-        final ans = item.correctAnswer.isNotEmpty ? item.correctAnswer : item.objectName;
-        mainLine = '$qPrefix✓ Đáp án: $ans';
-      }
+          ? const Color(0xFF450A0A).withValues(alpha: 0.84)
+          : const Color(0xFF052E16).withValues(alpha: 0.82);
+      final textColor = isWrong ? const Color(0xFFFCA5A5) : const Color(0xFF86EFAC);
 
       return ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: isWrong ? const Color(0xFFF87171) : const Color(0xFF4ADE80),
-              width: isSelected ? 1.8 : 1.1,
+              width: isSelected ? 1.8 : 1.0,
             ),
             boxShadow: const [
-              BoxShadow(color: Colors.black54, blurRadius: 8, offset: Offset(0, 2)),
+              BoxShadow(color: Colors.black45, blurRadius: 5, offset: Offset(0, 1)),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                mainLine,
-                style: TextStyle(
-                  color: mainColor,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12.2,
-                  height: 1.22,
-                ),
-              ),
-              if (isWrong && item.correctAnswer.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text.rich(
-                    TextSpan(
-                      text: '→ Đúng: ',
-                      style: const TextStyle(
-                        color: Color(0xFFF8FAFC),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      children: [
-                        TextSpan(
-                          text: item.correctAnswer,
-                          style: const TextStyle(
-                            color: Color(0xFF86EFAC),
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
+          child: Text(
+            compactStudyText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: textColor,
+              fontWeight: FontWeight.w800,
+              fontSize: 10.8,
+              height: 1.15,
+            ),
           ),
         ),
       );

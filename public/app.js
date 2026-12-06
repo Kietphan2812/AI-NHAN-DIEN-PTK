@@ -75,7 +75,26 @@ const els = {
   resMode: document.getElementById('resMode'),
   resObjectName: document.getElementById('resObjectName'),
   resSummary: document.getElementById('resSummary'),
+  studyScorecard: document.getElementById('studyScorecard'),
   studyGradeBanner: document.getElementById('studyGradeBanner'),
+  studyVisualBlock: document.getElementById('studyVisualBlock'),
+  studyVisualTitle: document.getElementById('studyVisualTitle'),
+  studyVisualSubtitle: document.getElementById('studyVisualSubtitle'),
+  studyVisualCanvas: document.getElementById('studyVisualCanvas'),
+  studyVisualLegend: document.getElementById('studyVisualLegend'),
+  zoomVisualBtn: document.getElementById('zoomVisualBtn'),
+  formulasBlock: document.getElementById('formulasBlock'),
+  resFormulas: document.getElementById('resFormulas'),
+  stepsBlock: document.getElementById('stepsBlock'),
+  resStepsList: document.getElementById('resStepsList'),
+  studyQuickPlotCard: document.getElementById('studyQuickPlotCard'),
+  quickPlotForm: document.getElementById('quickPlotForm'),
+  quickPlotInput: document.getElementById('quickPlotInput'),
+  quickPlotCanvas: document.getElementById('quickPlotCanvas'),
+  visualZoomDialog: document.getElementById('visualZoomDialog'),
+  visualZoomTitle: document.getElementById('visualZoomTitle'),
+  visualZoomBody: document.getElementById('visualZoomBody'),
+  closeVisualZoomBtn: document.getElementById('closeVisualZoomBtn'),
   detectedItemsSection: document.getElementById('detectedItemsSection'),
   detectedCountLabel: document.getElementById('detectedCountLabel'),
   detectedItemsList: document.getElementById('detectedItemsList'),
@@ -560,6 +579,17 @@ function getGradeStyleMeta(item) {
   return null;
 }
 
+function formatCompactBadgeAnswer(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  // Multiple-choice like "B. had been arranged" -> "B"
+  const mcMatch = /^([A-D])(?=[.)\s:-]|$)/i.exec(s);
+  if (mcMatch && s.length > 4) {
+    return mcMatch[1].toUpperCase();
+  }
+  return s.length > 15 ? `${s.slice(0, 14)}…` : s;
+}
+
 function renderBoundingBoxes() {
   clearBoundingBoxes();
   const result = state.lastResult;
@@ -579,7 +609,7 @@ function renderBoundingBoxes() {
 
   const placedLabels = [];
   const minLabelY = 52;
-  const denseMode = items.length >= 6;
+  const denseMode = items.length >= 5;
 
   items.forEach((item, idx) => {
     if (!Array.isArray(item.box_2d) || item.box_2d.length !== 4) return;
@@ -627,33 +657,28 @@ function renderBoundingBoxes() {
     labelBtn.style.setProperty('--box-color', color);
 
     if (gradeMeta) {
-      const qPrefix = item.questionLabel ? `${item.questionLabel} ` : `#${item.index || idx + 1} `;
+      const qShort = (item.questionLabel || `${item.index || idx + 1}`)
+        .replace(/^Câu\s+/i, '')
+        .trim();
       const mainSpan = document.createElement('span');
       mainSpan.className = 'study-badge-main';
 
       if (item.gradeStatus === 'wrong') {
-        const stu = item.studentAnswer ? `: "${item.studentAnswer}"` : '';
-        mainSpan.textContent = `${qPrefix}✗ SAI${stu}`;
+        const stu = formatCompactBadgeAnswer(item.studentAnswer);
+        const cor = formatCompactBadgeAnswer(item.correctAnswer);
+        const arrow = cor ? (stu ? `${stu}→${cor}` : cor) : stu;
+        mainSpan.textContent = arrow ? `${qShort} ✗ ${arrow}` : `${qShort} ✗`;
         labelBtn.appendChild(mainSpan);
-        if (item.correctAnswer) {
-          const subSpan = document.createElement('span');
-          subSpan.className = 'study-badge-sub';
-          subSpan.textContent = '→ Đúng: ';
-          const fixSpan = document.createElement('span');
-          fixSpan.className = 'study-badge-fix';
-          fixSpan.textContent = item.correctAnswer;
-          subSpan.appendChild(fixSpan);
-          labelBtn.appendChild(subSpan);
-        }
       } else if (item.gradeStatus === 'correct') {
-        const ans = item.correctAnswer || item.studentAnswer || item.objectName || '';
-        mainSpan.textContent = `${qPrefix}✓ ĐÚNG: ${ans}`;
+        const ans = formatCompactBadgeAnswer(item.correctAnswer || item.studentAnswer || item.objectName);
+        mainSpan.textContent = ans ? `${qShort} ✓ ${ans}` : `${qShort} ✓`;
         labelBtn.appendChild(mainSpan);
       } else {
-        const ans = item.correctAnswer || item.objectName || '';
-        mainSpan.textContent = `${qPrefix}✓ Đáp án: ${ans}`;
+        const ans = formatCompactBadgeAnswer(item.correctAnswer || item.objectName);
+        mainSpan.textContent = ans ? `${qShort} ✓ ${ans}` : `${qShort} ✓`;
         labelBtn.appendChild(mainSpan);
       }
+      labelBtn.title = `${item.questionLabel || `#${idx + 1}`}: ${item.correctAnswer || item.objectName}`;
     } else {
       const scorePart = !denseMode && item.confidenceScore ? ` ${item.confidenceScore}%` : '';
       labelBtn.textContent = `#${item.index || idx + 1} ${item.objectName}${scorePart}`;
@@ -665,72 +690,69 @@ function renderBoundingBoxes() {
     els.boxesOverlay.appendChild(labelBtn);
 
     const rect = labelBtn.getBoundingClientRect();
-    const measuredW = Math.ceil(rect.width) || (isStudy ? 210 : 140);
-    const measuredH = Math.ceil(rect.height) || (isStudy ? 44 : 24);
+    const measuredW = Math.ceil(rect.width) || (isStudy ? 96 : 140);
+    const measuredH = Math.ceil(rect.height) || 22;
     const maxSafeX = Math.max(8, containerW - measuredW - 8);
-    const maxSafeTop = Math.max(minLabelY, containerH - 125 - measuredH);
+    const maxSafeTop = Math.max(minLabelY, containerH - 128 - measuredH);
 
-    let labelX = Math.max(8, Math.min(maxSafeX, left));
-    const preferredTop =
-      top - measuredH - 4 >= minLabelY
+    // For study badges, prefer right edge / top-right corner so printed left text stays readable
+    const preferredX = isStudy
+      ? Math.max(8, Math.min(maxSafeX, right - measuredW - 4))
+      : Math.max(8, Math.min(maxSafeX, left));
+    const preferredY = isStudy
+      ? Math.max(minLabelY, Math.min(maxSafeTop, top + 2))
+      : top - measuredH - 4 >= minLabelY
         ? top - measuredH - 4
         : bottom + 4 <= maxSafeTop
           ? bottom + 4
           : top + 4;
-    let labelY = Math.max(minLabelY, Math.min(maxSafeTop, preferredTop));
 
-    const overlaps = (x, y) =>
-      placedLabels.some(
-        (prev) =>
-          x < prev.right + 4 &&
-          x + measuredW > prev.left - 4 &&
-          y < prev.bottom + 4 &&
-          y + measuredH > prev.top - 4
-      );
-
-    if (overlaps(labelX, labelY)) {
-      const candidates = [
-        [labelX, top + 4],
-        [Math.min(maxSafeX, left + Math.max(0, width - measuredW)), preferredTop],
-        [Math.min(maxSafeX, left + Math.max(0, (width - measuredW) / 2)), top + Math.max(4, (height - measuredH) / 2)],
-        [labelX, bottom + 4],
-      ];
-      let resolved = false;
-      for (const [cx, cy] of candidates) {
-        const clampedX = Math.max(8, Math.min(maxSafeX, cx));
-        const clampedY = Math.max(minLabelY, Math.min(maxSafeTop, cy));
-        if (!overlaps(clampedX, clampedY)) {
-          labelX = clampedX;
-          labelY = clampedY;
-          resolved = true;
-          break;
-        }
+    const overlapArea = (x, y) => {
+      let area = 0;
+      for (const prev of placedLabels) {
+        const ix = Math.max(0, Math.min(x + measuredW, prev.right) - Math.max(x, prev.left));
+        const iy = Math.max(0, Math.min(y + measuredH, prev.bottom) - Math.max(y, prev.top));
+        area += ix * iy;
       }
-      if (!resolved) {
-        for (const prev of placedLabels) {
-          if (
-            labelX < prev.right + 4 &&
-            labelX + measuredW > prev.left - 4 &&
-            labelY < prev.bottom + 4 &&
-            labelY + measuredH > prev.top - 4
-          ) {
-            if (prev.bottom + 4 <= maxSafeTop) {
-              labelY = prev.bottom + 4;
-            } else if (prev.right + 6 <= maxSafeX) {
-              labelX = prev.right + 6;
-            } else if (prev.left - measuredW - 6 >= 8) {
-              labelX = prev.left - measuredW - 6;
-            }
-          }
-        }
+      return area;
+    };
+
+    const candidates = isStudy
+      ? [
+          [preferredX, preferredY],
+          [Math.min(maxSafeX, right + 4), top + 2],
+          [Math.max(8, left), top - measuredH - 3],
+          [Math.max(8, right - measuredW - 4), bottom + 2],
+          [Math.max(8, left), top + 2],
+          [Math.max(8, preferredX - measuredW - 8), top + 2],
+        ]
+      : [
+          [preferredX, preferredY],
+          [preferredX, top + 4],
+          [Math.min(maxSafeX, right - measuredW), preferredY],
+          [preferredX, bottom + 4],
+        ];
+
+    let labelX = Math.max(8, Math.min(maxSafeX, preferredX));
+    let labelY = Math.max(minLabelY, Math.min(maxSafeTop, preferredY));
+    let bestArea = Infinity;
+    for (const [cx, cy] of candidates) {
+      const clampedX = Math.max(8, Math.min(maxSafeX, cx));
+      const clampedY = Math.max(minLabelY, Math.min(maxSafeTop, cy));
+      const area = overlapArea(clampedX, clampedY);
+      if (area < bestArea) {
+        bestArea = area;
+        labelX = clampedX;
+        labelY = clampedY;
+        if (area === 0) break;
       }
     }
 
     placedLabels.push({
-      left: labelX,
-      right: labelX + measuredW,
-      top: labelY,
-      bottom: labelY + measuredH,
+      left: labelX - 2,
+      right: labelX + measuredW + 2,
+      top: labelY - 2,
+      bottom: labelY + measuredH + 2,
     });
     labelBtn.style.left = `${labelX}px`;
     labelBtn.style.top = `${labelY}px`;
@@ -785,6 +807,106 @@ function renderStudyGradeBanner(item) {
   }
 }
 
+function renderStudyScorecard(result) {
+  const card = els.studyScorecard;
+  if (!card) return;
+  const items = Array.isArray(result?.items) ? result.items : [];
+  const graded = items.filter(isStudyGradedItem);
+  if (graded.length === 0) {
+    card.classList.add('hidden');
+    card.innerHTML = '';
+    return;
+  }
+  const ok = graded.filter((it) => it.gradeStatus === 'correct').length;
+  const wrong = graded.filter((it) => it.gradeStatus === 'wrong').length;
+  const solved = graded.filter((it) => it.gradeStatus === 'solved').length;
+  const checkedTotal = ok + wrong;
+  const pct = checkedTotal > 0 ? Math.round((ok / checkedTotal) * 100) : 100;
+
+  card.classList.remove('hidden');
+  card.innerHTML = '';
+
+  const topRow = document.createElement('div');
+  topRow.className = 'study-scorecard-top';
+  const leftTxt = document.createElement('span');
+  leftTxt.textContent = checkedTotal > 0
+    ? `Kết quả: ${ok} Đúng • ${wrong} Sai`
+    : `Đã giải ${solved} bài tập`;
+  const rightTxt = document.createElement('span');
+  rightTxt.style.color = checkedTotal > 0 && pct < 60 ? '#fca5a5' : '#6ee7b7';
+  rightTxt.textContent = checkedTotal > 0 ? `${pct}% (${((ok / checkedTotal) * 10).toFixed(1)}/10)` : 'Hoàn tất';
+  topRow.appendChild(leftTxt);
+  topRow.appendChild(rightTxt);
+  card.appendChild(topRow);
+
+  if (checkedTotal > 0) {
+    const bar = document.createElement('div');
+    bar.className = 'study-score-bar';
+    const fill = document.createElement('div');
+    fill.className = 'study-score-fill';
+    fill.style.width = `${pct}%`;
+    bar.appendChild(fill);
+    card.appendChild(bar);
+  }
+
+  const chips = document.createElement('div');
+  chips.className = 'study-quick-chips';
+  items.forEach((it, idx) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const cls = it.gradeStatus === 'wrong' ? ' bad' : it.isStudyGraded ? ' good' : '';
+    chip.className = `study-jump-chip${cls}${idx === state.selectedItemIndex ? ' active' : ''}`;
+    const q = (it.questionLabel || `#${idx + 1}`).replace(/^Câu\s+/i, 'C');
+    const icon = it.gradeStatus === 'wrong' ? '✗' : it.gradeStatus ? '✓' : '';
+    chip.textContent = `${q} ${icon}`.trim();
+    chip.addEventListener('click', () => selectDetectedItem(idx, true));
+    chips.appendChild(chip);
+  });
+  card.appendChild(chips);
+}
+
+function renderStudyVisualBlock(active, fallbackResult) {
+  const visual = active?.studyVisual || fallbackResult?.studyVisual || null;
+  if (!els.studyVisualBlock || !window.StudyVisual || !visual) {
+    els.studyVisualBlock?.classList.add('hidden');
+    return;
+  }
+  const svg = window.StudyVisual.renderStudyVisualSvg(visual);
+  if (!svg) {
+    els.studyVisualBlock.classList.add('hidden');
+    return;
+  }
+  els.studyVisualBlock.classList.remove('hidden');
+  els.studyVisualTitle.textContent = visual.title || 'Minh họa khoa học';
+  if (visual.subtitle) {
+    els.studyVisualSubtitle.textContent = visual.subtitle;
+    els.studyVisualSubtitle.classList.remove('hidden');
+  } else {
+    els.studyVisualSubtitle.classList.add('hidden');
+  }
+  els.studyVisualCanvas.innerHTML = svg;
+
+  if (visual.type === 'function_plot' && Array.isArray(visual.functions) && visual.functions.length > 0) {
+    els.studyVisualLegend.innerHTML = '';
+    const palette = ['#10b981', '#38bdf8', '#f59e0b', '#a855f7', '#fb7185'];
+    visual.functions.forEach((f, idx) => {
+      const pill = document.createElement('span');
+      pill.className = 'legend-pill';
+      const dot = document.createElement('span');
+      dot.className = 'legend-dot';
+      dot.style.background = f.color || palette[idx % palette.length];
+      const lbl = document.createElement('span');
+      lbl.textContent = f.label || f.expr;
+      pill.appendChild(dot);
+      pill.appendChild(lbl);
+      els.studyVisualLegend.appendChild(pill);
+    });
+    els.studyVisualLegend.classList.remove('hidden');
+  } else {
+    els.studyVisualLegend.classList.add('hidden');
+  }
+}
+
 function renderSelectedItemDetails(item, fallbackResult, meta) {
   const active = item || fallbackResult;
   els.resDomain.textContent = fallbackResult.detectedDomain || 'Đa lĩnh vực';
@@ -804,7 +926,53 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
       ? `${item.shortUse ? item.shortUse + ' — ' : ''}${fallbackResult.summary}`
       : fallbackResult.summary || active.shortUse || '';
 
+  renderStudyScorecard(fallbackResult);
   renderStudyGradeBanner(item);
+  renderStudyVisualBlock(item, fallbackResult);
+
+  if (els.studyQuickPlotCard) {
+    const showQuickPlot = state.domainMode === 'study' || Boolean(active.studyVisual);
+    els.studyQuickPlotCard.classList.toggle('hidden', !showQuickPlot);
+  }
+
+  const formulas = Array.isArray(active.formulas) && active.formulas.length > 0
+    ? active.formulas
+    : Array.isArray(fallbackResult.formulas) ? fallbackResult.formulas : [];
+  if (els.formulasBlock && formulas.length > 0) {
+    els.formulasBlock.classList.remove('hidden');
+    els.resFormulas.innerHTML = '';
+    formulas.forEach((f) => {
+      const span = document.createElement('span');
+      span.className = 'formula-chip';
+      span.textContent = f;
+      els.resFormulas.appendChild(span);
+    });
+  } else {
+    els.formulasBlock?.classList.add('hidden');
+  }
+
+  const steps = Array.isArray(active.solutionSteps) && active.solutionSteps.length > 0
+    ? active.solutionSteps
+    : Array.isArray(fallbackResult.solutionSteps) ? fallbackResult.solutionSteps : [];
+  if (els.stepsBlock && steps.length > 0) {
+    els.stepsBlock.classList.remove('hidden');
+    els.resStepsList.innerHTML = '';
+    steps.forEach((s) => {
+      const li = document.createElement('li');
+      li.className = 'solution-step-item';
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'solution-step-title';
+      titleDiv.textContent = s.title || 'Bước giải';
+      const detailDiv = document.createElement('div');
+      detailDiv.className = 'solution-step-detail';
+      detailDiv.textContent = s.detail || '';
+      li.appendChild(titleDiv);
+      if (s.detail) li.appendChild(detailDiv);
+      els.resStepsList.appendChild(li);
+    });
+  } else {
+    els.stepsBlock?.classList.add('hidden');
+  }
 
   const extracted = active.extractedText || fallbackResult.extractedText || '';
   if (extracted) {
@@ -2460,6 +2628,35 @@ function initVoiceAndPwa() {
     els.closeVoiceCardBtn.addEventListener('click', () => {
       stopSpeaking();
       els.voiceCard?.classList.add('hidden');
+    });
+  }
+  if (els.zoomVisualBtn && els.visualZoomDialog) {
+    els.zoomVisualBtn.addEventListener('click', () => {
+      els.visualZoomTitle.textContent = els.studyVisualTitle?.textContent || 'Đồ thị & Hình minh họa';
+      els.visualZoomBody.innerHTML = els.studyVisualCanvas?.innerHTML || '';
+      els.visualZoomDialog.showModal();
+    });
+  }
+  if (els.closeVisualZoomBtn && els.visualZoomDialog) {
+    els.closeVisualZoomBtn.addEventListener('click', () => els.visualZoomDialog.close());
+  }
+  if (els.quickPlotForm) {
+    els.quickPlotForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const expr = els.quickPlotInput?.value?.trim() || '';
+      if (!expr || !window.StudyVisual) return;
+      const svg = window.StudyVisual.renderStudyVisualSvg({
+        type: 'function_plot',
+        title: `Đồ thị y = ${expr}`,
+        xRange: [-6, 6],
+        yRange: [-6, 6],
+        functions: [{ expr, label: `y = ${expr}` }],
+        points: [],
+      });
+      if (svg && els.quickPlotCanvas) {
+        els.quickPlotCanvas.innerHTML = svg;
+        els.quickPlotCanvas.classList.remove('hidden');
+      }
     });
   }
 }

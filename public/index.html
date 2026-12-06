@@ -207,7 +207,32 @@
 
             <h3 id="resObjectName" class="object-title"></h3>
             <p id="resSummary" class="object-summary"></p>
+            <div id="studyScorecard" class="study-scorecard hidden"></div>
             <div id="studyGradeBanner" class="study-grade-banner hidden"></div>
+
+            <div id="studyVisualBlock" class="study-visual-card hidden">
+              <div class="study-visual-header">
+                <div>
+                  <h4 id="studyVisualTitle">Minh họa trực quan</h4>
+                  <div id="studyVisualSubtitle" class="study-visual-subtitle hidden"></div>
+                </div>
+                <button id="zoomVisualBtn" type="button" class="btn btn-glass btn-xxs">
+                  Phóng to
+                </button>
+              </div>
+              <div id="studyVisualCanvas" class="study-visual-canvas"></div>
+              <div id="studyVisualLegend" class="study-visual-legend hidden"></div>
+            </div>
+
+            <div id="formulasBlock" class="info-block hidden">
+              <h4>Công thức / Định lý áp dụng</h4>
+              <div id="resFormulas" class="formula-chips"></div>
+            </div>
+
+            <div id="stepsBlock" class="info-block hidden">
+              <h4>Lời giải từng bước khoa học</h4>
+              <ol id="resStepsList" class="solution-steps"></ol>
+            </div>
 
             <div id="detectedItemsSection" class="detected-section hidden">
               <div class="detected-header">
@@ -215,6 +240,22 @@
                 <span class="detected-hint">Chạm vào số để xem chi tiết</span>
               </div>
               <div id="detectedItemsList" class="detected-list"></div>
+            </div>
+
+            <div id="studyQuickPlotCard" class="study-quick-plot hidden">
+              <div class="study-quick-plot-header">
+                <h4>Vẽ nhanh đồ thị hàm số y = f(x)</h4>
+                <span class="detected-hint">VD: x^2 - 4*x + 3, sin(x), 1/x</span>
+              </div>
+              <form id="quickPlotForm" class="followup-form">
+                <input
+                  id="quickPlotInput"
+                  type="text"
+                  placeholder="Nhập hàm f(x), VD: x^3 - 3*x"
+                />
+                <button type="submit" class="btn btn-glass-accent btn-xs">Vẽ ngay</button>
+              </form>
+              <div id="quickPlotCanvas" class="study-visual-canvas hidden"></div>
             </div>
 
             <div id="extractedTextBlock" class="info-block hidden">
@@ -324,8 +365,17 @@
       </form>
     </dialog>
 
+    <dialog id="visualZoomDialog" class="settings-dialog visual-zoom-dialog">
+      <div class="dialog-header">
+        <h3 id="visualZoomTitle">Đồ thị &amp; Hình minh họa</h3>
+        <button type="button" id="closeVisualZoomBtn" class="btn btn-ghost btn-xs">Đóng</button>
+      </div>
+      <div id="visualZoomBody" class="study-visual-canvas zoom-large"></div>
+    </dialog>
+
     <canvas id="captureCanvas" class="hidden"></canvas>
     <script src="/realtime-vision.js"></script>
+    <script src="/study-visual.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

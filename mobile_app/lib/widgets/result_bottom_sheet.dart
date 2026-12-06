@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../models/scan_models.dart';
+import 'study_visual_card.dart';
 
 class ResultBottomSheet extends StatefulWidget {
   const ResultBottomSheet({
@@ -291,6 +292,11 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
         (active?.safetyNotes.isNotEmpty ?? false) ? active!.safetyNotes : result.safetyNotes;
 
     final gradedCount = items.where((e) => e.isStudyGraded).length;
+    final formulas = (active?.formulas.isNotEmpty ?? false) ? active!.formulas : result.formulas;
+    final steps = (active?.solutionSteps.isNotEmpty ?? false)
+        ? active!.solutionSteps
+        : result.solutionSteps;
+    final studyVisual = active?.studyVisual ?? result.studyVisual;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -339,10 +345,83 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
             style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 14),
           ),
         ],
-        if (active != null && active.isStudyGraded) ...[
+        if (gradedCount > 0) ...[
           const SizedBox(height: 12),
+          _buildStudyScorecard(items),
+        ],
+        if (active != null && active.isStudyGraded) ...[
+          const SizedBox(height: 10),
           _buildStudyGradeBanner(active),
         ],
+        if (studyVisual != null) StudyVisualCard(visual: studyVisual),
+        if (formulas.isNotEmpty)
+          _InfoBlock(
+            title: 'Công thức / Định lý áp dụng',
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: formulas
+                  .map(
+                    (f) => Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0x66064E3B),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0x7334D399)),
+                      ),
+                      child: SelectableText(
+                        f,
+                        style: const TextStyle(
+                          color: Color(0xFFA7F3D0),
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
+        if (steps.isNotEmpty)
+          _InfoBlock(
+            title: 'Lời giải từng bước khoa học',
+            child: Column(
+              children: steps
+                  .map(
+                    (st) => Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.all(10),
+                      decoration: const BoxDecoration(
+                        color: Color(0x881E293B),
+                        borderRadius: BorderRadius.all(Radius.circular(9)),
+                        border: Border(left: BorderSide(color: Color(0xFF10B981), width: 3)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            st.title,
+                            style: const TextStyle(
+                              color: Color(0xFF6EE7B7),
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.8,
+                            ),
+                          ),
+                          if (st.detail.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            SelectableText(
+                              st.detail,
+                              style: const TextStyle(color: Color(0xFFF1F5F9), fontSize: 13.2),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
         if (items.isNotEmpty) ...[
           const SizedBox(height: 14),
           Container(
@@ -559,6 +638,8 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
               style: const TextStyle(color: Color(0xFFFEF3C7), fontSize: 12.5),
             ),
           ),
+        if (widget.activeDomain == ScanDomain.study || studyVisual != null)
+          const QuickPlotCard(),
         const SizedBox(height: 16),
         const Divider(color: Color(0x4094A3B8)),
         const Text(
@@ -617,6 +698,97 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildStudyScorecard(List<DetectedObjectItem> items) {
+    final graded = items.where((e) => e.isStudyGraded).toList();
+    final ok = graded.where((e) => e.gradeStatus == GradeStatus.correct).length;
+    final wrong = graded.where((e) => e.gradeStatus == GradeStatus.wrong).length;
+    final solved = graded.where((e) => e.gradeStatus == GradeStatus.solved).length;
+    final checked = ok + wrong;
+    final pct = checked > 0 ? ((ok / checked) * 100).round() : 100;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: const Color(0xBF0F172A),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0x5938BDF8)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                checked > 0 ? 'Kết quả: $ok Đúng • $wrong Sai' : 'Đã giải $solved bài tập',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+              ),
+              Text(
+                checked > 0 ? '$pct% (${((ok / checked) * 10).toStringAsFixed(1)}/10)' : 'Hoàn tất',
+                style: TextStyle(
+                  color: checked > 0 && pct < 60 ? const Color(0xFFFCA5A5) : const Color(0xFF6EE7B7),
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+          if (checked > 0) ...[
+            const SizedBox(height: 7),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: ok / checked,
+                minHeight: 6,
+                backgroundColor: const Color(0x59EF4444),
+                valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF10B981)),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: List.generate(items.length, (idx) {
+              final it = items[idx];
+              final sel = idx == widget.selectedIndex;
+              final bad = it.gradeStatus == GradeStatus.wrong;
+              final q = (it.questionLabel.isNotEmpty ? it.questionLabel : '#${idx + 1}')
+                  .replaceFirst(RegExp(r'^Câu\s+', caseSensitive: false), 'C');
+              final icon = bad ? '✗' : (it.isStudyGraded ? '✓' : '');
+              return InkWell(
+                onTap: () => widget.onSelectItem(idx),
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: sel ? const Color(0x4710B981) : const Color(0xBF1E293B),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: sel
+                          ? Colors.white
+                          : (bad ? const Color(0xB3F87171) : const Color(0xA64ADE80)),
+                      width: sel ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Text(
+                    '$q $icon'.trim(),
+                    style: TextStyle(
+                      color: bad ? const Color(0xFFFCA5A5) : const Color(0xFF86EFAC),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ],
+      ),
     );
   }
 

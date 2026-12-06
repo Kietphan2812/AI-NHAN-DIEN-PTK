@@ -4,8 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_omni_scanner/models/scan_models.dart';
 import 'package:ai_omni_scanner/screens/scanner_screen.dart';
 import 'package:ai_omni_scanner/services/app_update_service.dart';
+import 'package:ai_omni_scanner/utils/math_expression.dart';
 import 'package:ai_omni_scanner/utils/voice_command_parser.dart';
 import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
+import 'package:ai_omni_scanner/widgets/study_visual_card.dart';
 
 void main() {
   test('ScanAnalysisResult parses multi-object and Study grading fields', () {
@@ -101,8 +103,57 @@ void main() {
       ),
     );
 
-    expect(find.textContaining('Câu 1 ✓ ĐÚNG: x = 4'), findsOneWidget);
-    expect(find.textContaining('Câu 2 ✗ SAI: "FeCl"'), findsOneWidget);
+    expect(find.textContaining('1 ✓ x = 4'), findsOneWidget);
+    expect(find.textContaining('2 ✗ FeCl→FeCl2'), findsOneWidget);
+  });
+
+  test('MathExpression safely evaluates algebraic and trig formulas', () {
+    expect(MathExpression.evaluate('2x^2 - 5x + 6', 3), equals(9.0));
+    expect((MathExpression.evaluate('y = sin(pi/2) + sqrt(16)', 0)! - 5.0).abs() < 1e-6, isTrue);
+    expect(MathExpression.evaluate('bad_fn(1)', 0), isNull);
+  });
+
+  testWidgets('StudyVisualCard paints graph and chart widgets cleanly', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                StudyVisualCard(
+                  visual: {
+                    'type': 'function_plot',
+                    'title': 'Parabol y = x² - 4x + 3',
+                    'xRange': [-1, 5],
+                    'yRange': [-2, 6],
+                    'functions': [
+                      {'expr': 'x^2 - 4*x + 3', 'label': 'y = x² - 4x + 3'},
+                    ],
+                    'points': [
+                      {'x': 2, 'y': -1, 'label': 'I(2,-1)'},
+                    ],
+                  },
+                ),
+                StudyVisualCard(
+                  visual: {
+                    'type': 'statistics_chart',
+                    'chartType': 'normal',
+                    'title': 'Phân bố chuẩn N(0,1)',
+                    'mean': 0,
+                    'stdDev': 1,
+                    'highlightFrom': -1,
+                    'highlightTo': 1,
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Parabol y = x² - 4x + 3'), findsOneWidget);
+    expect(find.text('Phân bố chuẩn N(0,1)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('ScannerScreen renders all top and bottom HUD buttons without overflow on 360px phone', (tester) async {

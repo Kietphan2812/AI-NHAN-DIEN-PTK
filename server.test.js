@@ -544,3 +544,82 @@ test('PWA manifest, service worker, and iOS/Android icons are served with proper
     }
   });
 });
+
+test('StudyVisual evaluates math expressions safely and renders SVG graphs, charts, geometry, and probability trees', () => {
+  const StudyVisual = require('./public/study-visual.js');
+
+  assert.equal(StudyVisual.evalMathExpr('2x^2 - 5x + 6', 3), 9);
+  assert.ok(Math.abs(StudyVisual.evalMathExpr('y = sin(pi/2) + sqrt(9)', 0) - 4) < 1e-9);
+  assert.ok(Number.isNaN(StudyVisual.evalMathExpr('alert(1)', 0)));
+
+  const funcSvg = StudyVisual.renderStudyVisualSvg({
+    type: 'function_plot',
+    title: 'Parabol',
+    xRange: [-2, 6],
+    yRange: [-2, 6],
+    functions: [{ expr: 'x^2 - 4*x + 3', label: 'y = x^2 - 4x + 3' }],
+    points: [{ x: 2, y: -1, label: 'I(2,-1)' }],
+    shadedArea: { funcIndex: 0, fromX: 1, toX: 3 },
+  });
+  assert.match(funcSvg, /<svg/);
+  assert.match(funcSvg, /<path d="M/);
+  assert.match(funcSvg, /I\(2,-1\)/);
+
+  const normalSvg = StudyVisual.renderStudyVisualSvg({
+    type: 'statistics_chart',
+    chartType: 'normal',
+    title: 'Phan bo chuan',
+    mean: 10,
+    stdDev: 2,
+    highlightFrom: 8,
+    highlightTo: 12,
+  });
+  assert.match(normalSvg, /<polyline/);
+
+  const geomSvg = StudyVisual.renderStudyVisualSvg({
+    type: 'geometry',
+    title: 'Tam giac vuong',
+    xRange: [-1, 5],
+    yRange: [-1, 5],
+    polygons: [{ points: [[0, 0], [4, 0], [0, 3]] }],
+    segments: [{ from: [0, 0], to: [1.44, 1.92], dashed: true, label: 'h' }],
+    rightAngles: [{ vertex: [0, 0], armA: [4, 0], armB: [0, 3] }],
+    points: [{ x: 0, y: 0, label: 'A' }],
+  });
+  assert.match(geomSvg, /<polygon/);
+  assert.match(geomSvg, /stroke-dasharray="5 4"/);
+
+  const treeSvg = StudyVisual.renderStudyVisualSvg({
+    type: 'probability_tree',
+    title: 'Cay xac suat',
+    rootLabel: 'Ω',
+    branches: [
+      { label: 'A', prob: '0.6', children: [{ label: 'B', prob: '0.5', outcome: '0.30' }] },
+      { label: 'Ā', prob: '0.4', outcome: '0.40' },
+    ],
+  });
+  assert.match(treeSvg, /0\.30/);
+});
+
+test('POST /api/analyze study demoMode returns studyVisual, formulas, and solutionSteps', async () => {
+  await withServer(async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: 'AAAA',
+        mimeType: 'image/jpeg',
+        domainMode: 'study',
+        demoMode: true,
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    const q2 = body.result.items[1];
+    assert.ok(Array.isArray(q2.formulas) && q2.formulas.length >= 2);
+    assert.ok(Array.isArray(q2.solutionSteps) && q2.solutionSteps.length >= 2);
+    assert.equal(q2.studyVisual.type, 'function_plot');
+    assert.equal(q2.studyVisual.functions[0].expr, 'x^2 - 5*x + 6');
+  });
+});

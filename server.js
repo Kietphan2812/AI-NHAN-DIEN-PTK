@@ -179,6 +179,156 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
       studyProperties.uses = { type: 'ARRAY', items: { type: 'STRING' } };
       studyProperties.proInsights = { type: 'STRING' };
       studyProperties.safetyNotes = { type: 'STRING' };
+      studyProperties.formulas = { type: 'ARRAY', items: { type: 'STRING' } };
+      studyProperties.solutionSteps = {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          required: ['title', 'detail'],
+          properties: {
+            title: { type: 'STRING' },
+            detail: { type: 'STRING' },
+          },
+        },
+      };
+      studyProperties.studyVisual = {
+        type: 'OBJECT',
+        required: ['type', 'title'],
+        properties: {
+          type: {
+            type: 'STRING',
+            enum: ['function_plot', 'statistics_chart', 'geometry', 'probability_tree'],
+          },
+          title: { type: 'STRING' },
+          subtitle: { type: 'STRING' },
+          xRange: { type: 'ARRAY', items: { type: 'NUMBER' } },
+          yRange: { type: 'ARRAY', items: { type: 'NUMBER' } },
+          functions: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['expr'],
+              properties: {
+                expr: { type: 'STRING' },
+                label: { type: 'STRING' },
+                color: { type: 'STRING' },
+              },
+            },
+          },
+          points: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['x', 'y'],
+              properties: {
+                x: { type: 'NUMBER' },
+                y: { type: 'NUMBER' },
+                label: { type: 'STRING' },
+                color: { type: 'STRING' },
+              },
+            },
+          },
+          shadedArea: {
+            type: 'OBJECT',
+            properties: {
+              funcIndex: { type: 'INTEGER' },
+              fromX: { type: 'NUMBER' },
+              toX: { type: 'NUMBER' },
+              label: { type: 'STRING' },
+            },
+          },
+          chartType: {
+            type: 'STRING',
+            enum: ['bar', 'histogram', 'line', 'pie', 'normal'],
+          },
+          labels: { type: 'ARRAY', items: { type: 'STRING' } },
+          values: { type: 'ARRAY', items: { type: 'NUMBER' } },
+          xLabel: { type: 'STRING' },
+          yLabel: { type: 'STRING' },
+          mean: { type: 'NUMBER' },
+          stdDev: { type: 'NUMBER' },
+          highlightFrom: { type: 'NUMBER' },
+          highlightTo: { type: 'NUMBER' },
+          segments: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['from', 'to'],
+              properties: {
+                from: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                to: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                dashed: { type: 'BOOLEAN' },
+                label: { type: 'STRING' },
+                color: { type: 'STRING' },
+              },
+            },
+          },
+          circles: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['cx', 'cy', 'r'],
+              properties: {
+                cx: { type: 'NUMBER' },
+                cy: { type: 'NUMBER' },
+                r: { type: 'NUMBER' },
+                dashed: { type: 'BOOLEAN' },
+                label: { type: 'STRING' },
+                color: { type: 'STRING' },
+              },
+            },
+          },
+          polygons: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['points'],
+              properties: {
+                points: { type: 'ARRAY', items: { type: 'ARRAY', items: { type: 'NUMBER' } } },
+                fill: { type: 'STRING' },
+                stroke: { type: 'STRING' },
+              },
+            },
+          },
+          rightAngles: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['vertex', 'armA', 'armB'],
+              properties: {
+                vertex: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                armA: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                armB: { type: 'ARRAY', items: { type: 'NUMBER' } },
+              },
+            },
+          },
+          rootLabel: { type: 'STRING' },
+          branches: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              required: ['label', 'prob'],
+              properties: {
+                label: { type: 'STRING' },
+                prob: { type: 'STRING' },
+                outcome: { type: 'STRING' },
+                children: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    required: ['label', 'prob'],
+                    properties: {
+                      label: { type: 'STRING' },
+                      prob: { type: 'STRING' },
+                      outcome: { type: 'STRING' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
     }
 
     return {
@@ -267,21 +417,28 @@ Tìm, giải và chấm ngay tối đa 6 câu hỏi / chỗ trống / phương t
 - BẮT BUỘC có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám khít từng câu hỏi hoặc ô đáp án đó, ymin < ymax, xmin < xmax).${extra}`;
     }
 
-    return `Bạn là giáo sư & gia sư AI xuất sắc mọi môn học từ cơ bản tới nâng cao (Toán đại số/hình học/giải tích, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, Tin học/Lập trình, Toán cao cấp).
-Bỏ qua hoàn toàn khung UI/thanh điều hướng điện thoại nếu chụp qua màn hình; đọc thật kỹ đề bài, số mũ, phân số, công thức hóa học và chữ viết tay của học sinh.
-Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / chỗ trống / bài tập khó trong ảnh. Quy tắc bắt buộc (trả lời tiếng Việt):
-- Tự kiểm tra kỹ lại phép tính, phương trình, điều kiện xác định và ngữ pháp trước khi chốt kết quả; TUYỆT ĐỐI không đoán bừa câu khó.
-- "questionLabel": nhãn câu (VD: "Câu 1", "(2)", "Bài 3").
-- "studentAnswer": ghi đúng đáp án học sinh đã khoanh/viết tay trong ảnh (để "" nếu chưa làm).
-- "correctAnswer": đáp án đúng cuối cùng, ngắn gọn và chính xác tuyệt đối.
-- "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" (học sinh làm đúng) hoặc "wrong" (học sinh làm sai kể cả sai chính tả, sai dấu, thiếu nghiệm); chỉ dùng "solved" khi đề chưa có bài làm (studentAnswer = ""); dùng "none" nếu chỉ là ghi chú tham khảo.
-- "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn đúng vị trí câu hỏi hoặc chỗ làm bài đó (ymin < ymax, xmin < xmax).
-- "extractedText": chép lại nguyên văn đề bài & dữ kiện câu đó.
-- "shortUse": nhận xét 1 câu ngay trọng tâm tại sao đúng hoặc sai.
-- "uses": 1-3 ý tóm tắt đáp án và công thức cốt lõi.
-- "howToUse": lời giải chi tiết từng bước (Bước 1 -> Bước 2 -> Kết luận), rõ ràng kể cả với bài rất khó.
-- "proInsights": kiến thức, định lý hoặc quy tắc ngữ pháp áp dụng.
-- "safetyNotes": bẫy sai thường gặp khi đi thi (điều kiện xác định, đổi đơn vị, ngoại lệ...).${extra}`;
+    return `Bạn là giáo sư & gia sư AI khoa học xuất sắc mọi môn học từ cơ bản tới đại học (Toán đại số/giải tích/hình học, Xác suất Thống kê, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, Tin học).
+Bỏ qua hoàn toàn khung UI/thanh điều hướng điện thoại nếu chụp qua màn hình; đọc thật kỹ đề bài, số mũ, phân số, công thức, bảng số liệu và chữ viết tay của học sinh.
+Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / bài tập rõ nhất trong ảnh. Quy tắc bắt buộc (trả lời tiếng Việt, trình bày khoa học bằng ký hiệu Unicode sạch đẹp như x², √, ∫, ∑, Δ, π, ≤, ≥, ±, → — KHÔNG dùng dấu $ hay cú pháp LaTeX thô):
+- Tự kiểm tra kỹ lại phép tính, phương trình, xác suất, thống kê và ngữ pháp trước khi chốt; TUYỆT ĐỐI không đoán bừa.
+- "questionLabel": nhãn gọn (VD: "Câu 1", "Bài 2").
+- "studentAnswer": ghi gọn đáp án học sinh đã khoanh/viết tay (VD: "C", "x = 2", để "" nếu chưa làm).
+- "correctAnswer": đáp án đúng ngắn gọn và chính xác (VD: "B. had been arranged", "x = 2; 3", "P = 0.35").
+- "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" hoặc "wrong"; chỉ dùng "solved" khi học sinh chưa làm; dùng "none" nếu chỉ là ghi chú.
+- "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn đúng vị trí câu hỏi đó.
+- "extractedText": chép lại nguyên văn đề bài & dữ kiện/bảng số liệu câu đó.
+- "shortUse": 1 câu tóm tắt lý do đúng/sai hoặc kết luận chính.
+- "uses": 1-3 ý tóm tắt kết quả và kết luận cốt lõi.
+- "formulas": mảng công thức/định lý mấu chốt áp dụng (VD: ["Δ = b² - 4ac", "P(A∩B) = P(A)·P(B|A)"]).
+- "solutionSteps": mảng các bước giải có cấu trúc [{ "title": "Bước 1: ...", "detail": "..." }, ...] rõ ràng, mạch lạc từng bước.
+- "howToUse": tóm tắt toàn bộ lời giải liền mạch (nếu không dùng solutionSteps hoặc bổ sung thêm).
+- "proInsights": bản chất khoa học, phương pháp giải nhanh hoặc mở rộng.
+- "safetyNotes": bẫy sai thường gặp (điều kiện xác định, quy tắc dấu, nhầm biến cố, đổi đơn vị...).
+- "studyVisual" (BẮT BUỘC tạo mỗi khi câu hỏi có hàm số, phương trình bậc 2/3, bất phương trình, tích phân, xác suất thống kê, biểu đồ hoặc hình học!):
+  * Đồ thị hàm số ("type": "function_plot"): điền "title", "subtitle", "xRange": [xmin, xmax], "yRange": [ymin, ymax], "functions": [{ "expr": "x^2 - 4*x + 3", "label": "y = x² - 4x + 3" }] (dùng biểu thức JS/toán chuẩn + - * / ^ sqrt sin cos tan abs ln log pi e với biến x), "points": [{ "x": 2, "y": -1, "label": "I(2,-1)" }], và "shadedArea": { "funcIndex": 0, "fromX": 1, "toX": 3, "label": "S" } nếu tính tích phân/diện tích.
+  * Thống kê & Xác suất phân bố ("type": "statistics_chart"): chọn "chartType" ("bar"|"histogram"|"line"|"pie"|"normal"), điền "title", "subtitle", "labels", "values", "xLabel", "yLabel"; riêng phân bố chuẩn Normal điền "mean", "stdDev", "highlightFrom", "highlightTo".
+  * Hình học phẳng / Không gian 2D chiếu ("type": "geometry"): đặt hệ tọa độ tỷ lệ chuẩn trong "xRange", "yRange", vẽ "polygons", "segments" (dùng "dashed": true cho đường khuất/đường phụ), "circles", "points" (đặt nhãn đỉnh A, B, C, O...), "rightAngles" (đánh dấu góc vuông).
+  * Cây xác suất ("type": "probability_tree"): điền "title", "rootLabel", "branches": [{ "label": "A", "prob": "0.6", "children": [{ "label": "B|A", "prob": "0.7", "outcome": "0.42" }] }].${extra}`;
   }
 
   if (liveMode) {
@@ -376,6 +533,196 @@ function normalizeGradeStatus(rawStatus, studentAnswer = '', correctAnswer = '')
   return 'none';
 }
 
+function normalizeNumPair(raw, fallback) {
+  if (!Array.isArray(raw) || raw.length < 2) return fallback;
+  const a = Number(raw[0]);
+  const b = Number(raw[1]);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return fallback;
+  return [a, b];
+}
+
+function normalizeStudyVisual(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = String(raw.type || '').trim();
+  if (!['function_plot', 'statistics_chart', 'geometry', 'probability_tree'].includes(type)) {
+    return null;
+  }
+  const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Minh họa trực quan';
+  const subtitle = typeof raw.subtitle === 'string' ? raw.subtitle.trim() : '';
+
+  if (type === 'function_plot') {
+    const functions = (Array.isArray(raw.functions) ? raw.functions : [])
+      .filter((f) => f && typeof f.expr === 'string' && f.expr.trim())
+      .slice(0, 5)
+      .map((f, i) => ({
+        expr: f.expr.trim(),
+        label: typeof f.label === 'string' && f.label.trim() ? f.label.trim() : `y${i + 1} = ${f.expr.trim()}`,
+        color: typeof f.color === 'string' && f.color.trim() ? f.color.trim() : '',
+      }));
+    if (functions.length === 0) return null;
+    const points = (Array.isArray(raw.points) ? raw.points : [])
+      .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+      .slice(0, 12)
+      .map((p) => ({
+        x: Number(p.x),
+        y: Number(p.y),
+        label: typeof p.label === 'string' ? p.label.trim() : '',
+        color: typeof p.color === 'string' ? p.color.trim() : '',
+      }));
+    let shadedArea = null;
+    if (
+      raw.shadedArea &&
+      typeof raw.shadedArea === 'object' &&
+      Number.isFinite(Number(raw.shadedArea.fromX)) &&
+      Number.isFinite(Number(raw.shadedArea.toX))
+    ) {
+      shadedArea = {
+        funcIndex: Math.max(0, Math.min(functions.length - 1, Math.round(Number(raw.shadedArea.funcIndex) || 0))),
+        fromX: Number(raw.shadedArea.fromX),
+        toX: Number(raw.shadedArea.toX),
+        label: typeof raw.shadedArea.label === 'string' ? raw.shadedArea.label.trim() : '',
+      };
+    }
+    return {
+      type,
+      title,
+      subtitle,
+      xRange: normalizeNumPair(raw.xRange, [-6, 6]),
+      yRange: normalizeNumPair(raw.yRange, [-6, 6]),
+      functions,
+      points,
+      ...(shadedArea ? { shadedArea } : {}),
+    };
+  }
+
+  if (type === 'statistics_chart') {
+    const chartType = ['bar', 'histogram', 'line', 'pie', 'normal'].includes(String(raw.chartType || '').trim())
+      ? String(raw.chartType).trim()
+      : 'bar';
+    const labels = (Array.isArray(raw.labels) ? raw.labels : []).map((l) => String(l ?? '').trim());
+    const values = (Array.isArray(raw.values) ? raw.values : []).map((v) => Number(v)).filter((v) => Number.isFinite(v));
+    if (chartType !== 'normal' && values.length === 0) return null;
+    return {
+      type,
+      chartType,
+      title,
+      subtitle,
+      labels,
+      values,
+      xLabel: typeof raw.xLabel === 'string' ? raw.xLabel.trim() : '',
+      yLabel: typeof raw.yLabel === 'string' ? raw.yLabel.trim() : '',
+      ...(Number.isFinite(Number(raw.mean)) ? { mean: Number(raw.mean) } : {}),
+      ...(Number.isFinite(Number(raw.stdDev)) && Number(raw.stdDev) > 0 ? { stdDev: Number(raw.stdDev) } : {}),
+      ...(Number.isFinite(Number(raw.highlightFrom)) ? { highlightFrom: Number(raw.highlightFrom) } : {}),
+      ...(Number.isFinite(Number(raw.highlightTo)) ? { highlightTo: Number(raw.highlightTo) } : {}),
+    };
+  }
+
+  if (type === 'geometry') {
+    const normPt = (p) =>
+      Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))
+        ? [Number(p[0]), Number(p[1])]
+        : null;
+    const segments = (Array.isArray(raw.segments) ? raw.segments : [])
+      .map((s) => {
+        const from = normPt(s?.from);
+        const to = normPt(s?.to);
+        if (!from || !to) return null;
+        return {
+          from,
+          to,
+          dashed: Boolean(s.dashed),
+          label: typeof s.label === 'string' ? s.label.trim() : '',
+          color: typeof s.color === 'string' ? s.color.trim() : '',
+        };
+      })
+      .filter(Boolean);
+    const circles = (Array.isArray(raw.circles) ? raw.circles : [])
+      .filter((c) => c && Number.isFinite(Number(c.cx)) && Number.isFinite(Number(c.cy)) && Number(c.r) > 0)
+      .map((c) => ({
+        cx: Number(c.cx),
+        cy: Number(c.cy),
+        r: Number(c.r),
+        dashed: Boolean(c.dashed),
+        label: typeof c.label === 'string' ? c.label.trim() : '',
+        color: typeof c.color === 'string' ? c.color.trim() : '',
+      }));
+    const polygons = (Array.isArray(raw.polygons) ? raw.polygons : [])
+      .map((poly) => {
+        const pts = (Array.isArray(poly?.points) ? poly.points : []).map(normPt).filter(Boolean);
+        if (pts.length < 3) return null;
+        return {
+          points: pts,
+          fill: typeof poly.fill === 'string' ? poly.fill.trim() : '',
+          stroke: typeof poly.stroke === 'string' ? poly.stroke.trim() : '',
+        };
+      })
+      .filter(Boolean);
+    const points = (Array.isArray(raw.points) ? raw.points : [])
+      .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+      .map((p) => ({
+        x: Number(p.x),
+        y: Number(p.y),
+        label: typeof p.label === 'string' ? p.label.trim() : '',
+        color: typeof p.color === 'string' ? p.color.trim() : '',
+      }));
+    const rightAngles = (Array.isArray(raw.rightAngles) ? raw.rightAngles : [])
+      .map((ra) => {
+        const vertex = normPt(ra?.vertex);
+        const armA = normPt(ra?.armA);
+        const armB = normPt(ra?.armB);
+        return vertex && armA && armB ? { vertex, armA, armB } : null;
+      })
+      .filter(Boolean);
+    if (!segments.length && !circles.length && !polygons.length && !points.length) return null;
+    return {
+      type,
+      title,
+      subtitle,
+      xRange: normalizeNumPair(raw.xRange, [-1, 10]),
+      yRange: normalizeNumPair(raw.yRange, [-1, 10]),
+      polygons,
+      segments,
+      circles,
+      points,
+      rightAngles,
+    };
+  }
+
+  // probability_tree
+  const normBranches = (arr) =>
+    (Array.isArray(arr) ? arr : [])
+      .filter((b) => b && typeof b.label === 'string' && b.label.trim())
+      .slice(0, 6)
+      .map((b) => ({
+        label: b.label.trim(),
+        prob: String(b.prob ?? '').trim(),
+        outcome: typeof b.outcome === 'string' ? b.outcome.trim() : '',
+        children: normBranches(b.children),
+      }));
+  const branches = normBranches(raw.branches);
+  if (branches.length === 0) return null;
+  return {
+    type,
+    title,
+    subtitle,
+    rootLabel: typeof raw.rootLabel === 'string' && raw.rootLabel.trim() ? raw.rootLabel.trim() : 'Ω',
+    branches,
+  };
+}
+
+function normalizeSolutionSteps(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((s) => s && (typeof s.title === 'string' || typeof s.detail === 'string'))
+    .slice(0, 12)
+    .map((s, idx) => ({
+      title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : `Bước ${idx + 1}`,
+      detail: typeof s.detail === 'string' ? s.detail.trim() : '',
+    }))
+    .filter((s) => s.detail || s.title);
+}
+
 function normalizeAnalysisPayload(parsed) {
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
   const items = rawItems
@@ -387,6 +734,11 @@ function normalizeAnalysisPayload(parsed) {
         ? Math.max(1, Math.min(99, Math.round(scoreNum)))
         : 85;
       const uses = Array.isArray(item.uses) ? item.uses.filter(Boolean) : [];
+      const formulas = Array.isArray(item.formulas)
+        ? item.formulas.map((f) => String(f ?? '').trim()).filter(Boolean)
+        : [];
+      const solutionSteps = normalizeSolutionSteps(item.solutionSteps);
+      const studyVisual = normalizeStudyVisual(item.studyVisual);
       const polygon = normalizePolygon(item.polygon);
       const box2d = normalizeBox2d(item.box_2d) || polygonToBox2d(polygon);
       const studentAnswer = cleanStudentAnswer(item.studentAnswer);
@@ -406,6 +758,9 @@ function normalizeAnalysisPayload(parsed) {
         extractedText: typeof item.extractedText === 'string' ? item.extractedText.trim() : '',
         shortUse: item.shortUse || uses[0] || '',
         uses,
+        formulas,
+        solutionSteps,
+        ...(studyVisual ? { studyVisual } : {}),
         howToUse: item.howToUse || '',
         proInsights: item.proInsights || '',
         safetyNotes: item.safetyNotes || '',
@@ -421,6 +776,9 @@ function normalizeAnalysisPayload(parsed) {
     summary: parsed.summary || (primary ? primary.shortUse : ''),
     extractedText: primary ? primary.extractedText : '',
     uses: primary ? primary.uses : Array.isArray(parsed.uses) ? parsed.uses : [],
+    formulas: primary ? primary.formulas : [],
+    solutionSteps: primary ? primary.solutionSteps : [],
+    ...(primary?.studyVisual ? { studyVisual: primary.studyVisual } : {}),
     howToUse: primary ? primary.howToUse : parsed.howToUse || '',
     proInsights: primary ? primary.proInsights : parsed.proInsights || '',
     safetyNotes: primary ? primary.safetyNotes : parsed.safetyNotes || '',
@@ -579,7 +937,25 @@ function buildDemoResult(customPrompt, domainMode = 'auto') {
           extractedText: 'x^2 - 5x + 6 = 0',
           shortUse: 'Sai vì học sinh chỉ tìm 1 nghiệm x = 2, thiếu nghiệm x = 3.',
           uses: ['Phương trình có 2 nghiệm: x = 2 và x = 3'],
-          howToUse: 'Bước 1: Phân tích x^2 - 5x + 6 = (x - 2)(x - 3) = 0. Bước 2: Suy ra x = 2 hoặc x = 3.',
+          formulas: ['Δ = b² - 4ac', 'x₁,₂ = (-b ± √Δ) / 2a'],
+          solutionSteps: [
+            { title: 'Bước 1: Xác định hệ số & biệt thức Δ', detail: 'a = 1, b = -5, c = 6 → Δ = (-5)² - 4·1·6 = 1 > 0' },
+            { title: 'Bước 2: Tìm hai nghiệm phân biệt', detail: 'x₁ = (5 - 1)/2 = 2, x₂ = (5 + 1)/2 = 3' },
+          ],
+          studyVisual: {
+            type: 'function_plot',
+            title: 'Đồ thị parabol y = x² - 5x + 6',
+            subtitle: 'Đỉnh I(2.5, -0.25) • Cắt trục hoành tại x = 2 và x = 3',
+            xRange: [0, 5],
+            yRange: [-1.5, 4.5],
+            functions: [{ expr: 'x^2 - 5*x + 6', label: 'y = x² - 5x + 6', color: '#10b981' }],
+            points: [
+              { x: 2, y: 0, label: 'A(2,0)', color: '#38bdf8' },
+              { x: 3, y: 0, label: 'B(3,0)', color: '#38bdf8' },
+              { x: 2.5, y: -0.25, label: 'I(2.5,-0.25)', color: '#f59e0b' },
+            ],
+          },
+          howToUse: 'Bước 1: Phân tích x² - 5x + 6 = (x - 2)(x - 3) = 0. Bước 2: Suy ra x = 2 hoặc x = 3.',
           proInsights: 'Áp dụng Vi-et: x1 + x2 = 5, x1*x2 = 6.',
           safetyNotes: 'Luôn kiểm tra đủ nghiệm với phương trình bậc hai (Δ = 1 > 0).',
         },
@@ -858,7 +1234,7 @@ function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
       "howToUse": "lời giải từng bước",
       "correctAnswer": "...",
       "gradeStatus": "correct|wrong|solved|none",
-      "shortUse": "nhận xét ngắn"${liveMode ? '' : ',\n      "uses": ["công thức/đáp án"],\n      "extractedText": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
+      "shortUse": "nhận xét ngắn"${liveMode ? '' : ',\n      "uses": ["công thức/đáp án"],\n      "formulas": ["công thức mấu chốt"],\n      "solutionSteps": [{"title": "Bước 1", "detail": "..."}],\n      "studyVisual": {"type": "function_plot|statistics_chart|geometry|probability_tree", "title": "..."},\n      "extractedText": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
     }
   ]
 }`;
@@ -900,7 +1276,7 @@ async function callGroqVision({
     model,
     responseJson: true,
     temperature: domainMode === 'study' || fastMode || liveMode ? 0.1 : 0.2,
-    maxTokens: domainMode === 'study' ? (liveMode ? 1200 : 2400) : liveMode ? 1400 : 2400,
+    maxTokens: domainMode === 'study' ? (liveMode ? 1200 : 3200) : liveMode ? 1400 : 2400,
     timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GROQ_TIMEOUT_MS,
     fetchImpl,
     messages: [
