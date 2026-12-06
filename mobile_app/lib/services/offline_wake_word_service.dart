@@ -12,6 +12,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 class OfflineWakeWordService {
   static const int _sampleRate = 16000;
   static const Duration _cooldown = Duration(milliseconds: 1600);
+  static const String _modelRevision = 'kws_zh_en_2025_12_20_v1';
 
   sherpa_onnx.KeywordSpotter? _spotter;
   sherpa_onnx.OnlineStream? _stream;
@@ -62,11 +63,18 @@ class OfflineWakeWordService {
         await kwsDir.create(recursive: true);
       }
 
-      final encoderPath = await _copyAssetFile(kwsDir.path, 'encoder.int8.onnx');
-      final decoderPath = await _copyAssetFile(kwsDir.path, 'decoder.onnx');
-      final joinerPath = await _copyAssetFile(kwsDir.path, 'joiner.int8.onnx');
+      final revFile = File('${kwsDir.path}/model_revision.txt');
+      final needsRefresh =
+          !await revFile.exists() || (await revFile.readAsString()).trim() != _modelRevision;
+
+      final encoderPath = await _copyAssetFile(kwsDir.path, 'encoder.int8.onnx', overwrite: needsRefresh);
+      final decoderPath = await _copyAssetFile(kwsDir.path, 'decoder.onnx', overwrite: needsRefresh);
+      final joinerPath = await _copyAssetFile(kwsDir.path, 'joiner.int8.onnx', overwrite: needsRefresh);
       final tokensPath = await _copyAssetFile(kwsDir.path, 'tokens.txt', overwrite: true);
       final keywordsPath = await _copyAssetFile(kwsDir.path, 'keywords.txt', overwrite: true);
+      if (needsRefresh) {
+        await revFile.writeAsString(_modelRevision, flush: true);
+      }
 
       final config = sherpa_onnx.KeywordSpotterConfig(
         feat: const sherpa_onnx.FeatureConfig(sampleRate: _sampleRate, featureDim: 80),
@@ -133,9 +141,9 @@ class OfflineWakeWordService {
           encoder: AudioEncoder.pcm16bits,
           sampleRate: _sampleRate,
           numChannels: 1,
-          echoCancel: true,
-          noiseSuppress: true,
-          autoGain: true,
+          echoCancel: false,
+          noiseSuppress: false,
+          autoGain: false,
         ),
       );
 

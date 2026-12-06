@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.6",
+  "versionCode": 8,
+  "versionName": "1.0.7",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Nâng cấp Kêu PTK dùng model nhận diện từ khóa Offline Sherpa-ONNX (không tiếng bíp, không lỗi error_no_match) với luồng 2 nhịp: Tôi là PTK, bạn cần giúp gì? -> Ok, tôi sẽ làm ngay.",
+  "releaseNotes": "Sửa lỗi tự thoát app sau 3 giây khi bật Kêu PTK bằng model Sherpa-ONNX 2025-12-20 ổn định.",
   "forceUpdate": false
 }
