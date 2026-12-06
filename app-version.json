@@ -1,7 +1,7 @@
 {
-  "versionCode": 9,
-  "versionName": "1.0.8",
+  "versionCode": 10,
+  "versionName": "1.0.9",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Nâng cấp Học tập khoa học: nhãn chấm bài gọn không che đề, bảng điểm, công thức, lời giải từng bước, vẽ đồ thị hàm số, biểu đồ thống kê, phân bố chuẩn, hình học & cây xác suất.",
+  "releaseNotes": "Chiếu thẳng lời giải Toán & đoạn văn chữ xanh lá lên màn hình, bỏ khung vẽ tay thừa, gợi ý món ăn & cảnh báo đỏ % độc tố chết người cho Thực phẩm/Cây.",
   "forceUpdate": false
 }
