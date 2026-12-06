@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_mlkit_object_detection/google_mlkit_object_detection.dart';
 import 'package:image_picker/image_picker.dart';
@@ -21,6 +22,26 @@ import '../widgets/result_bottom_sheet.dart';
 import '../widgets/settings_dialog.dart';
 import '../widgets/update_dialog.dart';
 
+/// Extracts the spoken question after the wake phrase "PTK" (including common Vietnamese STT variants).
+/// Returns `null` if no wake phrase was detected, `""` if only the wake phrase was spoken,
+/// or the trimmed question text that follows the wake phrase.
+String? extractQuestionAfterWakeWord(String transcript) {
+  final raw = transcript.trim();
+  if (raw.isEmpty) return null;
+
+  final pattern = RegExp(
+    r'(?:^|\b)(?:p\s*\.?\s*t\s*\.?\s*k|pt\s*[ck]a|pê\s*tê\s*[ck]a|bê\s*tê\s*[ck]a|pê\s*[ck]a|btk|tê\s*ca)(?:\b|$)',
+    caseSensitive: false,
+  );
+  final match = pattern.firstMatch(raw);
+  if (match == null) return null;
+
+  var after = raw.substring(match.end).trim();
+  after = after.replaceFirst(RegExp(r'^[,.:;!?…\-\s]+'), '').trim();
+  after = after.replaceFirst(RegExp(r'^(?:ơi|à|nhé|nha|này)[,.:;\s]*', caseSensitive: false), '').trim();
+  return after;
+}
+
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
 
@@ -36,6 +57,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   static const String _prefFastMode = 'omni_fast_mode';
   static const String _prefDomain = 'omni_domain_mode';
   static const String _prefHistory = 'omni_scan_history';
+  static const String _prefPtkWake = 'omni_ptk_wake_mode';
 
   final ScannerApiClient _apiClient = ScannerApiClient();
   final AppUpdateService _updateService = AppUpdateService();
@@ -75,7 +97,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Uint8List? _pinnedCloudSig;
 
   EncodedFrame? _capturedPhoto;
-  EncodedFrame? _lastLiveEncoded;
+  EncodedFrame? _resultImageFrame;
   Size? _sourceSize;
   ScanAnalysisResult? _result;
   String _resultModel = AppSettings.defaultModel;
@@ -86,10 +108,14 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   List<ScanHistoryEntry> _history = const [];
 
   bool _speechReady = false;
+  bool _ptkWakeEnabled = false;
+  bool _wakeListening = false;
   bool _voiceListening = false;
   bool _voiceAnswering = false;
   bool _voiceSpeaking = false;
   bool _voiceSubmittedForTurn = false;
+  Timer? _wakeDebounceTimer;
+  Timer? _wakeRestartTimer;
   String _voiceQuestion = '';
   String _voiceAnswer = '';
 
@@ -97,17 +123,57 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _tts.setLanguage('vi-VN');
-    _tts.setCompletionHandler(() {
-      if (mounted) setState(() => _voiceSpeaking = false);
-    });
-    _tts.setCancelHandler(() {
-      if (mounted) setState(() => _voiceSpeaking = false);
-    });
-    _tts.setErrorHandler((_) {
-      if (mounted) setState(() => _voiceSpeaking = false);
-    });
+    unawaited(_configureTts());
     _initAll();
+  }
+
+  Future<void> _configureTts() async {
+    try {
+      await _tts.setLanguage('vi-VN');
+      await _tts.setSpeechRate(0.58);
+      await _tts.setPitch(1.04);
+      await _tts.setVolume(1.0);
+      final rawVoices = await _tts.getVoices;
+      if (rawVoices is List) {
+        Map<String, String>? bestVoice;
+        for (final entry in rawVoices) {
+          if (entry is Map) {
+            final locale = (entry['locale'] ?? '').toString().toLowerCase();
+            final name = (entry['name'] ?? '').toString();
+            if (locale.startsWith('vi')) {
+              final mapVoice = <String, String>{
+                'name': name,
+                'locale': (entry['locale'] ?? 'vi-VN').toString(),
+              };
+              if (name.toLowerCase().contains('network') ||
+                  name.toLowerCase().contains('wavenet') ||
+                  name.toLowerCase().contains('vnm')) {
+                bestVoice = mapVoice;
+                break;
+              }
+              bestVoice ??= mapVoice;
+            }
+          }
+        }
+        if (bestVoice != null) {
+          await _tts.setVoice(bestVoice);
+        }
+      }
+      _tts.setCompletionHandler(() {
+        if (!mounted) return;
+        setState(() => _voiceSpeaking = false);
+        _scheduleWakeWordRestart(delayMs: 350);
+      });
+      _tts.setCancelHandler(() {
+        if (!mounted) return;
+        setState(() => _voiceSpeaking = false);
+      });
+      _tts.setErrorHandler((_) {
+        if (!mounted) return;
+        setState(() => _voiceSpeaking = false);
+        _scheduleWakeWordRestart(delayMs: 500);
+      });
+    } catch (_) {}
   }
 
   Future<void> _initAll() async {
@@ -115,6 +181,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _checkHealth();
     _checkAppUpdate(silent: true);
     await _initCameras();
+    if (mounted && _ptkWakeEnabled) {
+      _scheduleWakeWordRestart(delayMs: 500);
+    }
   }
 
   Future<void> _checkAppUpdate({required bool silent}) async {
@@ -147,12 +216,19 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
       _stopLiveScan(silent: true);
+      _wakeDebounceTimer?.cancel();
+      _wakeRestartTimer?.cancel();
+      _wakeListening = false;
+      _speech.cancel();
       final ctrl = _controller;
       _controller = null;
       ctrl?.dispose();
     } else if (state == AppLifecycleState.resumed && mounted) {
       if (_capturedPhoto == null && _cameras.isNotEmpty) {
         _startCamera(_cameras[_cameraIdx]);
+      }
+      if (_ptkWakeEnabled) {
+        _scheduleWakeWordRestart(delayMs: 450);
       }
     }
   }
@@ -161,6 +237,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _focusRingTimer?.cancel();
+    _wakeDebounceTimer?.cancel();
+    _wakeRestartTimer?.cancel();
     _customPromptCtrl.dispose();
     _controller?.dispose();
     _visionService.dispose();
@@ -179,6 +257,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       fastMode: prefs.getBool(_prefFastMode) ?? true,
     );
     final loadedDomain = ScanDomain.fromId(prefs.getString(_prefDomain));
+    final loadedPtkWake = prefs.getBool(_prefPtkWake) ?? false;
     final rawHist = prefs.getStringList(_prefHistory) ?? const [];
     final parsedHist = <ScanHistoryEntry>[];
     for (final s in rawHist) {
@@ -192,6 +271,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     setState(() {
       _settings = loadedSettings;
       _domain = loadedDomain;
+      _ptkWakeEnabled = loadedPtkWake;
       _history = parsedHist;
     });
   }
@@ -460,12 +540,12 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       }
     }
 
-    // 1. Native on-device ML Kit tracking (~8fps throttled) when not pinned to Cloud boxes
+    // 1. Native on-device ML Kit tracking (~12fps throttled) when not pinned to Cloud boxes
     final now = DateTime.now();
     if (_pinnedCloudSig == null &&
         _domain != ScanDomain.study &&
         !_mlKitInFlight &&
-        now.difference(_lastMlKitAt).inMilliseconds >= 120) {
+        now.difference(_lastMlKitAt).inMilliseconds >= 80) {
       _mlKitInFlight = true;
       _lastMlKitAt = now;
       try {
@@ -512,7 +592,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     final diff = frameSignatureDiff(currentSig, _lastLiveSig);
     final elapsedMs = now.difference(_lastLiveScanAt).inMilliseconds;
     final shouldCallCloud =
-        !_cloudInFlight && (_lastLiveSig == null || diff >= 7.5 || elapsedMs >= 6500);
+        !_cloudInFlight && (_lastLiveSig == null || diff >= 8.5 || elapsedMs >= 9500);
     if (!shouldCallCloud) return;
 
     _cloudInFlight = true;
@@ -530,12 +610,11 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           height: camImage.height,
           rotationDegrees: rotDeg,
           mirrorHorizontal: camDesc.lensDirection == CameraLensDirection.front,
-          maxDim: isStudy ? 880 : 640,
-          quality: isStudy ? 78 : 68,
+          maxDim: isStudy ? 880 : 680,
+          quality: isStudy ? 78 : 70,
         ),
       );
       if (!_liveRunning || !mounted) return;
-      _lastLiveEncoded = encoded;
 
       final response = await _apiClient.analyzeImage(
         settings: _settings,
@@ -550,9 +629,10 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _lastLiveScanAt = DateTime.now();
 
       final postDiff = frameSignatureDiff(_lastLiveSig, currentSig);
-      final panLimit = isStudy ? 34.0 : 24.0;
+      final panLimit = isStudy ? 34.0 : 26.0;
       if (postDiff < panLimit) {
         _pinnedCloudSig = snapshotSig;
+        _resultImageFrame = encoded;
         final secs = (sw.elapsedMilliseconds / 1000.0).toStringAsFixed(1);
         final count = response.result.items.length;
         setState(() {
@@ -569,9 +649,12 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       }
     } catch (e) {
       if (mounted && _liveRunning) {
+        _lastLiveScanAt = DateTime.now();
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        final isConfigErr = msg.contains('GEMINI_API_KEY') || msg.contains('401');
         setState(() {
-          _errorBanner = e.toString().replaceFirst('Exception: ', '');
-          _overlayStatusText = 'Tạm lỗi kết nối, vẫn đang bám khung...';
+          if (isConfigErr) _errorBanner = msg;
+          _overlayStatusText = 'AI tạm bận, vẫn đang bám khung tức thì...';
         });
       }
     } finally {
@@ -663,7 +746,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   void _retakeCamera() {
     setState(() {
       _capturedPhoto = null;
-      _lastLiveEncoded = null;
+      _resultImageFrame = null;
       _result = null;
       _errorBanner = null;
       _overlayStatusText = '';
@@ -799,8 +882,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     if (_capturedPhoto != null) {
       return _capturedPhoto!.base64Data;
     }
-    if (_lastLiveEncoded != null) {
-      return _lastLiveEncoded!.base64Data;
+    if (_resultImageFrame != null) {
+      return _resultImageFrame!.base64Data;
     }
     final ctrl = _controller;
     if (ctrl != null && ctrl.value.isInitialized) {
@@ -813,7 +896,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       final xFile = await ctrl.takePicture();
       final rawBytes = await xFile.readAsBytes();
       final frame = await compressAndEncodeImage(rawBytes, maxDim: 960, quality: 78);
-      _lastLiveEncoded = frame;
+      _resultImageFrame = frame;
       if (wasStreaming && _liveRunning && mounted) {
         try {
           await ctrl.startImageStream(_onCameraFrame);
@@ -851,6 +934,166 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     await _tts.speak(clean);
   }
 
+  Future<bool> _ensureSpeechInitialized() async {
+    if (_speechReady) return true;
+    _speechReady = await _speech.initialize(
+      onStatus: (status) {
+        if (!mounted) return;
+        if (status == 'done' || status == 'notListening') {
+          if (_voiceListening && !_voiceSubmittedForTurn) {
+            final q = _voiceQuestion.trim();
+            if (q.isNotEmpty) {
+              unawaited(_submitVoiceQuestion(q));
+            } else {
+              setState(() => _voiceListening = false);
+              _scheduleWakeWordRestart(delayMs: 400);
+            }
+          } else if (_wakeListening) {
+            _wakeListening = false;
+            if (_ptkWakeEnabled && !_voiceAnswering && !_voiceSpeaking && !_voiceListening) {
+              _scheduleWakeWordRestart(delayMs: 400);
+            }
+          }
+        }
+      },
+      onError: (err) {
+        if (!mounted) return;
+        if (_wakeListening) {
+          _wakeListening = false;
+          if (_ptkWakeEnabled && !_voiceAnswering && !_voiceSpeaking && !_voiceListening) {
+            _scheduleWakeWordRestart(delayMs: 900);
+          }
+          return;
+        }
+        setState(() => _voiceListening = false);
+        if (_voiceQuestion.trim().isEmpty) {
+          _showError('Không nhận được giọng nói (${err.errorMsg}). Hãy thử lại.');
+        }
+        _scheduleWakeWordRestart(delayMs: 700);
+      },
+    );
+    return _speechReady;
+  }
+
+  void _scheduleWakeWordRestart({int delayMs = 450}) {
+    _wakeRestartTimer?.cancel();
+    if (!_ptkWakeEnabled || !mounted) return;
+    _wakeRestartTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (mounted &&
+          _ptkWakeEnabled &&
+          !_wakeListening &&
+          !_voiceListening &&
+          !_voiceAnswering &&
+          !_voiceSpeaking &&
+          !_sheetOpen) {
+        unawaited(_startWakeWordListen());
+      }
+    });
+  }
+
+  Future<void> _togglePtkWakeMode() async {
+    final next = !_ptkWakeEnabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefPtkWake, next);
+    if (!mounted) return;
+
+    setState(() {
+      _ptkWakeEnabled = next;
+      _errorBanner = null;
+    });
+
+    if (next) {
+      final ready = await _ensureSpeechInitialized();
+      if (!ready && mounted) {
+        await prefs.setBool(_prefPtkWake, false);
+        setState(() => _ptkWakeEnabled = false);
+        _showError('Chưa cấp quyền micro để bật chế độ gọi "PTK".');
+        return;
+      }
+      if (mounted && !_voiceListening && !_voiceAnswering && !_voiceSpeaking) {
+        unawaited(_startWakeWordListen());
+      }
+    } else {
+      _wakeDebounceTimer?.cancel();
+      _wakeRestartTimer?.cancel();
+      _wakeListening = false;
+      if (!_voiceListening) {
+        await _speech.cancel();
+      }
+    }
+  }
+
+  Future<void> _startWakeWordListen() async {
+    if (!_ptkWakeEnabled ||
+        _wakeListening ||
+        _voiceListening ||
+        _voiceAnswering ||
+        _voiceSpeaking ||
+        !mounted) {
+      return;
+    }
+    try {
+      final ready = await _ensureSpeechInitialized();
+      if (!ready || !mounted || !_ptkWakeEnabled) return;
+      _wakeListening = true;
+      _wakeDebounceTimer?.cancel();
+      if (mounted) setState(() {});
+
+      await _speech.listen(
+        listenOptions: SpeechListenOptions(
+          localeId: 'vi_VN',
+          listenMode: ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: false,
+          listenFor: const Duration(seconds: 30),
+          pauseFor: const Duration(seconds: 4),
+        ),
+        onResult: (result) {
+          if (!mounted || !_wakeListening) return;
+          final extracted = extractQuestionAfterWakeWord(result.recognizedWords);
+          if (extracted == null) return;
+
+          if (extracted.isEmpty) {
+            _wakeDebounceTimer?.cancel();
+            _wakeListening = false;
+            HapticFeedback.mediumImpact();
+            unawaited(_switchFromWakeToActiveListen());
+            return;
+          }
+
+          setState(() => _voiceQuestion = extracted);
+          _wakeDebounceTimer?.cancel();
+          if (result.finalResult) {
+            _wakeListening = false;
+            HapticFeedback.lightImpact();
+            unawaited(_submitVoiceQuestion(extracted));
+          } else {
+            _wakeDebounceTimer = Timer(const Duration(milliseconds: 950), () {
+              if (mounted && !_voiceSubmittedForTurn && _voiceQuestion.trim().isNotEmpty) {
+                _wakeListening = false;
+                HapticFeedback.lightImpact();
+                unawaited(_submitVoiceQuestion(_voiceQuestion.trim()));
+              }
+            });
+          }
+        },
+      );
+    } catch (_) {
+      _wakeListening = false;
+      _scheduleWakeWordRestart(delayMs: 1200);
+    }
+  }
+
+  Future<void> _switchFromWakeToActiveListen() async {
+    _wakeListening = false;
+    try {
+      await _speech.stop();
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    if (!mounted) return;
+    await _startActiveVoiceCapture(resetSubmitted: true);
+  }
+
   Future<void> _toggleVoiceMic() async {
     if (_voiceAnswering) return;
 
@@ -861,10 +1104,15 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         await _submitVoiceQuestion(q);
       } else if (mounted) {
         setState(() => _voiceListening = false);
+        _scheduleWakeWordRestart(delayMs: 400);
       }
       return;
     }
 
+    _wakeDebounceTimer?.cancel();
+    _wakeRestartTimer?.cancel();
+    _wakeListening = false;
+    await _speech.stop();
     await _tts.stop();
     if (mounted) {
       setState(() {
@@ -872,39 +1120,18 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         _voiceSpeaking = false;
       });
     }
+    await _startActiveVoiceCapture(resetSubmitted: true);
+  }
 
+  Future<void> _startActiveVoiceCapture({required bool resetSubmitted}) async {
     try {
-      if (!_speechReady) {
-        _speechReady = await _speech.initialize(
-          onStatus: (status) {
-            if (!mounted) return;
-            if ((status == 'done' || status == 'notListening') &&
-                _voiceListening &&
-                !_voiceSubmittedForTurn) {
-              final q = _voiceQuestion.trim();
-              if (q.isNotEmpty) {
-                unawaited(_submitVoiceQuestion(q));
-              } else {
-                setState(() => _voiceListening = false);
-              }
-            }
-          },
-          onError: (err) {
-            if (!mounted) return;
-            setState(() => _voiceListening = false);
-            if (_voiceQuestion.trim().isEmpty) {
-              _showError('Không nhận được giọng nói (${err.errorMsg}). Hãy thử lại.');
-            }
-          },
-        );
-      }
-
-      if (!_speechReady) {
+      final ready = await _ensureSpeechInitialized();
+      if (!ready) {
         _showError('Thiết bị chưa cấp quyền micro hoặc chưa có dịch vụ nhận giọng nói.');
         return;
       }
 
-      _voiceSubmittedForTurn = false;
+      if (resetSubmitted) _voiceSubmittedForTurn = false;
       setState(() {
         _voiceListening = true;
         _voiceQuestion = '';
@@ -919,11 +1146,13 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           cancelOnError: true,
         ),
         onResult: (result) {
-          if (!mounted) return;
-          final words = result.recognizedWords.trim();
-          setState(() => _voiceQuestion = words);
-          if (result.finalResult && words.isNotEmpty && !_voiceSubmittedForTurn) {
-            unawaited(_submitVoiceQuestion(words));
+          if (!mounted || !_voiceListening) return;
+          final rawWords = result.recognizedWords.trim();
+          final afterWake = extractQuestionAfterWakeWord(rawWords);
+          final cleaned = (afterWake != null && afterWake.isNotEmpty) ? afterWake : rawWords;
+          setState(() => _voiceQuestion = cleaned);
+          if (result.finalResult && cleaned.isNotEmpty && !_voiceSubmittedForTurn) {
+            unawaited(_submitVoiceQuestion(cleaned));
           }
         },
       );
@@ -931,6 +1160,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       if (!mounted) return;
       setState(() => _voiceListening = false);
       _showError('Không mở được micro AI: $e');
+      _scheduleWakeWordRestart(delayMs: 800);
     }
   }
 
@@ -938,6 +1168,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     final trimmed = question.trim();
     if (trimmed.isEmpty || _voiceSubmittedForTurn) return;
     _voiceSubmittedForTurn = true;
+    _wakeDebounceTimer?.cancel();
+    _wakeRestartTimer?.cancel();
+    _wakeListening = false;
 
     try {
       await _speech.stop();
@@ -955,6 +1188,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     try {
       final answer = await _askFollowUp(trimmed, voiceMode: true);
       if (!mounted) return;
+      _voiceSubmittedForTurn = false;
       setState(() {
         _voiceAnswering = false;
         _voiceAnswer = answer;
@@ -962,14 +1196,18 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       await _speakText(answer);
     } catch (e) {
       if (!mounted) return;
+      _voiceSubmittedForTurn = false;
       setState(() => _voiceAnswering = false);
       _showError(e.toString().replaceFirst('Exception: ', ''));
+      _scheduleWakeWordRestart(delayMs: 800);
     }
   }
 
   void _closeVoiceCard() {
+    _wakeDebounceTimer?.cancel();
     _speech.cancel();
     _tts.stop();
+    _wakeListening = false;
     setState(() {
       _voiceListening = false;
       _voiceAnswering = false;
@@ -977,6 +1215,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _voiceQuestion = '';
       _voiceAnswer = '';
     });
+    _scheduleWakeWordRestart(delayMs: 400);
   }
 
   Future<void> _speakLastResult() async {
@@ -1205,12 +1444,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                     ),
                   if (_voiceListening || _voiceAnswering || _voiceAnswer.isNotEmpty)
                     _buildVoiceAssistantCard(),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 7),
-                      child: _buildVoiceMicButton(),
-                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: _buildVoiceControlsRow(),
                   ),
                   if (_liveRunning || _result != null || _overlayStatusText.isNotEmpty)
                     _buildSummaryBanner(items),
@@ -1339,6 +1575,71 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           width: previewSize.height,
           height: previewSize.width,
           child: CameraPreview(_controller!),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVoiceControlsRow() {
+    final wakeActiveColor = _wakeListening
+        ? const Color(0xCC0EA5E9)
+        : const Color(0xCC0F766E);
+    final wakeLabel = _ptkWakeEnabled
+        ? (_wakeListening ? 'Đang chờ "PTK"...' : 'Kêu PTK: Bật')
+        : 'Kêu PTK';
+
+    return Align(
+      alignment: Alignment.centerRight,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _togglePtkWakeMode,
+                borderRadius: BorderRadius.circular(999),
+                child: Ink(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: _ptkWakeEnabled ? wakeActiveColor : const Color(0x990F172A),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: _ptkWakeEnabled
+                          ? const Color(0xFF7DD3FC)
+                          : const Color(0x55FFFFFF),
+                      width: 1.1,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x44000000), blurRadius: 8, offset: Offset(0, 2)),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _ptkWakeEnabled ? Icons.hearing_rounded : Icons.hearing_disabled_rounded,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        wakeLabel,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            _buildVoiceMicButton(),
+          ],
         ),
       ),
     );

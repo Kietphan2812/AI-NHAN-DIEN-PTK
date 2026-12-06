@@ -65,7 +65,10 @@ class BoundingBoxesOverlay extends StatelessWidget {
           final isSelected = i == selectedIndex;
 
           widgets.add(
-            Positioned(
+            AnimatedPositioned(
+              key: ValueKey('box_${item.index}_$i'),
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOutCubic,
               left: boxRect.left,
               top: boxRect.top,
               width: boxRect.width,
@@ -130,7 +133,10 @@ class BoundingBoxesOverlay extends StatelessWidget {
           placed.add(Rect.fromLTWH(labelX, labelY, estW, estH));
 
           widgets.add(
-            Positioned(
+            AnimatedPositioned(
+              key: ValueKey('pill_${item.index}_$i'),
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOutCubic,
               left: labelX,
               top: labelY,
               child: GestureDetector(

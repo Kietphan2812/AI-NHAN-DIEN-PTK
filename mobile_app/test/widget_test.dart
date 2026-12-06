@@ -125,8 +125,23 @@ void main() {
     expect(find.text('Quét Live'), findsOneWidget);
     expect(find.text('Chụp & Quét'), findsOneWidget);
     expect(find.text('Tự động'), findsOneWidget);
+    expect(find.text('Kêu PTK'), findsOneWidget);
     expect(find.text('Mic AI'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('extractQuestionAfterWakeWord detects PTK wake phrase and variants', () {
+    expect(extractQuestionAfterWakeWord('Xin chào mọi người'), isNull);
+    expect(extractQuestionAfterWakeWord('PTK'), equals(''));
+    expect(extractQuestionAfterWakeWord('PTK ơi'), equals(''));
+    expect(
+      extractQuestionAfterWakeWord('PTK cái số 1 là cái gì'),
+      equals('cái số 1 là cái gì'),
+    );
+    expect(
+      extractQuestionAfterWakeWord('Pê tê ca, số 2 dùng để làm gì?'),
+      equals('số 2 dùng để làm gì?'),
+    );
   });
 
   test('AppUpdateCheckResult detects newer versionCode cleanly', () {

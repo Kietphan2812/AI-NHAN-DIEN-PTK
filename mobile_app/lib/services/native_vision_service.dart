@@ -129,7 +129,7 @@ class NativeVisionService {
       final uprightH = (rotated ? width : height).toDouble();
 
       final items = <DetectedObjectItem>[];
-      for (var i = 0; i < objects.length && i < 8; i++) {
+      for (var i = 0; i < objects.length && i < 16; i++) {
         final obj = objects[i];
         final rect = obj.boundingBox;
         var xmin = (rect.left / uprightW * 1000.0).round().clamp(0, 999);

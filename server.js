@@ -18,6 +18,9 @@ const FALLBACK_MODELS = [
   'gemini-3.5-flash',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
 ];
 const STUDY_FAST_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
@@ -26,6 +29,7 @@ const STUDY_FAST_FALLBACK_MODELS = [
   'gemini-3.8-flash',
   'gemini-flash-latest',
   'gemini-3.7-flash',
+  'gemini-2.5-flash',
 ];
 const STUDY_FALLBACK_MODELS = [
   'gemini-3-flash-preview',
@@ -36,10 +40,11 @@ const STUDY_FALLBACK_MODELS = [
   'gemini-flash-lite-latest',
   'gemini-3.1-pro-preview',
   'gemini-pro-latest',
+  'gemini-2.5-flash',
 ];
 const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
-const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
-const TRANSIENT_COOLDOWN_MS = 60 * 1000;
+const QUOTA_COOLDOWN_MS = 90 * 1000;
+const TRANSIENT_COOLDOWN_MS = 25 * 1000;
 const modelCooldowns = new Map();
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
@@ -273,10 +278,10 @@ Tìm, chấm điểm và giải chi tiết tối đa 8 câu hỏi / chỗ trốn
   }
 
   if (liveMode) {
-    return `Bạn là AI thị giác đa lĩnh vực (${domainHint}) đang quét Live tốc độ cao.
-Bỏ qua nút UI/thanh trạng thái điện thoại và tường/sàn trống; chỉ nhận diện các đồ vật thật nổi bật nhất.
+    return `Bạn là AI thị giác đa lĩnh vực (${domainHint}) đang quét Live toàn cảnh.
+Bỏ qua nút UI/thanh trạng thái điện thoại; KHÔNG bỏ sót vật thể nào trong khung hình (quét đủ 4 vùng: Trần/Tường như đèn, ảnh, tranh, lịch, rèm, cửa; Trái/Giữa/Phải như bàn ghế, tủ, quạt, thùng, bình nước, cây; Tiền cảnh/Rìa ảnh như bàn phím, chuột, sách, bút, đồ dùng...).
 BẮT BUỘC 100% THUẦN TIẾNG VIỆT: mọi tên ("objectName"), danh mục ("category"), mô tả ("shortUse") và "summary" viết 100% tiếng Việt tự nhiên, KHÔNG chêm tiếng Anh.
-Trả về tối đa 8 đối tượng rõ nhất trong "items" kèm "box_2d": [ymin, xmin, ymax, xmax] (0-1000, ymin < ymax, xmin < xmax), "shortUse" thật ngắn (5-9 từ) và "summary" 1 câu ngắn.${extra}`;
+Liệt kê ĐẦY ĐỦ tất cả đồ vật nhìn thấy rõ (tối đa 16 đối tượng) trong "items" kèm "box_2d": [ymin, xmin, ymax, xmax] (0-1000 ôm sát vật, ymin < ymax, xmin < xmax), "shortUse" thật gọn (3-6 từ) và "summary" 1 câu ngắn.${extra}`;
   }
 
   const detailRule = fastMode
@@ -780,7 +785,7 @@ async function callGeminiVision({
     run: async (candidateModel) => {
       const generationConfig = {
         temperature: isStudy || fastMode || liveMode ? 0.1 : 0.2,
-        maxOutputTokens: isStudy ? (liveMode ? 1200 : 2800) : liveMode ? 1000 : fastMode ? 3200 : 4096,
+        maxOutputTokens: isStudy ? (liveMode ? 1200 : 2800) : liveMode ? 1600 : fastMode ? 3200 : 4096,
         responseMimeType: 'application/json',
         responseSchema: buildAnalysisSchema(liveMode, domainMode),
       };
@@ -832,8 +837,8 @@ async function callGeminiFollowUp({
     ? `Ngữ cảnh đối tượng trên màn hình: ${itemContext}.`
     : 'Người dùng đang hỏi về hình ảnh hiện tại.';
   const styleInstruction = voiceMode
-    ? 'Đây là trợ lý giọng nói AI: trả lời ngay vào trọng tâm câu hỏi bằng tiếng Việt tự nhiên như đang nói chuyện trực tiếp (khoảng 1-4 câu rõ ràng, đủ ý; nếu người dùng hỏi số thứ tự như "số 1", "số 2" thì đối chiếu đúng mục được đánh số và ảnh đính kèm). TUYỆT ĐỐI KHÔNG dùng ký tự Markdown như **, *, #, hay dấu gạch đầu dòng để phần đọc thành tiếng tự nhiên.'
-    : 'Hãy quan sát lại ảnh đính kèm và trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng theo đúng chuyên ngành; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).';
+    ? 'Đây là trợ lý giọng nói AI: trả lời ngay vào trọng tâm câu hỏi bằng tiếng Việt tự nhiên như đang nói chuyện trực tiếp (1-4 câu rõ ràng, đủ ý). QUAN TRỌNG: nếu người dùng hỏi số thứ tự ("số 1", "#1", "mục 2"...), BẮT BUỘC trả lời ĐÚNG vật thể mang số đó trong phần "Ngữ cảnh đối tượng trên màn hình" kết hợp với ảnh đính kèm (tuyệt đối không nhầm sang vật khác). TUYỆT ĐỐI KHÔNG dùng ký tự Markdown như **, *, #, hay gạch đầu dòng.'
+    : 'Hãy quan sát lại ảnh đính kèm và "Ngữ cảnh đối tượng trên màn hình" (đặc biệt nếu hỏi theo số #1, #2...) để trả lời chi tiết, dễ hiểu, chính xác bằng tiếng Việt (nếu là bài tập thì giải từng bước rõ ràng theo đúng chuyên ngành; nếu là thuốc/y tế/điện áp cao thì nhắc mang tính tham khảo).';
   const prompt = `Bạn là trợ lý AI đa lĩnh vực am hiểu mọi ngành nghề. ${contextText}
 Câu hỏi của người dùng: "${question}"
 ${styleInstruction}`;
