@@ -100,9 +100,16 @@ class AppUpdateService {
     }
 
     final tempDir = await getTemporaryDirectory();
+    if (!await tempDir.exists()) {
+      await tempDir.create(recursive: true);
+    }
     final apkFile = File('${tempDir.path}/ai_omni_update.apk');
-    if (await apkFile.exists()) {
-      await apkFile.delete();
+    try {
+      if (await apkFile.exists()) {
+        await apkFile.delete();
+      }
+    } on FileSystemException {
+      // Ignore stale/concurrent cache cleanup failure before download starts
     }
 
     final request = http.Request('GET', uri);

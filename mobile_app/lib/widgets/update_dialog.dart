@@ -38,6 +38,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
   String? _error;
 
   Future<void> _startDownload() async {
+    if (_downloading) return;
     setState(() {
       _downloading = true;
       _progress = 0;
@@ -65,7 +66,7 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _error = err.toString().replaceFirst('Exception: ', '');
+        _error = err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       });
     }
   }
