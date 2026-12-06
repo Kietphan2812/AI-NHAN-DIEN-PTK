@@ -1,0 +1,7 @@
+▁PI ▁TEA ▁K A Y :1.5 #0.25 @PTK
+▁P E ▁T E ▁CA :1.5 #0.25 @PTK
+▁BE ▁T E ▁CA :1.4 #0.28 @PTK
+▁P T ▁CA :1.4 #0.30 @PTK
+▁P ▁T ▁K :1.3 #0.40 @PTK
+▁HE Y ▁P ▁T ▁K :1.5 #0.25 @HEY_PTK
+▁OKAY ▁P ▁T ▁K :1.5 #0.25 @OK_PTK

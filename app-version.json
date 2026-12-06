@@ -1,7 +1,7 @@
 {
-  "versionCode": 6,
-  "versionName": "1.0.5",
+  "versionCode": 7,
+  "versionName": "1.0.6",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Sửa lỗi error_no_match khi chờ PTK, thêm điều khiển toàn bộ chức năng app bằng giọng nói (cả Kêu PTK và Mic AI) kèm xác nhận Ok trước khi thực hiện.",
+  "releaseNotes": "Nâng cấp Kêu PTK dùng model nhận diện từ khóa Offline Sherpa-ONNX (không tiếng bíp, không lỗi error_no_match) với luồng 2 nhịp: Tôi là PTK, bạn cần giúp gì? -> Ok, tôi sẽ làm ngay.",
   "forceUpdate": false
 }

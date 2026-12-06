@@ -15,6 +15,7 @@ import '../models/scan_models.dart';
 import '../services/api_client.dart';
 import '../services/app_update_service.dart';
 import '../services/native_vision_service.dart';
+import '../services/offline_wake_word_service.dart';
 import '../utils/image_utils.dart';
 import '../utils/voice_command_parser.dart';
 import '../widgets/overlay_boxes.dart';
@@ -44,6 +45,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   final ScannerApiClient _apiClient = ScannerApiClient();
   final AppUpdateService _updateService = AppUpdateService();
   final NativeVisionService _visionService = NativeVisionService();
+  final OfflineWakeWordService _offlineWake = OfflineWakeWordService();
   final ImagePicker _picker = ImagePicker();
   final FlutterTts _tts = FlutterTts();
   final SpeechToText _speech = SpeechToText();
@@ -99,7 +101,6 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Timer? _wakeDebounceTimer;
   Timer? _wakeRestartTimer;
   Completer<void>? _ttsCompleter;
-  String _wakeHeardPreview = '';
   String _voiceQuestion = '';
   String _voiceAnswer = '';
 
@@ -206,7 +207,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _wakeDebounceTimer?.cancel();
       _wakeRestartTimer?.cancel();
       _speechMode = _SpeechMode.idle;
-      _wakeHeardPreview = '';
+      unawaited(_offlineWake.stopListening());
       _speech.cancel();
       final ctrl = _controller;
       _controller = null;
@@ -230,6 +231,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _customPromptCtrl.dispose();
     _controller?.dispose();
     _visionService.dispose();
+    unawaited(_offlineWake.dispose());
     _speech.cancel();
     _tts.stop();
     super.dispose();
@@ -245,7 +247,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       fastMode: prefs.getBool(_prefFastMode) ?? true,
     );
     final loadedDomain = ScanDomain.fromId(prefs.getString(_prefDomain));
-    final loadedPtkWake = prefs.getBool(_prefPtkWake) ?? false;
+    final loadedPtkWake = prefs.getBool(_prefPtkWake) ?? true;
     final rawHist = prefs.getStringList(_prefHistory) ?? const [];
     final parsedHist = <ScanHistoryEntry>[];
     for (final s in rawHist) {
@@ -969,48 +971,34 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _speechReady = await _speech.initialize(
       onStatus: (status) {
         if (!mounted) return;
-        if (status == 'done' || status == 'notListening') {
-          if (_speechMode == _SpeechMode.activeMic && !_voiceSubmittedForTurn) {
-            _speechMode = _SpeechMode.idle;
-            final q = _voiceQuestion.trim();
-            if (q.isNotEmpty) {
-              unawaited(_submitVoiceQuestion(q));
-            } else {
-              setState(() => _voiceListening = false);
-              _scheduleWakeWordRestart(delayMs: 400);
-            }
-          } else if (_speechMode == _SpeechMode.wakePassive) {
-            _speechMode = _SpeechMode.idle;
-            if (mounted) {
-              setState(() => _wakeHeardPreview = '');
-            }
-            if (_ptkWakeEnabled && !_voiceAnswering && !_voiceSpeaking && !_voiceListening) {
-              _scheduleWakeWordRestart(delayMs: 320);
-            }
+        if ((status == 'done' || status == 'notListening') &&
+            _speechMode == _SpeechMode.activeMic &&
+            !_voiceSubmittedForTurn) {
+          _speechMode = _SpeechMode.idle;
+          final q = _voiceQuestion.trim();
+          if (q.isNotEmpty) {
+            unawaited(_submitVoiceQuestion(q));
+          } else {
+            setState(() {
+              _voiceListening = false;
+              _voiceAnswer = '';
+            });
+            _scheduleWakeWordRestart(delayMs: 350);
           }
         }
       },
       onError: (err) {
         if (!mounted) return;
-        if (_speechMode == _SpeechMode.wakePassive || _ptkWakeEnabled && !_voiceListening) {
-          _speechMode = _SpeechMode.idle;
-          if (mounted) {
-            setState(() => _wakeHeardPreview = '');
-          }
-          if (_ptkWakeEnabled && !_voiceAnswering && !_voiceSpeaking && !_voiceListening) {
-            _scheduleWakeWordRestart(delayMs: 450);
-          }
-          return;
-        }
+        if (_speechMode != _SpeechMode.activeMic) return;
         _speechMode = _SpeechMode.idle;
         setState(() => _voiceListening = false);
         final recoverable = err.errorMsg.contains('no_match') || err.errorMsg.contains('timeout');
         if (_voiceQuestion.trim().isEmpty && !recoverable) {
           _showError('Không nhận được giọng nói (${err.errorMsg}). Hãy thử lại.');
         } else if (_voiceQuestion.trim().isEmpty && recoverable) {
-          _showError('Chưa nghe rõ giọng nói của bạn, hãy bấm Mic AI và nói lại gần micro hơn.');
+          setState(() => _voiceAnswer = '');
         }
-        _scheduleWakeWordRestart(delayMs: 700);
+        _scheduleWakeWordRestart(delayMs: 450);
       },
     );
     return _speechReady;
@@ -1040,16 +1028,15 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
 
     setState(() {
       _ptkWakeEnabled = next;
-      _wakeHeardPreview = '';
       _errorBanner = null;
     });
 
     if (next) {
-      final ready = await _ensureSpeechInitialized();
-      if (!ready && mounted) {
+      final permitted = await _offlineWake.hasMicPermission();
+      if (!permitted && mounted) {
         await prefs.setBool(_prefPtkWake, false);
         setState(() => _ptkWakeEnabled = false);
-        _showError('Chưa cấp quyền micro để bật chế độ gọi "PTK".');
+        _showError('Chưa cấp quyền micro để bật chế độ chờ gọi "PTK".');
         return;
       }
       if (mounted && !_voiceListening && !_voiceAnswering && !_voiceSpeaking) {
@@ -1060,8 +1047,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _wakeRestartTimer?.cancel();
       if (_speechMode == _SpeechMode.wakePassive) {
         _speechMode = _SpeechMode.idle;
-        await _speech.cancel();
       }
+      await _offlineWake.stopListening();
+      if (mounted) setState(() {});
     }
   }
 
@@ -1074,71 +1062,52 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         !mounted) {
       return;
     }
-    try {
-      final ready = await _ensureSpeechInitialized();
-      if (!ready || !mounted || !_ptkWakeEnabled) return;
-      _speechMode = _SpeechMode.wakePassive;
-      _wakeDebounceTimer?.cancel();
-      if (mounted) setState(() => _wakeHeardPreview = '');
 
-      await _speech.listen(
-        listenOptions: SpeechListenOptions(
-          localeId: 'vi_VN',
-          listenMode: ListenMode.dictation,
-          partialResults: true,
-          cancelOnError: false,
-          listenFor: const Duration(seconds: 30),
-          pauseFor: const Duration(seconds: 4),
-        ),
-        onResult: (result) {
-          if (!mounted || _speechMode != _SpeechMode.wakePassive) return;
-          final raw = result.recognizedWords.trim();
-          if (raw.isNotEmpty) {
-            setState(() => _wakeHeardPreview = raw);
-          }
+    _speechMode = _SpeechMode.wakePassive;
+    _wakeDebounceTimer?.cancel();
 
-          final extracted = extractQuestionAfterWakeWord(raw);
-          if (extracted == null) return;
+    final started = await _offlineWake.startListening(
+      onKeywordDetected: (kw) {
+        if (!mounted || _speechMode != _SpeechMode.wakePassive) return;
+        unawaited(_onOfflineWakeDetected(kw));
+      },
+      onError: (_) {
+        if (!mounted) return;
+        if (_speechMode == _SpeechMode.wakePassive) {
+          _speechMode = _SpeechMode.idle;
+          _scheduleWakeWordRestart(delayMs: 1200);
+        }
+      },
+    );
 
-          if (extracted.isEmpty) {
-            _wakeDebounceTimer?.cancel();
-            _speechMode = _SpeechMode.idle;
-            HapticFeedback.mediumImpact();
-            unawaited(_switchFromWakeToActiveListen());
-            return;
-          }
-
-          setState(() => _voiceQuestion = extracted);
-          _wakeDebounceTimer?.cancel();
-          if (result.finalResult) {
-            _speechMode = _SpeechMode.idle;
-            HapticFeedback.lightImpact();
-            unawaited(_submitVoiceQuestion(extracted));
-          } else {
-            _wakeDebounceTimer = Timer(const Duration(milliseconds: 950), () {
-              if (mounted && !_voiceSubmittedForTurn && _voiceQuestion.trim().isNotEmpty) {
-                _speechMode = _SpeechMode.idle;
-                HapticFeedback.lightImpact();
-                unawaited(_submitVoiceQuestion(_voiceQuestion.trim()));
-              }
-            });
-          }
-        },
-      );
-    } catch (_) {
+    if (!mounted) return;
+    if (!started) {
       _speechMode = _SpeechMode.idle;
-      _scheduleWakeWordRestart(delayMs: 900);
+      setState(() => _ptkWakeEnabled = false);
+    } else {
+      setState(() {});
     }
   }
 
-  Future<void> _switchFromWakeToActiveListen() async {
+  Future<void> _onOfflineWakeDetected(String keyword) async {
+    if (!mounted || _voiceAnswering || _voiceListening) return;
     _speechMode = _SpeechMode.idle;
-    try {
-      await _speech.stop();
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 180));
+    _wakeDebounceTimer?.cancel();
+    _wakeRestartTimer?.cancel();
+    await _offlineWake.stopListening();
     if (!mounted) return;
-    await _startActiveVoiceCapture(resetSubmitted: true, greetingHint: 'Đã nghe PTK — mời bạn hỏi hoặc ra lệnh...');
+
+    HapticFeedback.mediumImpact();
+    const greeting = 'Tôi là PTK, bạn cần giúp gì?';
+    setState(() {
+      _errorBanner = null;
+      _voiceQuestion = 'Đã gọi: PTK';
+      _voiceAnswer = greeting;
+    });
+
+    await _speakAndWait(greeting);
+    if (!mounted) return;
+    await _startActiveVoiceCapture(resetSubmitted: true, greetingHint: greeting);
   }
 
   Future<void> _toggleVoiceMic() async {
@@ -1151,8 +1120,11 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       if (q.isNotEmpty) {
         await _submitVoiceQuestion(q);
       } else if (mounted) {
-        setState(() => _voiceListening = false);
-        _scheduleWakeWordRestart(delayMs: 400);
+        setState(() {
+          _voiceListening = false;
+          _voiceAnswer = '';
+        });
+        _scheduleWakeWordRestart(delayMs: 350);
       }
       return;
     }
@@ -1161,11 +1133,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _wakeRestartTimer?.cancel();
     if (_speechMode == _SpeechMode.wakePassive) {
       _speechMode = _SpeechMode.idle;
-      try {
-        await _speech.stop();
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 120));
     }
+    await _offlineWake.stopListening();
     _resolveTtsCompleter();
     await _tts.stop();
     if (mounted) {
@@ -1192,7 +1161,6 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _speechMode = _SpeechMode.activeMic;
       setState(() {
         _voiceListening = true;
-        _wakeHeardPreview = '';
         _voiceQuestion = '';
         _voiceAnswer = greetingHint;
       });
@@ -1298,7 +1266,6 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       setState(() {
         _voiceListening = false;
         _voiceAnswering = false;
-        _wakeHeardPreview = '';
         _voiceQuestion = trimmed;
         _voiceAnswer = command.confirmSpeech;
         _errorBanner = null;
@@ -1314,7 +1281,6 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     setState(() {
       _voiceListening = false;
       _voiceAnswering = true;
-      _wakeHeardPreview = '';
       _voiceQuestion = trimmed;
       _voiceAnswer = 'Ok, tôi sẽ kiểm tra và trả lời bạn ngay.';
       _errorBanner = null;
@@ -1350,7 +1316,6 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _voiceListening = false;
       _voiceAnswering = false;
       _voiceSpeaking = false;
-      _wakeHeardPreview = '';
       _voiceQuestion = '';
       _voiceAnswer = '';
     });
@@ -1720,15 +1685,13 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   }
 
   Widget _buildVoiceControlsRow() {
-    final isWakeActive = _speechMode == _SpeechMode.wakePassive;
+    final isWakeActive = _speechMode == _SpeechMode.wakePassive && _offlineWake.isListening;
     final wakeActiveColor = isWakeActive
         ? const Color(0xCC0EA5E9)
         : const Color(0xCC0F766E);
     final wakeLabel = _ptkWakeEnabled
-        ? (isWakeActive
-            ? (_wakeHeardPreview.isNotEmpty ? 'PTK: "$_wakeHeardPreview"' : 'Đang chờ "PTK"...')
-            : 'Kêu PTK: Bật')
-        : 'Kêu PTK';
+        ? (isWakeActive ? 'PTK Offline: Sẵn sàng' : 'Kêu PTK: Bật')
+        : 'Kêu PTK: Tắt';
 
     return Align(
       alignment: Alignment.centerRight,
