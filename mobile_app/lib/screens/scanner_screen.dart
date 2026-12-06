@@ -1,0 +1,1279 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:camera/camera.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:google_mlkit_object_detection/google_mlkit_object_detection.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/scan_models.dart';
+import '../services/api_client.dart';
+import '../services/native_vision_service.dart';
+import '../utils/image_utils.dart';
+import '../widgets/overlay_boxes.dart';
+import '../widgets/result_bottom_sheet.dart';
+import '../widgets/settings_dialog.dart';
+
+class ScannerScreen extends StatefulWidget {
+  const ScannerScreen({super.key});
+
+  @override
+  State<ScannerScreen> createState() => _ScannerScreenState();
+}
+
+class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserver {
+  static const String _prefServerUrl = 'omni_server_url';
+  static const String _prefApiKey = 'omni_api_key';
+  static const String _prefModel = 'omni_model';
+  static const String _prefDemoMode = 'omni_demo_mode';
+  static const String _prefFastMode = 'omni_fast_mode';
+  static const String _prefDomain = 'omni_domain_mode';
+  static const String _prefHistory = 'omni_scan_history';
+
+  final ScannerApiClient _apiClient = ScannerApiClient();
+  final NativeVisionService _visionService = NativeVisionService();
+  final ImagePicker _picker = ImagePicker();
+  final FlutterTts _tts = FlutterTts();
+  final TextEditingController _customPromptCtrl = TextEditingController();
+
+  List<CameraDescription> _cameras = const [];
+  int _cameraIdx = 0;
+  CameraController? _controller;
+  bool _cameraInitializing = true;
+  String? _cameraError;
+
+  AppSettings _settings = const AppSettings();
+  bool _hasServerKey = false;
+  ScanDomain _domain = ScanDomain.auto;
+
+  bool _torchOn = false;
+  double _minZoom = 1.0;
+  double _maxZoom = 1.0;
+  List<double> _zoomSteps = const [1.0];
+  int _zoomStepIdx = 0;
+
+  Offset? _focusRingPos;
+  Timer? _focusRingTimer;
+
+  bool _liveRunning = false;
+  bool _cloudInFlight = false;
+  bool _analyzingSnapshot = false;
+  bool _sheetOpen = false;
+  DateTime _lastLiveScanAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Uint8List? _lastLiveSig;
+  Uint8List? _pinnedCloudSig;
+
+  EncodedFrame? _capturedPhoto;
+  Size? _sourceSize;
+  ScanAnalysisResult? _result;
+  String _resultModel = AppSettings.defaultModel;
+  String _resultMode = 'gemini';
+  int _selectedIndex = 0;
+  String? _errorBanner;
+  String _overlayStatusText = '';
+  List<ScanHistoryEntry> _history = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _tts.setLanguage('vi-VN');
+    _initAll();
+  }
+
+  Future<void> _initAll() async {
+    await _loadPreferences();
+    _checkHealth();
+    await _initCameras();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _stopLiveScan(silent: true);
+      final ctrl = _controller;
+      _controller = null;
+      ctrl?.dispose();
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      if (_capturedPhoto == null && _cameras.isNotEmpty) {
+        _startCamera(_cameras[_cameraIdx]);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _focusRingTimer?.cancel();
+    _customPromptCtrl.dispose();
+    _controller?.dispose();
+    _visionService.dispose();
+    _tts.stop();
+    super.dispose();
+  }
+
+  Future<void> _loadPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    final loadedSettings = AppSettings(
+      serverUrl: prefs.getString(_prefServerUrl) ?? AppSettings.defaultServerUrl,
+      apiKeyOverride: prefs.getString(_prefApiKey) ?? '',
+      modelOverride: prefs.getString(_prefModel) ?? AppSettings.defaultModel,
+      demoMode: prefs.getBool(_prefDemoMode) ?? false,
+      fastMode: prefs.getBool(_prefFastMode) ?? true,
+    );
+    final loadedDomain = ScanDomain.fromId(prefs.getString(_prefDomain));
+    final rawHist = prefs.getStringList(_prefHistory) ?? const [];
+    final parsedHist = <ScanHistoryEntry>[];
+    for (final s in rawHist) {
+      try {
+        parsedHist.add(ScanHistoryEntry.fromJsonString(s));
+      } catch (_) {
+        // Ignore corrupted history entry
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _settings = loadedSettings;
+      _domain = loadedDomain;
+      _history = parsedHist;
+    });
+  }
+
+  Future<void> _saveSettings(AppSettings next) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefServerUrl, next.serverUrl);
+    await prefs.setString(_prefApiKey, next.apiKeyOverride);
+    await prefs.setString(_prefModel, next.modelOverride);
+    await prefs.setBool(_prefDemoMode, next.demoMode);
+    await prefs.setBool(_prefFastMode, next.fastMode);
+    if (!mounted) return;
+    setState(() => _settings = next);
+    _checkHealth();
+  }
+
+  Future<void> _checkHealth() async {
+    try {
+      final status = await _apiClient.checkHealth(_settings.serverUrl);
+      if (!mounted) return;
+      setState(() {
+        _hasServerKey = status.hasServerApiKey;
+        if (status.model.isNotEmpty && _settings.modelOverride == AppSettings.defaultModel) {
+          _resultModel = status.model;
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _hasServerKey = false);
+    }
+  }
+
+  Future<void> _initCameras() async {
+    try {
+      final list = await availableCameras();
+      if (!mounted) return;
+      if (list.isEmpty) {
+        setState(() {
+          _cameraInitializing = false;
+          _cameraError = 'Không tìm thấy camera trên thiết bị. Bạn vẫn có thể chọn "Ảnh".';
+        });
+        return;
+      }
+      final backIdx = list.indexWhere((c) => c.lensDirection == CameraLensDirection.back);
+      setState(() {
+        _cameras = list;
+        _cameraIdx = backIdx >= 0 ? backIdx : 0;
+      });
+      await _startCamera(_cameras[_cameraIdx]);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _cameraInitializing = false;
+        _cameraError = 'Không mở được camera: $e';
+      });
+    }
+  }
+
+  Future<void> _startCamera(CameraDescription description) async {
+    setState(() {
+      _cameraInitializing = true;
+      _cameraError = null;
+      _torchOn = false;
+    });
+
+    final old = _controller;
+    _controller = null;
+    await old?.dispose();
+
+    const presets = [
+      ResolutionPreset.veryHigh,
+      ResolutionPreset.high,
+      ResolutionPreset.medium,
+    ];
+
+    CameraController? nextCtrl;
+    Object? lastErr;
+    for (final preset in presets) {
+      final candidate = CameraController(
+        description,
+        preset,
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.nv21,
+      );
+      try {
+        await candidate.initialize();
+        nextCtrl = candidate;
+        break;
+      } catch (e) {
+        lastErr = e;
+        await candidate.dispose();
+      }
+    }
+
+    if (nextCtrl == null) {
+      if (!mounted) return;
+      setState(() {
+        _cameraInitializing = false;
+        _cameraError = 'Không khởi tạo được camera (${lastErr ?? 'Lỗi không rõ'}).';
+      });
+      return;
+    }
+
+    try {
+      await nextCtrl.setFocusMode(FocusMode.auto);
+    } catch (_) {}
+
+    double minZ = 1.0;
+    double maxZ = 1.0;
+    try {
+      minZ = await nextCtrl.getMinZoomLevel();
+      maxZ = await nextCtrl.getMaxZoomLevel();
+    } catch (_) {}
+
+    final steps = <double>[math.max(minZ, 1.0)];
+    if (maxZ >= 2.0) steps.add(2.0);
+    if (maxZ >= 3.5) steps.add(3.0);
+
+    if (!mounted) {
+      await nextCtrl.dispose();
+      return;
+    }
+
+    final previewSize = nextCtrl.value.previewSize;
+    setState(() {
+      _controller = nextCtrl;
+      _cameraInitializing = false;
+      _minZoom = minZ;
+      _maxZoom = maxZ;
+      _zoomSteps = steps.toSet().toList();
+      _zoomStepIdx = 0;
+      if (previewSize != null) {
+        _sourceSize = Size(previewSize.height, previewSize.width);
+      }
+    });
+  }
+
+  Future<void> _switchCamera() async {
+    if (_cameras.length < 2) return;
+    await _stopLiveScan(silent: true);
+    _cameraIdx = (_cameraIdx + 1) % _cameras.length;
+    await _startCamera(_cameras[_cameraIdx]);
+  }
+
+  Future<void> _toggleTorch() async {
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final next = !_torchOn;
+    try {
+      await ctrl.setFlashMode(next ? FlashMode.torch : FlashMode.off);
+      if (mounted) setState(() => _torchOn = next);
+    } catch (_) {
+      _showError('Thiết bị này không hỗ trợ bật đèn Flash.');
+    }
+  }
+
+  Future<void> _cycleZoom() async {
+    final ctrl = _controller;
+    if (ctrl == null || _zoomSteps.length < 2) return;
+    final nextIdx = (_zoomStepIdx + 1) % _zoomSteps.length;
+    final z = _zoomSteps[nextIdx].clamp(_minZoom, _maxZoom);
+    try {
+      await ctrl.setZoomLevel(z);
+      if (mounted) {
+        setState(() {
+          _zoomStepIdx = nextIdx;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleTapToFocus(TapDownDetails details, BoxConstraints box) async {
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized || _capturedPhoto != null) return;
+    final nx = (details.localPosition.dx / math.max(1.0, box.maxWidth)).clamp(0.0, 1.0);
+    final ny = (details.localPosition.dy / math.max(1.0, box.maxHeight)).clamp(0.0, 1.0);
+
+    _focusRingTimer?.cancel();
+    setState(() => _focusRingPos = details.localPosition);
+    _focusRingTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _focusRingPos = null);
+    });
+
+    try {
+      await ctrl.setFocusMode(FocusMode.auto);
+      await ctrl.setFocusPoint(Offset(nx, ny));
+      await ctrl.setExposurePoint(Offset(nx, ny));
+    } catch (_) {}
+  }
+
+  Future<void> _toggleLiveScan() async {
+    if (_liveRunning) {
+      await _stopLiveScan();
+    } else {
+      await _startLiveScan();
+    }
+  }
+
+  Future<void> _startLiveScan() async {
+    final ctrl = _controller;
+    if (ctrl == null || !ctrl.value.isInitialized) {
+      _showError('Camera chưa sẵn sàng.');
+      return;
+    }
+
+    setState(() {
+      _errorBanner = null;
+      _capturedPhoto = null;
+      _liveRunning = true;
+      _lastLiveSig = null;
+      _pinnedCloudSig = null;
+      _overlayStatusText = _domain == ScanDomain.study
+          ? 'Chế độ Học tập: Đang đọc đề & chấm đáp án tức thì...'
+          : 'Đang bật quét ML Kit 60fps + AI đa lĩnh vực...';
+    });
+
+    if (ctrl.value.isStreamingImages) return;
+
+    try {
+      await ctrl.startImageStream(_onCameraFrame);
+    } catch (e) {
+      _showError('Không bật được luồng Quét Live: $e');
+      await _stopLiveScan();
+    }
+  }
+
+  Future<void> _stopLiveScan({bool silent = false}) async {
+    if (_liveRunning && mounted && !silent) {
+      setState(() => _liveRunning = false);
+    } else {
+      _liveRunning = false;
+    }
+    final ctrl = _controller;
+    if (ctrl != null && ctrl.value.isStreamingImages) {
+      try {
+        await ctrl.stopImageStream();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _onCameraFrame(CameraImage camImage) async {
+    if (!_liveRunning || !mounted || _sheetOpen || _capturedPhoto != null) return;
+    final ctrl = _controller;
+    if (ctrl == null) return;
+
+    final nv21 = NativeVisionService.extractNv21Bytes(camImage);
+    if (nv21 == null) return;
+
+    final camDesc = _cameras[_cameraIdx];
+    final rotation = NativeVisionService.computeRotation(
+          camDesc,
+          ctrl.value.deviceOrientation,
+        ) ??
+        InputImageRotation.rotation90deg;
+    final isPortraitRot =
+        rotation == InputImageRotation.rotation90deg ||
+        rotation == InputImageRotation.rotation270deg;
+    final uprightSize = isPortraitRot
+        ? Size(camImage.height.toDouble(), camImage.width.toDouble())
+        : Size(camImage.width.toDouble(), camImage.height.toDouble());
+
+    final currentSig = computeNv21Signature(nv21, camImage.width, camImage.height);
+    if (_pinnedCloudSig != null) {
+      final moved = frameSignatureDiff(currentSig, _pinnedCloudSig);
+      if (moved >= 20.0) {
+        _pinnedCloudSig = null;
+      }
+    }
+
+    // 1. Native on-device ML Kit tracking when not pinned to detailed Cloud boxes (and disabled in Study mode)
+    if (_pinnedCloudSig == null && _domain != ScanDomain.study) {
+      final localItems = await _visionService.processCameraFrame(
+        nv21Bytes: nv21,
+        width: camImage.width,
+        height: camImage.height,
+        rotation: rotation,
+        isFrontCamera: camDesc.lensDirection == CameraLensDirection.front,
+      );
+      if (localItems != null &&
+          localItems.isNotEmpty &&
+          mounted &&
+          _liveRunning &&
+          _pinnedCloudSig == null) {
+        setState(() {
+          _sourceSize = uprightSize;
+          _resultMode = 'realtime';
+          _resultModel = 'Nhận diện tức thì';
+          _overlayStatusText = 'Nhận diện tức thì • ${localItems.length} đối tượng';
+          _result = ScanAnalysisResult(
+            detectedDomain: 'Nhận diện tức thì',
+            objectName: localItems.first.objectName,
+            category: localItems.first.category,
+            confidence: localItems.first.confidence,
+            summary: localItems.map((it) => '#${it.index} ${it.objectName}').join(' • '),
+            extractedText: '',
+            uses: localItems.first.uses,
+            howToUse: '',
+            proInsights: '',
+            safetyNotes: '',
+            followUpTip: '',
+            items: localItems,
+          );
+          _selectedIndex = 0;
+        });
+      }
+    }
+
+    // 2. Periodically sync rich Gemini vision analysis in background isolate
+    final diff = frameSignatureDiff(currentSig, _lastLiveSig);
+    final elapsedMs = DateTime.now().difference(_lastLiveScanAt).inMilliseconds;
+    final shouldCallCloud =
+        !_cloudInFlight && (_lastLiveSig == null || diff >= 9.0 || elapsedMs >= 15000);
+    if (!shouldCallCloud) return;
+
+    _cloudInFlight = true;
+    final snapshotSig = Uint8List.fromList(currentSig);
+    final nv21Copy = Uint8List.fromList(nv21);
+    final sw = Stopwatch()..start();
+
+    try {
+      final isStudy = _domain == ScanDomain.study;
+      final rotDeg = rotation.rawValue;
+      final encoded = await encodeNv21FrameToJpeg(
+        Nv21EncodeTask(
+          nv21Bytes: nv21Copy,
+          width: camImage.width,
+          height: camImage.height,
+          rotationDegrees: rotDeg,
+          mirrorHorizontal: camDesc.lensDirection == CameraLensDirection.front,
+          maxDim: isStudy ? 960 : 860,
+          quality: isStudy ? 84 : 80,
+        ),
+      );
+      if (!_liveRunning || !mounted) return;
+
+      final response = await _apiClient.analyzeImage(
+        settings: _settings,
+        imageBase64: encoded.base64Data,
+        customPrompt: _customPromptCtrl.text,
+        domain: _domain,
+        liveMode: true,
+      );
+      if (!_liveRunning || !mounted) return;
+
+      _lastLiveSig = snapshotSig;
+      _lastLiveScanAt = DateTime.now();
+
+      final postDiff = frameSignatureDiff(_lastLiveSig, currentSig);
+      final panLimit = isStudy ? 34.0 : 24.0;
+      if (postDiff < panLimit) {
+        _pinnedCloudSig = snapshotSig;
+        final secs = (sw.elapsedMilliseconds / 1000.0).toStringAsFixed(1);
+        final count = response.result.items.length;
+        setState(() {
+          _errorBanner = null;
+          _sourceSize = Size(encoded.width.toDouble(), encoded.height.toDouble());
+          _result = response.result;
+          _resultMode = response.mode;
+          _resultModel = response.model;
+          _selectedIndex = 0;
+          _overlayStatusText = isStudy
+              ? 'Học tập (${secs}s) • $count câu (${response.model})'
+              : 'AI đa ngành (${secs}s) • $count đối tượng';
+        });
+      }
+    } catch (e) {
+      if (mounted && _liveRunning) {
+        setState(() {
+          _errorBanner = e.toString().replaceFirst('Exception: ', '');
+          _overlayStatusText = 'Tạm lỗi kết nối, vẫn đang bám khung...';
+        });
+      }
+    } finally {
+      _cloudInFlight = false;
+    }
+  }
+
+  Future<void> _captureAndAnalyze() async {
+    await _stopLiveScan();
+    setState(() {
+      _errorBanner = null;
+      _analyzingSnapshot = true;
+    });
+
+    final sw = Stopwatch()..start();
+    try {
+      EncodedFrame frame;
+      if (_capturedPhoto != null) {
+        frame = _capturedPhoto!;
+      } else {
+        final ctrl = _controller;
+        if (ctrl == null || !ctrl.value.isInitialized) {
+          throw Exception('Camera chưa sẵn sàng. Hãy bật camera hoặc chọn ảnh từ máy.');
+        }
+        final xFile = await ctrl.takePicture();
+        final rawBytes = await xFile.readAsBytes();
+        frame = await compressAndEncodeImage(rawBytes, maxDim: 1600, quality: 90);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _capturedPhoto = frame;
+        _sourceSize = Size(frame.width.toDouble(), frame.height.toDouble());
+      });
+
+      final response = await _apiClient.analyzeImage(
+        settings: _settings,
+        imageBase64: frame.base64Data,
+        customPrompt: _customPromptCtrl.text,
+        domain: _domain,
+        liveMode: false,
+      );
+      if (!mounted) return;
+
+      final secs = (sw.elapsedMilliseconds / 1000.0).toStringAsFixed(1);
+      final count = response.result.items.length;
+      setState(() {
+        _analyzingSnapshot = false;
+        _result = response.result;
+        _resultMode = response.mode;
+        _resultModel = response.model;
+        _selectedIndex = 0;
+        _overlayStatusText = 'Hoàn tất (${secs}s)${count > 1 ? ' • $count mục' : ''}';
+      });
+
+      await _saveHistoryEntry(frame, response);
+
+      if (!mounted) return;
+      if (_domain == ScanDomain.study && count > 0) {
+        // Keep green/red answers visible immediately over the worksheet!
+      } else {
+        _openResultSheet();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _analyzingSnapshot = false;
+        _errorBanner = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _pickGalleryImage() async {
+    await _stopLiveScan();
+    final picked = await _picker.pickImage(source: ImageSource.gallery);
+    if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    final encoded = await compressAndEncodeImage(bytes, maxDim: 1600, quality: 90);
+    if (!mounted) return;
+    setState(() {
+      _errorBanner = null;
+      _capturedPhoto = encoded;
+      _sourceSize = Size(encoded.width.toDouble(), encoded.height.toDouble());
+      _result = null;
+      _overlayStatusText = 'Đã chọn ảnh — bấm Chụp & Quét để phân tích';
+    });
+  }
+
+  void _retakeCamera() {
+    setState(() {
+      _capturedPhoto = null;
+      _result = null;
+      _errorBanner = null;
+      _overlayStatusText = '';
+      if (_controller?.value.previewSize != null) {
+        final p = _controller!.value.previewSize!;
+        _sourceSize = Size(p.height, p.width);
+      }
+    });
+  }
+
+  Future<void> _saveHistoryEntry(EncodedFrame frame, AnalyzeResponse res) async {
+    final now = DateTime.now();
+    final timeStr =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final thumb = await compressAndEncodeImage(frame.jpegBytes, maxDim: 320, quality: 72);
+    final entry = ScanHistoryEntry(
+      id: now.millisecondsSinceEpoch,
+      createdAtLabel: timeStr,
+      model: res.model,
+      mode: res.mode,
+      imageBase64: thumb.base64Data,
+      result: res.result,
+    );
+    final updated = [entry, ..._history].take(6).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_prefHistory, updated.map((e) => e.toJsonString()).toList());
+    if (mounted) setState(() => _history = updated);
+  }
+
+  Future<void> _clearHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefHistory);
+    if (mounted) setState(() => _history = const []);
+  }
+
+  Future<void> _openSettings() async {
+    final updated = await showDialog<AppSettings>(
+      context: context,
+      builder: (_) => SettingsDialog(initialSettings: _settings),
+    );
+    if (updated != null) {
+      await _saveSettings(updated);
+    }
+  }
+
+  Future<void> _openResultSheet() async {
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return ResultBottomSheet(
+            activeDomain: _domain,
+            fastMode: _settings.fastMode,
+            customPromptController: _customPromptCtrl,
+            result: _result,
+            resultModel: _resultModel,
+            resultMode: _resultMode,
+            selectedIndex: _selectedIndex,
+            isAnalyzing: _analyzingSnapshot,
+            history: _history,
+            onSelectDomain: (d) async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(_prefDomain, d.id);
+              if (mounted) {
+                setState(() {
+                  _domain = d;
+                  if (d == ScanDomain.study && _resultMode == 'realtime') {
+                    _result = null;
+                    _pinnedCloudSig = null;
+                  }
+                  _lastLiveSig = null;
+                });
+              }
+              setSheetState(() {});
+            },
+            onToggleFastMode: (val) async {
+              await _saveSettings(_settings.copyWith(fastMode: val));
+              setSheetState(() {});
+            },
+            onSelectItem: (idx) {
+              if (mounted) setState(() => _selectedIndex = idx);
+              setSheetState(() {});
+            },
+            onSpeak: _speakLastResult,
+            onAskFollowUp: _askFollowUp,
+            onLoadHistory: (entry) {
+              final bytes = base64Decode(entry.imageBase64);
+              setState(() {
+                _capturedPhoto = EncodedFrame(
+                  jpegBytes: bytes,
+                  base64Data: entry.imageBase64,
+                  width: 320,
+                  height: 320,
+                );
+                _result = entry.result;
+                _resultModel = entry.model;
+                _resultMode = entry.mode;
+                _selectedIndex = 0;
+              });
+            },
+            onClearHistory: () async {
+              await _clearHistory();
+              setSheetState(() {});
+            },
+          );
+        },
+      ),
+    );
+    _sheetOpen = false;
+  }
+
+  Future<String> _askFollowUp(String question) async {
+    final res = _result;
+    final items = res?.items ?? const <DetectedObjectItem>[];
+    final active = items.isNotEmpty ? items[_selectedIndex.clamp(0, items.length - 1)] : null;
+    final ctx = active != null
+        ? '${active.objectName} (${active.category}): ${active.shortUse}'
+        : (res?.objectName ?? '');
+
+    return _apiClient.askFollowUp(
+      settings: _settings,
+      imageBase64: _capturedPhoto?.base64Data ?? '',
+      itemContext: ctx,
+      question: question,
+      domain: _domain,
+    );
+  }
+
+  Future<void> _speakLastResult() async {
+    final res = _result;
+    if (res == null) return;
+    await _tts.stop();
+    final items = res.items;
+    final graded = items.where((e) => e.isStudyGraded).toList();
+    final String text;
+    if (graded.isNotEmpty) {
+      text = graded.map((it) {
+        final lbl = it.questionLabel.isNotEmpty ? it.questionLabel : 'Câu ${it.index}';
+        final status = it.gradeStatus == GradeStatus.correct
+            ? 'đúng'
+            : (it.gradeStatus == GradeStatus.wrong
+                ? 'sai, bài làm là ${it.studentAnswer}, đáp án đúng là'
+                : 'đáp án là');
+        return '$lbl $status ${it.correctAnswer}. ${it.shortUse}';
+      }).join(' ');
+    } else if (items.length > 1) {
+      text =
+          'Phát hiện ${items.length} đối tượng. ${items.map((it) => 'Số ${it.index}: ${it.objectName}. ${it.shortUse}').join(' ')}';
+    } else {
+      text = '${res.objectName}. ${res.summary}. ${res.uses.join('. ')}';
+    }
+    await _tts.speak(text);
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    setState(() => _errorBanner = message);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pad = MediaQuery.paddingOf(context);
+    final items = _result?.items ?? const <DetectedObjectItem>[];
+    final readyColor = _settings.demoMode
+        ? const Color(0xFFF59E0B)
+        : ((_hasServerKey || _settings.apiKeyOverride.isNotEmpty)
+            ? const Color(0xFF10B981)
+            : const Color(0xFF94A3B8));
+    final previewH = _controller?.value.previewSize?.height.round() ?? 0;
+    final previewW = _controller?.value.previewSize?.width.round() ?? 0;
+    final minSide = math.min(previewW, previewH);
+    final resTag = minSide >= 1080 ? ' • FHD' : (minSide >= 720 ? ' • HD' : '');
+    final statusLabel = _settings.demoMode
+        ? 'Demo'
+        : ((_hasServerKey || _settings.apiKeyOverride.isNotEmpty)
+            ? 'Sẵn sàng$resTag'
+            : 'Chờ kết nối');
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF02050C),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. Fullscreen camera preview or captured snapshot
+          LayoutBuilder(
+            builder: (context, constraints) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) => _handleTapToFocus(d, constraints),
+                child: _buildCameraOrPhotoStage(),
+              );
+            },
+          ),
+
+          // 2. Tap-to-focus ring
+          if (_focusRingPos != null)
+            Positioned(
+              left: _focusRingPos!.dx - 32,
+              top: _focusRingPos!.dy - 32,
+              child: IgnorePointer(
+                child: Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF4ADE80), width: 2.2),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x884ADE80), blurRadius: 12),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // 3. Scanning laser indicator
+          if (_analyzingSnapshot)
+            const IgnorePointer(
+              child: Align(
+                alignment: Alignment.center,
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  color: Color(0xFF10B981),
+                  backgroundColor: Colors.transparent,
+                ),
+              ),
+            ),
+
+          // 4. Numbered bounding boxes & Study green/red answer overlays
+          BoundingBoxesOverlay(
+            items: items,
+            selectedIndex: _selectedIndex,
+            sourceSize: _sourceSize,
+            onSelectItem: (idx) {
+              setState(() => _selectedIndex = idx);
+              _openResultSheet();
+            },
+          ),
+
+          // 5. Top transparent Glass HUD
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(10, pad.top + 8, 10, 12),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x66000000), Colors.transparent],
+                ),
+              ),
+              child: Row(
+                children: [
+                  _GlassPill(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(color: readyColor, shape: BoxShape.circle),
+                        ),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'AI Omni',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          statusLabel,
+                          style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  if (_zoomSteps.length > 1) ...[
+                    _GlassBtn(
+                      label: '${_zoomSteps[_zoomStepIdx].toStringAsFixed(_zoomSteps[_zoomStepIdx] % 1 == 0 ? 0 : 1)}x',
+                      onTap: _cycleZoom,
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  _GlassBtn(
+                    label: _torchOn ? 'Tắt Flash' : 'Flash',
+                    highlighted: _torchOn,
+                    onTap: _toggleTorch,
+                  ),
+                  const SizedBox(width: 5),
+                  if (_cameras.length > 1) ...[
+                    _GlassBtn(label: 'Đổi Cam', onTap: _switchCamera),
+                    const SizedBox(width: 5),
+                  ],
+                  _GlassBtn(label: 'Ảnh', onTap: _pickGalleryImage),
+                  const SizedBox(width: 5),
+                  _GlassBtn(label: 'Cài đặt', onTap: _openSettings),
+                ],
+              ),
+            ),
+          ),
+
+          // 6. Bottom transparent Glass HUD + live summary
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(10, 16, 10, pad.bottom + 10),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Color(0x88000000), Colors.transparent],
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_errorBanner != null)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0x88991B1B),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0x88F87171)),
+                      ),
+                      child: Text(
+                        _errorBanner!,
+                        style: const TextStyle(color: Color(0xFFFEE2E2), fontSize: 12.5),
+                      ),
+                    ),
+                  if (_liveRunning || _result != null || _overlayStatusText.isNotEmpty)
+                    _buildSummaryBanner(items),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ActionButton(
+                          label: _liveRunning ? 'Dừng Live' : 'Quét Live',
+                          borderColor: _liveRunning
+                              ? const Color(0xE6F87171)
+                              : const Color(0x8C7DD3FC),
+                          bgColor: _liveRunning
+                              ? const Color(0x40EF4444)
+                              : const Color(0x240EA5E9),
+                          onTap: _toggleLiveScan,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        flex: 12,
+                        child: _ActionButton(
+                          label: _analyzingSnapshot ? 'Đang quét...' : 'Chụp & Quét',
+                          borderColor: const Color(0xBF6EE7B7),
+                          bgColor: const Color(0x2B10B981),
+                          onTap: _analyzingSnapshot ? null : _captureAndAnalyze,
+                        ),
+                      ),
+                      if (_capturedPhoto != null) ...[
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _ActionButton(
+                            label: 'Quay lại',
+                            borderColor: const Color(0x45FFFFFF),
+                            bgColor: const Color(0x33000000),
+                            onTap: _retakeCamera,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _ActionButton(
+                          label: _domain.shortLabel,
+                          countBadge: items.isNotEmpty ? items.length : null,
+                          borderColor: const Color(0x45FFFFFF),
+                          bgColor: const Color(0x33000000),
+                          onTap: _openResultSheet,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCameraOrPhotoStage() {
+    if (_capturedPhoto != null) {
+      return SizedBox.expand(
+        child: Image.memory(
+          _capturedPhoto!.jpegBytes,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+
+    if (_cameraInitializing) {
+      return const Center(
+        child: CircularProgressIndicator(color: Color(0xFF10B981)),
+      );
+    }
+
+    if (_cameraError != null || _controller == null || !_controller!.value.isInitialized) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: const Color(0x730C1222),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0x42FFFFFF)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _cameraError ?? 'Chưa mở được camera.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 14),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF10B981)),
+                      onPressed: _initCameras,
+                      child: const Text('Thử mở Camera'),
+                    ),
+                    const SizedBox(width: 10),
+                    OutlinedButton(
+                      onPressed: _pickGalleryImage,
+                      child: const Text('Tải ảnh lên', style: TextStyle(color: Colors.white)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final previewSize = _controller!.value.previewSize!;
+    return SizedBox.expand(
+      child: FittedBox(
+        fit: BoxFit.cover,
+        child: SizedBox(
+          width: previewSize.height,
+          height: previewSize.width,
+          child: CameraPreview(_controller!),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSummaryBanner(List<DetectedObjectItem> items) {
+    final graded = items.where((e) => e.isStudyGraded).toList();
+    final String summaryLine;
+    if (graded.isNotEmpty) {
+      final ok = graded.where((e) => e.gradeStatus == GradeStatus.correct).length;
+      final bad = graded.where((e) => e.gradeStatus == GradeStatus.wrong).length;
+      final solved = graded.where((e) => e.gradeStatus == GradeStatus.solved).length;
+      final parts = <String>[
+        if (ok > 0) '✓ $ok Đúng',
+        if (bad > 0) '✗ $bad Sai',
+        if (solved > 0) '✓ $solved Đáp án',
+      ];
+      summaryLine = '${parts.join(' • ')} — Chạm câu trên hình để xem giải chi tiết';
+    } else if (items.length > 1) {
+      summaryLine = items.map((e) => '#${e.index} ${e.objectName}').join(' • ');
+    } else if (_result != null) {
+      summaryLine = _result!.objectName;
+    } else {
+      summaryLine = 'Đưa camera tới đồ vật hoặc bài tập';
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0x52000000),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0x38FFFFFF)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: _liveRunning ? const Color(0xFFEF4444) : const Color(0xFF10B981),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  summaryLine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                onTap: _openResultSheet,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0x33FFFFFF),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    'Chi tiết ⌃',
+                    style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_overlayStatusText.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                _overlayStatusText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Color(0xDDE2E8F0), fontSize: 11.5),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GlassPill extends StatelessWidget {
+  const _GlassPill({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0x38000000),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0x42FFFFFF)),
+      ),
+      child: child,
+    );
+  }
+}
+
+class _GlassBtn extends StatelessWidget {
+  const _GlassBtn({required this.label, required this.onTap, this.highlighted = false});
+
+  final String label;
+  final VoidCallback onTap;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        decoration: BoxDecoration(
+          color: highlighted ? const Color(0x45F59E0B) : const Color(0x38000000),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: highlighted ? const Color(0xD9FDE68A) : const Color(0x42FFFFFF),
+          ),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionButton extends StatelessWidget {
+  const _ActionButton({
+    required this.label,
+    required this.borderColor,
+    required this.bgColor,
+    required this.onTap,
+    this.countBadge,
+  });
+
+  final String label;
+  final Color borderColor;
+  final Color bgColor;
+  final VoidCallback? onTap;
+  final int? countBadge;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: borderColor, width: 1.3),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.8,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (countBadge != null && countBadge! > 0) ...[
+              const SizedBox(width: 5),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: const Color(0xD910B981),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '$countBadge',
+                  style: const TextStyle(
+                    color: Color(0xFF032217),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

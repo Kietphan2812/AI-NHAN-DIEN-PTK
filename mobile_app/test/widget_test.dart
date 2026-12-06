@@ -1,0 +1,104 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:ai_omni_scanner/models/scan_models.dart';
+import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
+
+void main() {
+  test('ScanAnalysisResult parses multi-object and Study grading fields', () {
+    final parsed = ScanAnalysisResult.fromJson({
+      'detectedDomain': 'Học tập — Toán & Hóa',
+      'summary': 'Đã chấm 2 câu.',
+      'items': [
+        {
+          'objectName': 'Câu 1: x = 4',
+          'category': 'Toán học',
+          'confidenceScore': 96,
+          'box_2d': [120, 80, 240, 720],
+          'questionLabel': 'Câu 1',
+          'studentAnswer': 'x = 4',
+          'correctAnswer': 'x = 4',
+          'gradeStatus': 'correct',
+          'shortUse': 'Giải đúng từng bước.',
+        },
+        {
+          'objectName': 'Câu 2: Cân bằng FeCl2',
+          'category': 'Hóa học',
+          'confidenceScore': 95,
+          'box_2d': [320, 80, 480, 780],
+          'questionLabel': 'Câu 2',
+          'studentAnswer': 'Fe + HCl -> FeCl + H2',
+          'correctAnswer': 'Fe + 2HCl -> FeCl2 + H2',
+          'gradeStatus': 'wrong',
+          'shortUse': 'Sai công thức muối sắt II.',
+        },
+      ],
+    });
+
+    expect(parsed.items.length, 2);
+    expect(parsed.items[0].gradeStatus, GradeStatus.correct);
+    expect(parsed.items[1].gradeStatus, GradeStatus.wrong);
+    expect(parsed.items[1].correctAnswer, 'Fe + 2HCl -> FeCl2 + H2');
+  });
+
+  testWidgets('BoundingBoxesOverlay renders green and red badges for Study items', (tester) async {
+    final items = [
+      const DetectedObjectItem(
+        index: 1,
+        objectName: 'Câu 1',
+        category: 'Toán',
+        confidenceScore: 98,
+        confidence: 'Cao',
+        box2d: [100, 100, 250, 700],
+        questionLabel: 'Câu 1',
+        studentAnswer: 'x = 4',
+        correctAnswer: 'x = 4',
+        gradeStatus: GradeStatus.correct,
+        extractedText: '',
+        shortUse: 'Đúng',
+        uses: ['Đúng'],
+        howToUse: '',
+        proInsights: '',
+        safetyNotes: '',
+      ),
+      const DetectedObjectItem(
+        index: 2,
+        objectName: 'Câu 2',
+        category: 'Hóa',
+        confidenceScore: 95,
+        confidence: 'Cao',
+        box2d: [380, 100, 560, 820],
+        questionLabel: 'Câu 2',
+        studentAnswer: 'FeCl',
+        correctAnswer: 'FeCl2',
+        gradeStatus: GradeStatus.wrong,
+        extractedText: '',
+        shortUse: 'Sai',
+        uses: ['Sai'],
+        howToUse: '',
+        proInsights: '',
+        safetyNotes: '',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 400,
+            height: 800,
+            child: BoundingBoxesOverlay(
+              items: items,
+              selectedIndex: 0,
+              sourceSize: const Size(1000, 2000),
+              onSelectItem: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('Câu 1 ✓ ĐÚNG: x = 4'), findsOneWidget);
+    expect(find.textContaining('Câu 2 ✗ SAI: "FeCl"'), findsOneWidget);
+  });
+}
