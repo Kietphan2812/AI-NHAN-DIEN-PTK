@@ -1124,6 +1124,11 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
   renderStudyGradeBanner(item);
   renderNatureToxicityBanner(active, fallbackResult);
   renderStudyVisualBlock(item, fallbackResult);
+  
+  // Health Mode - render health-specific UI if detected
+  if (active.severityLevel || active.mainDiagnosis || active.suggestedMedications) {
+    renderHealthModeUI(active, fallbackResult);
+  }
 
   const dishes = Array.isArray(active.suggestedDishes) && active.suggestedDishes.length > 0
     ? active.suggestedDishes
@@ -1530,7 +1535,11 @@ function frameDiffScore(sigA, sigB) {
 async function requestAnalysis(captured, options = {}) {
   state.lastCapturedImage = captured;
   const settings = getSettings();
-  const response = await fetch('/api/analyze', {
+  
+  // Route to health endpoint if health-mode domain is selected
+  const endpoint = state.domainMode === 'health-mode' ? '/api/health' : '/api/analyze';
+  
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

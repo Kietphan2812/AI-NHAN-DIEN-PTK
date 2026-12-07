@@ -210,3 +210,130 @@ function escapeHtml(text) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { renderHealthResult };
 }
+
+/**
+ * Render health mode UI integrated into the result sheet
+ * This function updates the result sheet DOM elements to show health-specific fields
+ */
+function renderHealthModeUI(activeItem, fallbackResult) {
+  // Update standard fields
+  if (activeItem.mainDiagnosis) {
+    els.resObjectName.textContent = activeItem.mainDiagnosis;
+  }
+  
+  // Update summary with severity level
+  if (activeItem.severityLevel) {
+    const severityLabels = {
+      mild: '🟢 Nhẹ',
+      moderate: '🟡 Trung bình',
+      severe: '🟠 Nặng',
+      emergency: '🔴 KHẨN CẤP',
+    };
+    const severityLabel = severityLabels[activeItem.severityLevel] || '⚫ Chưa xác định';
+    els.resSummary.textContent = `${severityLabel} — ${activeItem.category || 'Chẩn đoán y tế'}`;
+  }
+
+  // Show emergency warning if needed
+  if (activeItem.emergencyWarning) {
+    const emergencyDiv = document.createElement('div');
+    emergencyDiv.style.cssText = 'background: #F44336; color: white; padding: 16px; border-radius: 8px; margin-bottom: 16px; border-left: 4px solid #C62828;';
+    emergencyDiv.innerHTML = `
+      <strong style="font-size: 18px;">🚨 CẢNH BÁO KHẨN CẤP 🚨</strong>
+      <p style="margin: 8px 0 0 0; font-size: 14px;">${escapeHtml(activeItem.emergencyReason || 'Cần can thiệp y tế ngay lập tức!')}</p>
+      <p style="margin: 8px 0 0 0; font-weight: bold;">GỌI CẤP CỨU: 115</p>
+    `;
+    els.resultContent.insertBefore(emergencyDiv, els.resultContent.firstChild);
+  }
+
+  // Symptoms
+  if (activeItem.symptoms && activeItem.symptoms.length > 0) {
+    els.resUses.innerHTML = '';
+    for (const symptom of activeItem.symptoms) {
+      const li = document.createElement('li');
+      li.textContent = `📌 ${symptom}`;
+      els.resUses.appendChild(li);
+    }
+  }
+
+  // Show possible diseases in a custom section
+  if (activeItem.possibleDiseases && activeItem.possibleDiseases.length > 0) {
+    if (els.formulasBlock) {
+      els.formulasBlock.classList.remove('hidden');
+      els.formulasBlock.querySelector('h4').textContent = '🔍 Chẩn đoán khả năng';
+      els.resFormulas.innerHTML = '';
+      for (const disease of activeItem.possibleDiseases) {
+        const span = document.createElement('span');
+        span.className = 'formula-chip';
+        span.textContent = disease;
+        els.resFormulas.appendChild(span);
+      }
+    }
+  }
+
+  // Suggested medications
+  if (activeItem.suggestedMedications && activeItem.suggestedMedications.length > 0) {
+    if (els.suggestedDishesBlock) {
+      els.suggestedDishesBlock.classList.remove('hidden');
+      els.suggestedDishesBlock.querySelector('h4').textContent = '💊 Thuốc gợi ý';
+      els.resSuggestedDishes.innerHTML = '';
+      for (const med of activeItem.suggestedMedications) {
+        const li = document.createElement('li');
+        li.textContent = med;
+        els.resSuggestedDishes.appendChild(li);
+      }
+    }
+  }
+
+  // Home remedies
+  if (activeItem.homeRemedies && activeItem.homeRemedies.length > 0) {
+    if (els.stepsBlock) {
+      els.stepsBlock.classList.remove('hidden');
+      els.stepsBlock.querySelector('h4').textContent = '🏠 Điều trị tại nhà';
+      els.resStepsList.innerHTML = '';
+      for (const remedy of activeItem.homeRemedies) {
+        const li = document.createElement('li');
+        li.className = 'solution-step-item';
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'solution-step-title';
+        titleDiv.textContent = remedy;
+        li.appendChild(titleDiv);
+        els.resStepsList.appendChild(li);
+      }
+    }
+  }
+
+  // When to see doctor
+  if (activeItem.whenToSeeDoctor && activeItem.whenToSeeDoctor.length > 0) {
+    const doctorDiv = document.createElement('div');
+    doctorDiv.className = 'info-block';
+    doctorDiv.style.cssText = 'background: #FFF3E0; padding: 12px; border-radius: 8px; border-left: 4px solid #FF9800; margin-bottom: 16px;';
+    
+    const h4 = document.createElement('h4');
+    h4.style.color = '#E65100';
+    h4.textContent = '👨‍⚕️ Khi nào gặp bác sĩ:';
+    doctorDiv.appendChild(h4);
+    
+    const ul = document.createElement('ul');
+    for (const item of activeItem.whenToSeeDoctor) {
+      const li = document.createElement('li');
+      li.textContent = item;
+      ul.appendChild(li);
+    }
+    doctorDiv.appendChild(ul);
+    els.resultContent.appendChild(doctorDiv);
+  }
+
+  // Health-specific safety notes
+  if (activeItem.safetyNotes && els.safetyBlock) {
+    els.safetyBlock.classList.remove('hidden');
+    els.resSafety.textContent = `⚠️ ${activeItem.safetyNotes}`;
+  }
+
+  // Health disclaimer
+  if (els.tipBlock) {
+    els.tipBlock.classList.remove('hidden');
+    els.tipBlock.className = 'alert alert-warning';
+    els.resTip.textContent = 'Thông tin này CHỈ MANG TÍNH THAM KHẢO. Hãy gặp bác sĩ để được chẩn đoán và điều trị chính xác.';
+  }
+}
+
