@@ -1,6 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DOMAIN_PRESETS, getNaturePrompt, getStudyPrompt } = require('./prompts');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
@@ -127,15 +128,7 @@ function readJsonBody(req) {
   });
 }
 
-const DOMAIN_PRESETS = {
-  auto: 'Tự động nhận diện mọi lĩnh vực (đồ vật, kỹ thuật, học tập/bài tập, thuốc/mỹ phẩm, thực phẩm, cây cối/động vật, văn bản/biển báo, công nghệ/mã lỗi...)',
-  objects: 'Đồ vật, công cụ, gia dụng & thiết bị đời sống',
-  study: 'Học tập, sách vở, bài tập Toán/Lý/Hóa/Sinh/Văn/Anh/Tin, công thức & biểu đồ',
-  tech: 'Kỹ thuật, linh kiện điện tử, cơ khí, máy móc, phần cứng & mã lỗi màn hình',
-  health: 'Thuốc, thực phẩm chức năng, mỹ phẩm & vật tư y tế (đọc thành phần, công dụng, cảnh báo tham khảo)',
-  nature: 'Thực phẩm, món ăn, cây cối, hoa lá, động vật & côn trùng',
-  text: 'Đọc chữ (OCR), dịch ngoại ngữ, giải thích biển báo, nhãn mác & tài liệu',
-};
+// DOMAIN_PRESETS imported from prompts.js above
 
 function buildAnalysisSchema(liveMode, domainMode = 'auto') {
   const isStudy = domainMode === 'study';

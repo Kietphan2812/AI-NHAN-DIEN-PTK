@@ -1,7 +1,38 @@
 {
-  "versionCode": 14,
-  "versionName": "1.0.13",
+  "versionCode": 15,
+  "versionName": "1.0.14",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Sửa nhận diện giọng gọi PTK và Kiệt (KWS + ASR ngoại tuyến, thu âm MIC sạch, chống lỗi kẹt trạng thái micro).",
-  "forceUpdate": false
+  "releaseNotes": "🌿 Enhanced Nature Mode: Chi tiết đầy đủ cây thực vật, độc tính, công dụng thuốc, ẩm thực. 📚 Improved Study Mode: Chấm bài chi tiết, giải bài rõ ràng. ⚡ Tối ưu hiệu suất & UI.",
+  "forceUpdate": false,
+  "features": {
+    "natureMode": {
+      "version": "2.0",
+      "description": "Nhận diện chi tiết cây thực vật, độc tính %, công dụng làm thuốc, chữa bệnh gì, cách ăn, chống chỉ định",
+      "highlights": [
+        "Tên cây + tên khoa học Latin",
+        "Độc tính % chính xác (0-100%)",
+        "Hoạt chất gây độc (Toxin Name)",
+        "Bệnh có thể chữa (Treats Diseases)",
+        "Công thức chế biến & món ăn gợi ý",
+        "Cảnh báo ĐỘC TỐ CHẾT NGƯỜI (nếu có)"
+      ]
+    },
+    "studyMode": {
+      "version": "2.0",
+      "description": "Chấm điểm bài tập, giải chi tiết, hiển thị sai lỗi rõ ràng",
+      "highlights": [
+        "Chấm: Correct/Wrong/Solved",
+        "Ghi rõ SAI Ở ĐÂU nếu sai",
+        "Giải bước từng bước (Solution Steps)",
+        "Vẽ đồ thị (Function plots, Geometry)",
+        "Công thức toán & khoa học",
+        "Hiển thị trực tiếp lên màn hình"
+      ]
+    },
+    "autoUpdate": {
+      "enabled": true,
+      "checkInterval": 86400000
+    }
+  }
 }
+
