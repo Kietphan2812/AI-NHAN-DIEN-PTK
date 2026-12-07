@@ -37,6 +37,7 @@ class BoundingBoxesOverlay extends StatelessWidget {
 
   bool _isRichStudyItem(DetectedObjectItem item) {
     if (!item.isStudyGraded) return false;
+    if (item.gradeStatus == GradeStatus.wrong) return true;
     final ans = item.correctAnswer.trim();
     final how = item.howToUse.trim();
     if (item.solutionSteps.length >= 2) return true;
@@ -133,27 +134,34 @@ class BoundingBoxesOverlay extends StatelessWidget {
 
           final isStudy = !item.isToxic && item.isStudyGraded;
           final richStudy = isStudy && _isRichStudyItem(item);
+          final richNature = !item.isToxic && !isStudy && item.isNatureRich;
           final compactTag = isStudy && !richStudy ? _compactStudyChipText(item, i) : '';
           final double estW = item.isToxic
-              ? math.min(265.0, viewSize.width - 16.0)
-              : richStudy
-                  ? math.min(315.0, viewSize.width - 16.0)
-                  : isStudy
-                      ? (compactTag.length * 7.2 + 20.0)
-                          .clamp(62.0, math.min(185.0, viewSize.width * 0.48))
-                          .toDouble()
-                      : (item.suggestedDishes.isNotEmpty
-                          ? math.min(235.0, viewSize.width * 0.65)
-                          : (denseMode ? 148.0 : 172.0));
-          final estH = richStudy ? 132.0 : (isStudy ? 22.0 : 26.0);
+              ? math.min(295.0, viewSize.width - 16.0)
+              : richNature
+                  ? math.min(310.0, viewSize.width - 16.0)
+                  : richStudy
+                      ? math.min(315.0, viewSize.width - 16.0)
+                      : isStudy
+                          ? (compactTag.length * 7.2 + 20.0)
+                              .clamp(62.0, math.min(185.0, viewSize.width * 0.48))
+                              .toDouble()
+                          : (denseMode ? 148.0 : 172.0);
+          final estH = item.isToxic
+              ? 88.0
+              : richNature
+                  ? 124.0
+                  : richStudy
+                      ? (item.gradeStatus == GradeStatus.wrong && item.solutionSteps.isEmpty ? 84.0 : 132.0)
+                      : (isStudy ? 22.0 : 26.0);
 
           final maxLabelX = math.max(8.0, viewSize.width - estW - 8.0);
           final maxLabelY = math.max(safeTop, maxBottom - estH);
 
-          final candidates = richStudy
+          final candidates = (richStudy || richNature || item.isToxic)
               ? <Offset>[
-                  Offset(boxRect.left + 4, boxRect.top + 6),
                   Offset(boxRect.left + 4, boxRect.bottom + 4),
+                  Offset(boxRect.left + 4, boxRect.top + 6),
                   Offset(8.0, boxRect.top - estH - 4),
                 ]
               : isStudy
@@ -270,24 +278,127 @@ class _OverlayPill extends StatelessWidget {
     if (item.isToxic) {
       final pct = item.toxicityPercent > 0 ? item.toxicityPercent : 85;
       final tox = item.toxinName.isNotEmpty ? ' (${item.toxinName})' : '';
+      final warn = item.safetyNotes.isNotEmpty ? item.safetyNotes : item.shortUse;
       return ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
+        constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 120),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: const Color(0xEF7F1D1D),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(color: const Color(0xFFF87171), width: 1.6),
             boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
           ),
-          child: Text(
-            '☠ KHÔNG ĂN ĐƯỢC • Độc tố $pct%$tox',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xFFFEE2E2),
-              fontWeight: FontWeight.w800,
-              fontSize: 11.8,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '☠ ${item.objectName} • KHÔNG ĂN ĐƯỢC',
+                  style: const TextStyle(
+                    color: Color(0xFFFEE2E2),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+                Text(
+                  'Độc tố: $pct%$tox',
+                  style: const TextStyle(
+                    color: Color(0xFFFCA5A5),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11.4,
+                  ),
+                ),
+                if (warn.isNotEmpty)
+                  Text(
+                    warn,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Color(0xFFFECACA), fontSize: 11),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (!item.isStudyGraded && item.isNatureRich) {
+      final safeLabel = item.edibilityStatus == 'caution'
+          ? '⚠ Độc tính ${item.toxicityPercent}% (Cần sơ chế kỹ)'
+          : '✅ An toàn • Độc tính ${item.toxicityPercent}%';
+      final medText = item.treatsDiseases.isNotEmpty
+          ? '💊 Làm thuốc: ${item.treatsDiseases.take(3).join(' • ')}'
+          : (item.medicinal ? '💊 Có thể dùng làm dược liệu' : '');
+      final partsText = [
+        if (item.partsUsed.isNotEmpty) item.partsUsed,
+        if (item.activeCompounds.isNotEmpty) item.activeCompounds,
+      ].join(' • ');
+      final dishText = item.suggestedDishes.isNotEmpty
+          ? '🍳 Món ăn: ${item.suggestedDishes.take(3).join(', ')}'
+          : '';
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 150),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xDE052E16),
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: isSelected ? const Color(0xFF4ADE80) : const Color(0xFF10B981),
+              width: isSelected ? 1.8 : 1.2,
+            ),
+            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '#${item.index > 0 ? item.index : index + 1} ${item.objectName}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.2,
+                  ),
+                ),
+                Text(
+                  safeLabel,
+                  style: const TextStyle(
+                    color: Color(0xFF4ADE80),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 11.2,
+                  ),
+                ),
+                if (medText.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      medText,
+                      style: const TextStyle(color: Color(0xFFA7F3D0), fontSize: 11.2),
+                    ),
+                  ),
+                if (partsText.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      '🌿 $partsText',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Color(0xFFCCFBF1), fontSize: 10.8),
+                    ),
+                  ),
+                if (dishText.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      dishText,
+                      style: const TextStyle(color: Color(0xFFFDE68A), fontSize: 11.2, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -299,10 +410,13 @@ class _OverlayPill extends StatelessWidget {
       final qLabel = item.questionLabel.isNotEmpty
           ? item.questionLabel
           : '#${item.index > 0 ? item.index : index + 1}';
+      final chosenPart = item.studentAnswer.isNotEmpty ? 'Chọn ${item.studentAnswer} (Sai) → ' : 'SAI → ';
+      final ansText = item.correctAnswer.isNotEmpty ? item.correctAnswer : item.objectName;
       final titleLine = isWrong
-          ? '$qLabel ✗ SAI → Đáp án: ${item.correctAnswer.isNotEmpty ? item.correctAnswer : item.objectName}'
-          : '$qLabel ✓ ${item.correctAnswer.isNotEmpty ? item.correctAnswer : item.objectName}';
+          ? '$qLabel ✗ $chosenPartĐáp án: $ansText'
+          : '$qLabel ✓ $ansText';
 
+      final reasonText = item.wrongReason.isNotEmpty ? item.wrongReason : item.shortUse;
       final bodyText = item.solutionSteps.isNotEmpty
           ? item.solutionSteps.map((s) => '${s.title}: ${s.detail}').join('\n')
           : item.howToUse;
@@ -313,7 +427,7 @@ class _OverlayPill extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           decoration: BoxDecoration(
             color: isWrong
-                ? const Color(0xDD450A0A)
+                ? const Color(0xE3450A0A)
                 : const Color(0xDB052E16),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
@@ -335,15 +449,27 @@ class _OverlayPill extends StatelessWidget {
                     fontSize: 12,
                   ),
                 ),
-                if (bodyText.isNotEmpty) ...[
+                if (isWrong && reasonText.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    'Sai ở đâu: $reasonText',
+                    style: const TextStyle(
+                      color: Color(0xFFFEE2E2),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11.4,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
+                if (bodyText.isNotEmpty && bodyText != reasonText) ...[
                   const SizedBox(height: 3),
                   Text(
                     bodyText,
-                    style: const TextStyle(
-                      color: Color(0xFF86EFAC),
+                    style: TextStyle(
+                      color: isWrong ? const Color(0xFFFECACA) : const Color(0xFF86EFAC),
                       fontWeight: FontWeight.w600,
-                      fontSize: 11.4,
-                      height: 1.32,
+                      fontSize: 11.2,
+                      height: 1.3,
                     ),
                   ),
                 ],

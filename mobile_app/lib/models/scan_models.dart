@@ -96,6 +96,7 @@ class DetectedObjectItem {
     required this.studentAnswer,
     required this.correctAnswer,
     required this.gradeStatus,
+    this.wrongReason = '',
     required this.extractedText,
     required this.shortUse,
     required this.uses,
@@ -105,6 +106,10 @@ class DetectedObjectItem {
     this.edibilityStatus = 'none',
     this.toxicityPercent = 0,
     this.toxinName = '',
+    this.medicinal = false,
+    this.treatsDiseases = const [],
+    this.partsUsed = '',
+    this.activeCompounds = '',
     this.suggestedDishes = const [],
     required this.howToUse,
     required this.proInsights,
@@ -122,6 +127,7 @@ class DetectedObjectItem {
   final String studentAnswer;
   final String correctAnswer;
   final GradeStatus gradeStatus;
+  final String wrongReason;
   final String extractedText;
   final String shortUse;
   final List<String> uses;
@@ -131,6 +137,10 @@ class DetectedObjectItem {
   final String edibilityStatus;
   final int toxicityPercent;
   final String toxinName;
+  final bool medicinal;
+  final List<String> treatsDiseases;
+  final String partsUsed;
+  final String activeCompounds;
   final List<String> suggestedDishes;
   final String howToUse;
   final String proInsights;
@@ -141,6 +151,14 @@ class DetectedObjectItem {
       edibilityStatus == 'deadly' || edibilityStatus == 'toxic' || toxicityPercent >= 25;
 
   bool get isStudyGraded => gradeStatus.isGraded;
+
+  bool get isNatureRich =>
+      isToxic ||
+      medicinal ||
+      treatsDiseases.isNotEmpty ||
+      suggestedDishes.isNotEmpty ||
+      edibilityStatus == 'safe' ||
+      edibilityStatus == 'caution';
 
   factory DetectedObjectItem.fromJson(Map<String, dynamic> json, int fallbackIndex) {
     final rawBox = json['box_2d'];
@@ -176,8 +194,13 @@ class DetectedObjectItem {
     final dishesList = rawDishes is List
         ? rawDishes.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
         : <String>[];
+    final rawDiseases = json['treatsDiseases'];
+    final diseasesList = rawDiseases is List
+        ? rawDiseases.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
+        : <String>[];
     final toxPct = (json['toxicityPercent'] as num?)?.round().clamp(0, 100) ?? 0;
     final edibility = (json['edibilityStatus'] ?? 'none').toString().trim().toLowerCase();
+    final isMedicinal = json['medicinal'] == true || diseasesList.isNotEmpty;
 
     final score = (json['confidenceScore'] as num?)?.round().clamp(1, 99) ?? 85;
     final confStr = (json['confidence'] ?? '').toString().trim();
@@ -194,6 +217,7 @@ class DetectedObjectItem {
       studentAnswer: (json['studentAnswer'] ?? '').toString().trim(),
       correctAnswer: (json['correctAnswer'] ?? '').toString().trim(),
       gradeStatus: GradeStatus.fromRaw(json['gradeStatus']?.toString()),
+      wrongReason: (json['wrongReason'] ?? '').toString().trim(),
       extractedText: (json['extractedText'] ?? '').toString().trim(),
       shortUse: (json['shortUse'] ?? (usesList.isNotEmpty ? usesList.first : '')).toString().trim(),
       uses: usesList,
@@ -203,6 +227,10 @@ class DetectedObjectItem {
       edibilityStatus: edibility,
       toxicityPercent: toxPct,
       toxinName: (json['toxinName'] ?? '').toString().trim(),
+      medicinal: isMedicinal,
+      treatsDiseases: diseasesList,
+      partsUsed: (json['partsUsed'] ?? '').toString().trim(),
+      activeCompounds: (json['activeCompounds'] ?? '').toString().trim(),
       suggestedDishes: dishesList,
       howToUse: (json['howToUse'] ?? '').toString().trim(),
       proInsights: (json['proInsights'] ?? '').toString().trim(),
@@ -222,6 +250,7 @@ class DetectedObjectItem {
         'studentAnswer': studentAnswer,
         'correctAnswer': correctAnswer,
         'gradeStatus': gradeStatus.name,
+        if (wrongReason.isNotEmpty) 'wrongReason': wrongReason,
         'extractedText': extractedText,
         'shortUse': shortUse,
         'uses': uses,
@@ -231,6 +260,10 @@ class DetectedObjectItem {
         'edibilityStatus': edibilityStatus,
         'toxicityPercent': toxicityPercent,
         if (toxinName.isNotEmpty) 'toxinName': toxinName,
+        'medicinal': medicinal,
+        if (treatsDiseases.isNotEmpty) 'treatsDiseases': treatsDiseases,
+        if (partsUsed.isNotEmpty) 'partsUsed': partsUsed,
+        if (activeCompounds.isNotEmpty) 'activeCompounds': activeCompounds,
         if (suggestedDishes.isNotEmpty) 'suggestedDishes': suggestedDishes,
         'howToUse': howToUse,
         'proInsights': proInsights,
@@ -253,6 +286,10 @@ class ScanAnalysisResult {
     this.edibilityStatus = 'none',
     this.toxicityPercent = 0,
     this.toxinName = '',
+    this.medicinal = false,
+    this.treatsDiseases = const [],
+    this.partsUsed = '',
+    this.activeCompounds = '',
     this.suggestedDishes = const [],
     required this.howToUse,
     required this.proInsights,
@@ -274,6 +311,10 @@ class ScanAnalysisResult {
   final String edibilityStatus;
   final int toxicityPercent;
   final String toxinName;
+  final bool medicinal;
+  final List<String> treatsDiseases;
+  final String partsUsed;
+  final String activeCompounds;
   final List<String> suggestedDishes;
   final String howToUse;
   final String proInsights;
@@ -322,8 +363,13 @@ class ScanAnalysisResult {
     final dishesList = rawDishes is List
         ? rawDishes.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
         : <String>[];
+    final rawDiseases = json['treatsDiseases'];
+    final diseasesList = rawDiseases is List
+        ? rawDiseases.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
+        : <String>[];
     final toxPct = (json['toxicityPercent'] as num?)?.round().clamp(0, 100) ?? 0;
     final edibility = (json['edibilityStatus'] ?? 'none').toString().trim().toLowerCase();
+    final isMedicinal = json['medicinal'] == true || diseasesList.isNotEmpty;
 
     return ScanAnalysisResult(
       detectedDomain: (json['detectedDomain'] ?? 'Đa lĩnh vực').toString(),
@@ -339,6 +385,10 @@ class ScanAnalysisResult {
       edibilityStatus: edibility,
       toxicityPercent: toxPct,
       toxinName: (json['toxinName'] ?? '').toString().trim(),
+      medicinal: isMedicinal,
+      treatsDiseases: diseasesList,
+      partsUsed: (json['partsUsed'] ?? '').toString().trim(),
+      activeCompounds: (json['activeCompounds'] ?? '').toString().trim(),
       suggestedDishes: dishesList,
       howToUse: (json['howToUse'] ?? '').toString(),
       proInsights: (json['proInsights'] ?? '').toString(),
@@ -362,6 +412,10 @@ class ScanAnalysisResult {
         'edibilityStatus': edibilityStatus,
         'toxicityPercent': toxicityPercent,
         if (toxinName.isNotEmpty) 'toxinName': toxinName,
+        'medicinal': medicinal,
+        if (treatsDiseases.isNotEmpty) 'treatsDiseases': treatsDiseases,
+        if (partsUsed.isNotEmpty) 'partsUsed': partsUsed,
+        if (activeCompounds.isNotEmpty) 'activeCompounds': activeCompounds,
         if (suggestedDishes.isNotEmpty) 'suggestedDishes': suggestedDishes,
         'howToUse': howToUse,
         'proInsights': proInsights,

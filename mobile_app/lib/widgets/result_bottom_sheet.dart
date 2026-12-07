@@ -304,6 +304,20 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
     final dishes = (active?.suggestedDishes.isNotEmpty ?? false)
         ? active!.suggestedDishes
         : result.suggestedDishes;
+    final diseases = (active?.treatsDiseases.isNotEmpty ?? false)
+        ? active!.treatsDiseases
+        : result.treatsDiseases;
+    final isMedicinal = (active?.medicinal ?? false) || result.medicinal || diseases.isNotEmpty;
+    final partsUsed = (active?.partsUsed.isNotEmpty ?? false) ? active!.partsUsed : result.partsUsed;
+    final compounds = (active?.activeCompounds.isNotEmpty ?? false)
+        ? active!.activeCompounds
+        : result.activeCompounds;
+    final showNatureSafe = !showToxic &&
+        ((active?.isNatureRich ?? false) ||
+            edStatus == 'safe' ||
+            edStatus == 'caution' ||
+            isMedicinal ||
+            dishes.isNotEmpty);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -363,6 +377,17 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
         if (showToxic) ...[
           const SizedBox(height: 10),
           _buildNatureToxicityBanner(edStatus, toxPercent, toxName),
+        ],
+        if (showNatureSafe) ...[
+          const SizedBox(height: 10),
+          _buildNatureMedicinalCard(
+            edStatus: edStatus,
+            toxPercent: toxPercent,
+            medicinal: isMedicinal,
+            diseases: diseases,
+            partsUsed: partsUsed,
+            compounds: compounds,
+          ),
         ],
         if (studyVisual != null) StudyVisualCard(visual: studyVisual),
         if (!showToxic && dishes.isNotEmpty)
@@ -765,6 +790,77 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
     );
   }
 
+  Widget _buildNatureMedicinalCard({
+    required String edStatus,
+    required int toxPercent,
+    required bool medicinal,
+    required List<String> diseases,
+    required String partsUsed,
+    required String compounds,
+  }) {
+    final isCaution = edStatus == 'caution';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isCaution ? const Color(0x88422006) : const Color(0x88052E16),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isCaution ? const Color(0xFFFBBF24) : const Color(0xFF34D399),
+          width: 1.3,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isCaution
+                ? '⚠ Cần sơ chế kỹ • Độc tính ước tính: $toxPercent%'
+                : '✅ Lành tính / An toàn • Độc tính: $toxPercent%',
+            style: TextStyle(
+              color: isCaution ? const Color(0xFFFDE68A) : const Color(0xFF6EE7B7),
+              fontWeight: FontWeight.w800,
+              fontSize: 13.5,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            medicinal ? '💊 Có thể dùng làm thuốc / dược liệu' : '🌿 Thực phẩm / cây xanh thông thường',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+          ),
+          if (diseases.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            ...diseases.map(
+              (d) => Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  '• Hỗ trợ chữa: $d',
+                  style: const TextStyle(color: Color(0xFFA7F3D0), fontSize: 13),
+                ),
+              ),
+            ),
+          ],
+          if (partsUsed.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '🌱 Bộ phận dùng: $partsUsed',
+                style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 12.8),
+              ),
+            ),
+          if (compounds.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '🧪 Hoạt chất / Dinh dưỡng: $compounds',
+                style: const TextStyle(color: Color(0xFFBAE6FD), fontSize: 12.6),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStudyScorecard(List<DetectedObjectItem> items) {
     final graded = items.where((e) => e.isStudyGraded).toList();
     final ok = graded.where((e) => e.gradeStatus == GradeStatus.correct).length;
@@ -918,6 +1014,29 @@ class _ResultBottomSheetState extends State<ResultBottomSheet> {
                       style: const TextStyle(
                         color: Color(0xFF4ADE80),
                         fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (isWrong && (item.wrongReason.isNotEmpty || item.shortUse.isNotEmpty))
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: Text.rich(
+                TextSpan(
+                  text: 'Sai ở đâu: ',
+                  style: const TextStyle(
+                    color: Color(0xFFFCA5A5),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.2,
+                  ),
+                  children: [
+                    TextSpan(
+                      text: item.wrongReason.isNotEmpty ? item.wrongReason : item.shortUse,
+                      style: const TextStyle(
+                        color: Color(0xFFFEE2E2),
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ],

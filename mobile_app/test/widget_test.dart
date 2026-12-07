@@ -80,6 +80,7 @@ void main() {
         studentAnswer: 'FeCl',
         correctAnswer: 'FeCl2',
         gradeStatus: GradeStatus.wrong,
+        wrongReason: 'Sai hóa trị sắt II phải là FeCl2',
         extractedText: '',
         shortUse: 'Sai',
         uses: ['Sai'],
@@ -107,7 +108,8 @@ void main() {
     );
 
     expect(find.textContaining('1 ✓ x = 4'), findsOneWidget);
-    expect(find.textContaining('2 ✗ FeCl→FeCl2'), findsOneWidget);
+    expect(find.textContaining('Câu 2 ✗ Chọn FeCl (Sai) → Đáp án: FeCl2'), findsOneWidget);
+    expect(find.textContaining('Sai ở đâu: Sai hóa trị sắt II phải là FeCl2'), findsOneWidget);
   });
 
   testWidgets('BoundingBoxesOverlay shows full green math/essay cards, toxic red warnings, and dish hints', (tester) async {
@@ -167,6 +169,10 @@ void main() {
         uses: [],
         edibilityStatus: 'safe',
         toxicityPercent: 0,
+        medicinal: true,
+        treatsDiseases: ['Bổ sung Vitamin C', 'Tăng đề kháng'],
+        partsUsed: 'Quả chín',
+        activeCompounds: 'Lycopene',
         suggestedDishes: ['Trứng chiên cà chua', 'Canh mây'],
         howToUse: '',
         proInsights: '',
@@ -192,7 +198,9 @@ void main() {
     );
 
     expect(find.textContaining('Mùa xuân đến mang theo làn gió ấm áp'), findsOneWidget);
-    expect(find.textContaining('KHÔNG ĂN ĐƯỢC • Độc tố 95%'), findsOneWidget);
+    expect(find.textContaining('KHÔNG ĂN ĐƯỢC'), findsOneWidget);
+    expect(find.textContaining('Độc tố: 95%'), findsOneWidget);
+    expect(find.textContaining('Làm thuốc: Bổ sung Vitamin C'), findsOneWidget);
     expect(find.textContaining('Trứng chiên cà chua'), findsOneWidget);
   });
 

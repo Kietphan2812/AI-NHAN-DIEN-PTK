@@ -678,6 +678,10 @@ test('POST /api/analyze supports domainMode=nature in live Gemini and Groq paths
                         edibilityStatus: 'deadly',
                         toxicityPercent: 98,
                         toxinName: 'Abrin',
+                        medicinal: false,
+                        treatsDiseases: [],
+                        partsUsed: 'Hạt (cực độc)',
+                        activeCompounds: 'Abrin',
                         suggestedDishes: [],
                         shortUse: 'Độc tố chết người Abrin, tuyệt đối không ăn.',
                         uses: ['Không được nhai hoặc nuốt hạt'],
@@ -711,6 +715,22 @@ test('POST /api/analyze supports domainMode=nature in live Gemini and Groq paths
         assert.equal(body.ok, true);
         assert.equal(body.result.items[0].edibilityStatus, 'deadly');
         assert.equal(body.result.items[0].toxicityPercent, 98);
+        assert.equal(body.result.items[0].medicinal, false);
+        assert.equal(body.result.items[0].partsUsed, 'Hạt (cực độc)');
+
+        const studyDemoRes = await fetch(`${baseUrl}/api/analyze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: 'AAAA',
+            mimeType: 'image/jpeg',
+            domainMode: 'study',
+            demoMode: true,
+          }),
+        });
+        assert.equal(studyDemoRes.status, 200);
+        const studyDemo = await studyDemoRes.json();
+        assert.match(studyDemo.result.items[1].wrongReason, /bỏ sót nghiệm x = 3/i);
       },
       { fetchImpl: mockFetch }
     );

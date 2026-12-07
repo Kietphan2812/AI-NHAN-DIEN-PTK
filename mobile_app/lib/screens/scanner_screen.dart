@@ -742,8 +742,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       await _saveHistoryEntry(frame, response);
 
       if (!mounted) return;
-      if (_domain == ScanDomain.study && count > 0) {
-        // Keep green/red answers visible immediately over the worksheet!
+      if ((_domain == ScanDomain.study || _domain == ScanDomain.nature) && count > 0) {
+        // Keep green/red study answers or botanical/toxicity cards visible directly on screen!
       } else {
         _openResultSheet();
       }

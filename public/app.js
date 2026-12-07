@@ -598,6 +598,7 @@ function isToxicItem(item) {
 
 function isRichStudyOverlay(item) {
   if (!item || !isStudyGradedItem(item)) return false;
+  if (item.gradeStatus === 'wrong') return true;
   const ans = String(item.correctAnswer || '').trim();
   const how = String(item.howToUse || '').trim();
   const steps = Array.isArray(item.solutionSteps) ? item.solutionSteps : [];
@@ -605,6 +606,19 @@ function isRichStudyOverlay(item) {
   if (how.length > 48 && ans.length > 18) return true;
   if (how.length > 90 && !/^[A-D](?:[.\s:-]|$)/i.test(ans)) return true;
   return ans.length > 26;
+}
+
+function isRichNatureItem(item) {
+  if (!item || isStudyGradedItem(item)) return false;
+  const st = String(item.edibilityStatus || '').toLowerCase();
+  return (
+    isToxicItem(item) ||
+    Boolean(item.medicinal) ||
+    (Array.isArray(item.treatsDiseases) && item.treatsDiseases.length > 0) ||
+    (Array.isArray(item.suggestedDishes) && item.suggestedDishes.length > 0) ||
+    st === 'safe' ||
+    st === 'caution'
+  );
 }
 
 function renderBoundingBoxes() {
@@ -651,6 +665,7 @@ function renderBoundingBoxes() {
     const isSelected = idx === state.selectedItemIndex;
     const isStudy = Boolean(gradeMeta);
     const richStudy = isStudy && isRichStudyOverlay(item);
+    const richNature = !toxic && !isStudy && isRichNatureItem(item);
 
     const boxBtn = document.createElement('button');
     boxBtn.type = 'button';
@@ -673,36 +688,83 @@ function renderBoundingBoxes() {
       'bbox-label' +
       (toxic
         ? ' toxic-danger'
-        : richStudy
-          ? ` study-essay-box ${gradeMeta.cls}`
-          : gradeMeta
-            ? ` study-badge ${gradeMeta.cls}`
-            : denseMode
-              ? ' compact'
-              : '') +
+        : richNature
+          ? ' study-essay-box grade-solved'
+          : richStudy
+            ? ` study-essay-box ${gradeMeta.cls}`
+            : gradeMeta
+              ? ` study-badge ${gradeMeta.cls}`
+              : denseMode
+                ? ' compact'
+                : '') +
       (isSelected ? ' selected' : '');
     labelBtn.style.setProperty('--box-color', color);
 
     if (toxic) {
       const pct = Number(item.toxicityPercent || 85);
       const tox = item.toxinName ? ` (${item.toxinName})` : '';
-      labelBtn.textContent = `☠ KHÔNG ĂN ĐƯỢC • Độc tố ${pct}%${tox}`;
+      const warn = item.safetyNotes || item.shortUse || '';
+      const tDiv = document.createElement('div');
+      tDiv.className = 'study-essay-title';
+      tDiv.textContent = `☠ ${item.objectName} • KHÔNG ĂN ĐƯỢC • Độc tố ${pct}%${tox}`;
+      labelBtn.appendChild(tDiv);
+      if (warn) {
+        const wDiv = document.createElement('div');
+        wDiv.className = 'study-essay-body';
+        wDiv.textContent = warn;
+        labelBtn.appendChild(wDiv);
+      }
+    } else if (richNature) {
+      const pct = Number(item.toxicityPercent || 0);
+      const st = String(item.edibilityStatus || '').toLowerCase();
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'study-essay-title';
+      titleDiv.textContent = `#${item.index || idx + 1} ${item.objectName}`;
+      labelBtn.appendChild(titleDiv);
+
+      const lines = [
+        st === 'caution'
+          ? `⚠ Cần sơ chế kỹ • Độc tính ${pct}%`
+          : `✅ An toàn • Độc tính ${pct}%`,
+      ];
+      const diseases = Array.isArray(item.treatsDiseases) ? item.treatsDiseases : [];
+      if (diseases.length > 0) {
+        lines.push(`💊 Làm thuốc: ${diseases.slice(0, 3).join(' • ')}`);
+      } else if (item.medicinal) {
+        lines.push('💊 Có thể dùng làm dược liệu');
+      }
+      if (item.partsUsed || item.activeCompounds) {
+        lines.push(`🌿 ${[item.partsUsed, item.activeCompounds].filter(Boolean).join(' • ')}`);
+      }
+      const dishes = Array.isArray(item.suggestedDishes) ? item.suggestedDishes : [];
+      if (dishes.length > 0) {
+        lines.push(`🍳 Món ăn: ${dishes.slice(0, 3).join(', ')}`);
+      }
+      const bodyDiv = document.createElement('div');
+      bodyDiv.className = 'study-essay-body';
+      bodyDiv.textContent = lines.join('\n');
+      labelBtn.appendChild(bodyDiv);
     } else if (richStudy) {
       const qLabel = item.questionLabel || `#${item.index || idx + 1}`;
+      const chosenPart = item.studentAnswer ? `Chọn ${item.studentAnswer} (Sai) → ` : 'SAI → ';
       const titleDiv = document.createElement('div');
       titleDiv.className = 'study-essay-title';
       titleDiv.textContent =
         item.gradeStatus === 'wrong'
-          ? `${qLabel} ✗ SAI → Đáp án: ${item.correctAnswer || item.objectName}`
+          ? `${qLabel} ✗ ${chosenPart}Đáp án: ${item.correctAnswer || item.objectName}`
           : `${qLabel} ✓ ${item.correctAnswer || item.objectName}`;
       labelBtn.appendChild(titleDiv);
 
       const bodyLines = [];
+      if (item.gradeStatus === 'wrong') {
+        const reason = item.wrongReason || item.shortUse || '';
+        if (reason) bodyLines.push(`Sai ở đâu: ${reason}`);
+      }
       if (Array.isArray(item.solutionSteps) && item.solutionSteps.length > 0) {
         item.solutionSteps.forEach((st) => {
           bodyLines.push(`${st.title}: ${st.detail}`);
         });
-      } else if (item.howToUse) {
+      } else if (item.howToUse && item.howToUse !== item.wrongReason) {
         bodyLines.push(item.howToUse);
       }
       if (bodyLines.length > 0) {
@@ -869,6 +931,17 @@ function renderStudyGradeBanner(item) {
     corLine.appendChild(corVal);
     banner.appendChild(corLine);
   }
+
+  if (item.gradeStatus === 'wrong' && (item.wrongReason || item.shortUse)) {
+    const errLine = document.createElement('div');
+    errLine.className = 'study-grade-line';
+    errLine.textContent = 'Sai ở đâu: ';
+    const errVal = document.createElement('span');
+    errVal.className = 'study-ans-bad';
+    errVal.textContent = item.wrongReason || item.shortUse;
+    errLine.appendChild(errVal);
+    banner.appendChild(errLine);
+  }
 }
 
 function renderStudyScorecard(result) {
@@ -976,13 +1049,42 @@ function renderNatureToxicityBanner(active, fallbackResult) {
   if (!banner) return;
   const target = isToxicItem(active) ? active : isToxicItem(fallbackResult) ? fallbackResult : null;
   if (!target) {
-    banner.classList.add('hidden');
+    const safeItem = isRichNatureItem(active) ? active : isRichNatureItem(fallbackResult) ? fallbackResult : null;
+    if (!safeItem) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+    const pct = Number(safeItem.toxicityPercent || 0);
+    const diseases = Array.isArray(safeItem.treatsDiseases) ? safeItem.treatsDiseases : [];
+    banner.classList.remove('hidden');
+    banner.style.borderColor = '#34d399';
+    banner.style.background = 'rgba(5, 46, 22, 0.72)';
     banner.innerHTML = '';
+    const titleDiv = document.createElement('div');
+    titleDiv.className = 'nature-toxicity-title';
+    titleDiv.style.color = '#6ee7b7';
+    titleDiv.textContent = `✅ Độc tính: ${pct}% • ${safeItem.medicinal ? 'Có thể làm thuốc' : 'Thực phẩm / Cây xanh'}`;
+    banner.appendChild(titleDiv);
+    if (diseases.length > 0) {
+      const medDiv = document.createElement('div');
+      medDiv.style.color = '#a7f3d0';
+      medDiv.textContent = `💊 Hỗ trợ chữa: ${diseases.join(' • ')}`;
+      banner.appendChild(medDiv);
+    }
+    if (safeItem.partsUsed || safeItem.activeCompounds) {
+      const pDiv = document.createElement('div');
+      pDiv.style.color = '#e2e8f0';
+      pDiv.textContent = `🌿 ${[safeItem.partsUsed, safeItem.activeCompounds].filter(Boolean).join(' • ')}`;
+      banner.appendChild(pDiv);
+    }
     return;
   }
   const pct = Number(target.toxicityPercent || 85);
   const isDeadly = String(target.edibilityStatus || '').toLowerCase() === 'deadly' || pct >= 65;
   banner.classList.remove('hidden');
+  banner.style.borderColor = '';
+  banner.style.background = '';
   banner.innerHTML = '';
 
   const titleDiv = document.createElement('div');

@@ -152,6 +152,7 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
       'howToUse',
       'correctAnswer',
       'gradeStatus',
+      'wrongReason',
       'shortUse',
     ];
     if (!liveMode) {
@@ -171,6 +172,7 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
         type: 'STRING',
         enum: ['correct', 'wrong', 'solved', 'none'],
       },
+      wrongReason: { type: 'STRING' },
       shortUse: { type: 'STRING' },
     };
 
@@ -350,8 +352,11 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
     };
   }
 
+  const isNature = domainMode === 'nature';
   const itemRequired = liveMode
-    ? ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse']
+    ? (isNature
+        ? ['objectName', 'category', 'confidenceScore', 'box_2d', 'edibilityStatus', 'toxicityPercent', 'medicinal', 'shortUse']
+        : ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse'])
     : ['objectName', 'category', 'confidenceScore', 'box_2d', 'shortUse', 'uses'];
 
   const itemProperties = {
@@ -362,19 +367,26 @@ function buildAnalysisSchema(liveMode, domainMode = 'auto') {
     shortUse: { type: 'STRING' },
   };
 
-  if (!liveMode) {
-    itemProperties.uses = { type: 'ARRAY', items: { type: 'STRING' } };
-    itemProperties.extractedText = { type: 'STRING' };
-    itemProperties.howToUse = { type: 'STRING' };
-    itemProperties.proInsights = { type: 'STRING' };
-    itemProperties.safetyNotes = { type: 'STRING' };
+  if (isNature || !liveMode) {
     itemProperties.edibilityStatus = {
       type: 'STRING',
       enum: ['safe', 'caution', 'toxic', 'deadly', 'none'],
     };
     itemProperties.toxicityPercent = { type: 'INTEGER' };
     itemProperties.toxinName = { type: 'STRING' };
+    itemProperties.medicinal = { type: 'BOOLEAN' };
+    itemProperties.treatsDiseases = { type: 'ARRAY', items: { type: 'STRING' } };
+    itemProperties.partsUsed = { type: 'STRING' };
+    itemProperties.activeCompounds = { type: 'STRING' };
     itemProperties.suggestedDishes = { type: 'ARRAY', items: { type: 'STRING' } };
+  }
+
+  if (!liveMode) {
+    itemProperties.uses = { type: 'ARRAY', items: { type: 'STRING' } };
+    itemProperties.extractedText = { type: 'STRING' };
+    itemProperties.howToUse = { type: 'STRING' };
+    itemProperties.proInsights = { type: 'STRING' };
+    itemProperties.safetyNotes = { type: 'STRING' };
   }
 
   const rootRequired = liveMode
@@ -413,35 +425,64 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
   if (domainMode === 'study') {
     if (liveMode) {
       return `Bạn là gia sư AI siêu giỏi mọi môn học (Toán học, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, GDCD, Tin học/Lập trình, Toán đại học).
-Bỏ qua các nút/nhãn giao diện điện thoại nếu chụp qua màn hình; chỉ tập trung vào tờ đề, câu hỏi, công thức, chữ viết tay trên giấy hoặc màn hình bài tập.
-Tìm, giải và chấm ngay tối đa 6 câu hỏi / chỗ trống / phương trình / câu trắc nghiệm thấy rõ nhất. Trả lời JSON ngắn gọn tiếng Việt:
+CHỈ tập trung vào câu hỏi, đề bài, phép tính, chữ viết tay trên giấy hoặc màn hình bài tập. BỎ QUA hoàn toàn cây bút, mặt bàn, bàn phím, nút giao diện điện thoại hay đồ vật xung quanh.
+Tìm, giải và chấm ngay tối đa 10 câu hỏi / chỗ trống / phương trình / câu trắc nghiệm thấy rõ nhất. Trả lời JSON ngắn gọn tiếng Việt:
 - "questionLabel": nhãn câu (VD: "Câu 1", "(2)", "Bài 3a").
 - "studentAnswer": đọc thật kỹ chữ viết tay, gạch chân hoặc chữ cái đã khoanh của học sinh; để chuỗi rỗng "" nếu chưa làm.
-- "correctAnswer": đáp án đúng ngắn gọn, chuẩn xác nhất (VD: "children", "C. humorous", "x = 2; x = -3", "18 cm").
-- "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" (học sinh làm đúng) hoặc "wrong" (sai/sai chính tả/sai đơn vị/khoanh nhầm); chỉ dùng "solved" khi học sinh chưa làm (studentAnswer = ""); dùng "none" nếu không phải câu hỏi.
+- "correctAnswer": đáp án đúng ngắn gọn, chuẩn xác nhất (VD: "D. have seen", "children", "x = 2; x = -3", "18 cm").
+- "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" (học sinh làm đúng) hoặc "wrong" (sai); chỉ dùng "solved" khi học sinh chưa làm (studentAnswer = ""); dùng "none" nếu không phải câu hỏi.
+- "wrongReason": NẾU "wrong" ghi rõ SAI Ở ĐÂU (VD: "Sai ở thì: 'since' đi với Hiện tại hoàn thành 'have seen', không dùng 'see'"); nếu "correct" hoặc "solved" ghi 1 câu ngắn lý do/cách giải chốt đáp án.
 - "objectName": tên câu + đáp án đúng ngắn gọn.
-- "shortUse": 1 câu giải thích ngắn gọn lý do đúng/sai hoặc công thức mấu chốt.
-- BẮT BUỘC có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám khít từng câu hỏi hoặc ô đáp án đó, ymin < ymax, xmin < xmax).${extra}`;
+- "shortUse": 1 câu tóm tắt ngắn gọn.
+- BẮT BUỘC có "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám khít từng câu hỏi, ymin < ymax, xmin < xmax).${extra}`;
     }
 
     return `Bạn là giáo sư & gia sư AI xuất sắc mọi môn học từ cơ bản tới đại học (Toán đại số/hình học/giải tích, Xác suất Thống kê, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, GDCD, Tin học).
-Bỏ qua hoàn toàn khung UI/thanh điều hướng điện thoại nếu chụp qua màn hình; đọc thật kỹ đề bài, số thứ tự câu, số mũ, phân số, công thức và chữ viết tay của học sinh.
-Tìm, chấm điểm và giải ĐẦY ĐỦ TẤT CẢ mọi câu hỏi / bài tập trắc nghiệm, tự luận, giải toán hoặc viết đoạn văn thấy rõ trong ảnh (tối đa 12 câu, BẮT BUỘC khớp đúng 1:1 số thứ tự câu trên đề với từng mục, TUYỆT ĐỐI không bỏ sót hay làm lệch số câu!). Quy tắc trình bày bằng tiếng Việt sạch đẹp (dùng Unicode toán học x², √, ∫, ∑, Δ, π, ≤, ≥, ±, → — KHÔNG dùng dấu $ hay LaTeX thô):
+CHỈ QUÉT BÀI TẬP & ĐỀ THI: BỎ QUA hoàn toàn bút viết, mặt bàn, bàn phím, khung UI/thanh điều hướng điện thoại; đọc thật kỹ đề bài, số thứ tự câu, số mũ, phân số, công thức và chữ viết tay/khoanh tròn của học sinh.
+Tìm, chấm điểm và giải ĐẦY ĐỦ TẤT CẢ mọi câu hỏi / bài tập trắc nghiệm, tự luận, giải toán hoặc viết đoạn văn thấy rõ trong ảnh (tối đa 18 câu, BẮT BUỘC khớp đúng 1:1 số thứ tự câu trên đề từ trên xuống dưới, KHÔNG bỏ sót các câu phía cuối trang!). Quy tắc trình bày tiếng Việt sạch đẹp (dùng Unicode toán học x², √, ∫, ∑, Δ, π, ≤, ≥, ±, → — KHÔNG dùng dấu $ hay LaTeX thô):
 - Tự kiểm tra kỹ phép tính, điều kiện xác định và ngữ pháp trước khi chốt kết quả.
 - "questionLabel": ghi ĐÚNG nhãn câu trên đề (VD: "Câu 1", "Câu 2", "Bài 3", "Essay").
-- "studentAnswer": ghi gọn đáp án học sinh đã khoanh/viết tay (VD: "C", "x = 2", để "" nếu chưa làm).
-- "correctAnswer": đáp án đúng ngắn gọn (nếu là trắc nghiệm: VD "B. any", "C. cartons"; nếu là tự luận/toán: ghi đáp số cuối VD "x = 2 hoặc x = 3"; nếu là đề viết đoạn văn/bài văn: ghi tiêu đề + câu chốt gọn).
+- "studentAnswer": ghi gọn đáp án học sinh đã khoanh/viết tay (VD: "B", "C", "x = 2", để "" nếu chưa làm).
+- "correctAnswer": đáp án đúng ngắn gọn (nếu trắc nghiệm: VD "D. have seen", "B. any"; nếu tự luận/toán: ghi đáp số cuối VD "x = 2 hoặc x = 3"; nếu viết đoạn văn: ghi tiêu đề + ý chốt gọn).
 - "gradeStatus": nếu studentAnswer KHÔNG RỖNG thì BẮT BUỘC là "correct" hoặc "wrong"; chỉ dùng "solved" khi học sinh chưa làm; dùng "none" nếu chỉ là ghi chú.
+- "wrongReason": NẾU "gradeStatus" là "wrong", BẮT BUỘC chỉ rõ SAI Ở ĐÂU (sai bước nào, sai công thức/thì nào, thiếu nghiệm/nhầm dấu gì so với bài làm học sinh); nếu "correct"/"solved", nêu 1 câu ngắn căn cứ/quy tắc ra đáp án đúng.
 - "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn ĐÚNG dòng/vùng đề bài của chính câu đó.
-- "extractedText": chép lại nguyên văn đề bài câu đó.
-- "shortUse": 1 câu giải thích ngắn trọng tâm tại sao đúng/sai hoặc ý chính.
+- "extractedText": chép ngắn gọn đề bài câu đó.
+- "shortUse": 1 câu tóm tắt trọng tâm tại sao đúng/sai hoặc ý chính.
 - "uses": 1-3 ý tóm tắt đáp án và công thức cốt lõi.
 - "formulas": CHỈ điền mảng công thức nếu là bài Toán/Lý/Hóa/Thống kê (để [] với trắc nghiệm từ vựng/đọc hiểu thông thường).
-- "solutionSteps": mảng các bước giải có cấu trúc [{ "title": "Bước 1: ...", "detail": "..." }, ...] rõ ràng từng bước cho bài giải toán/tự luận/hóa/lý.
-- "howToUse": lời giải chi tiết đầy đủ bằng chữ (đặc biệt nếu là đề VIẾT ĐOẠN VĂN / BÀI VĂN / TỰ LUẬN, BẮT BUỘC viết trọn vẹn đoạn văn/bài làm hoàn chỉnh rõ ràng ngay trong "howToUse" để hiển thị thẳng lên màn hình điện thoại!).
+- "solutionSteps": mảng các bước giải [{ "title": "Bước 1: ...", "detail": "..." }, ...] rõ ràng cho bài giải toán/tự luận/hóa/lý (có thể để 1-2 bước ngắn với trắc nghiệm để đủ chỗ cho tất cả 18 câu).
+- "howToUse": lời giải chi tiết bằng chữ (đặc biệt nếu là đề VIẾT ĐOẠN VĂN / BÀI VĂN / TỰ LUẬN, BẮT BUỘC viết trọn vẹn đoạn văn/bài làm hoàn chỉnh ngay trong "howToUse" để hiển thị thẳng lên màn hình điện thoại!).
 - "proInsights": kiến thức, định lý hoặc quy tắc ngữ pháp áp dụng.
 - "safetyNotes": bẫy sai thường gặp khi đi thi.
-- "studyVisual": CHỈ KHI bài tập THỰC SỰ thuộc môn Toán học / Xác suất Thống kê / Hình học hoặc Đồ thị hàm số cần hình minh họa mới tạo field này (VD: đồ thị "function_plot", hình học "geometry", bảng/biểu đồ số liệu thực hoặc phân bố chuẩn "statistics_chart", cây xác suất "probability_tree"). TUYỆT ĐỐI KHÔNG tự bịa biểu đồ cho câu Tiếng Anh, Ngữ văn, Sử, Địa hay câu tính toán đơn giản không cần hình.${extra}`;
+- "studyVisual": CHỈ KHI bài tập THỰC SỰ thuộc môn Toán học / Xác suất Thống kê / Hình học hoặc Đồ thị hàm số cần hình minh họa mới tạo field này. TUYỆT ĐỐI KHÔNG tự bịa biểu đồ cho Tiếng Anh, Ngữ văn, Sử, Địa.${extra}`;
+  }
+
+  if (domainMode === 'nature') {
+    const natureDetail = liveMode || fastMode
+      ? 'Trả lời súc tích, chuẩn xác từng mục sinh học/y học/ẩm thực.'
+      : 'Phân tích chuyên sâu về thực vật học, thành phần hoạt chất, độc tính, công dụng làm thuốc, món ăn và chống chỉ định.';
+    return `Bạn là chuyên gia Thực vật học, Dược liệu (Đông - Tây y), Độc chất học & Ẩm thực hàng đầu.
+NGUYÊN TẮC BẮT BUỘC CỦA CHẾ ĐỘ THỰC PHẨM & CÂY:
+1. CHỈ QUÉT CÂY CỐI, LÁ, HOA, QUẢ, TRÁI CÂY, HẠT, RAU CỦ, NẤM, THẢO DƯỢC, THỰC PHẨM, MÓN ĂN HOẶC ĐỘNG VẬT.
+2. TUYỆT ĐỐI BỎ QUA và KHÔNG BAO GIỜ đưa vào kết quả các vật vô tri xung quanh như: khung cửa sổ, song sắt, hàng rào, tường nhà, mặt bàn, điện thoại, bàn phím, gạch nền, tay người, nút UI! Nếu trong ảnh có cửa sổ/rào chắn phía trước lá cây, hãy BỎ QUA cửa sổ và CHỈ khoanh vùng chính xác cây/lá/quả đó. Chỉ trả về "items": [] nếu ảnh hoàn toàn không có bất kỳ cây, lá, quả, nấm, thực phẩm hay động vật nào.
+3. ${natureDetail} Viết 100% tiếng Việt tự nhiên (chỉ giữ tên khoa học Latin trong ngoặc nếu chắc chắn 100%):
+- "objectName": Tên cây / lá / quả / nấm / thực phẩm cụ thể (VD: "Lá đu đủ (Carica papaya)", "Hạt cam thảo dây", "Nấm độc tán trắng").
+- "category": Phân loại cụ thể (VD: "Cây ăn quả & Dược liệu", "Cây có độc tố chết người", "Rau củ thực phẩm").
+- "box_2d": [ymin, xmin, ymax, xmax] (0-1000) ôm gọn đúng cây/lá/quả/thực phẩm đó.
+- "edibilityStatus": "safe" (an toàn ăn/dùng), "caution" (cần sơ chế kỹ/giới hạn liều), "toxic" (gây ngộ độc), hoặc "deadly" (độc tố chết người).
+- "toxicityPercent": số nguyên 0–100 ước tính % độc tính (0 nếu hoàn toàn lành tính; 10–35 nếu có nhựa/độc nhẹ cần sơ chế; 50–100 nếu cây/quả/nấm độc nguy hiểm hoặc chết người).
+- "toxinName": tên hoạt chất gây độc nếu toxicityPercent > 0 (VD: "Abrin", "Amatoxin", "Alkaloid"), để "" nếu an toàn.
+- "medicinal": true nếu cây/quả/thảo dược CÓ THỂ LÀM THUỐC chữa bệnh, false nếu chỉ là đồ ăn thường hoặc quá độc không dùng trực tiếp.
+- "treatsDiseases": mảng 2–5 bệnh / triệu chứng có thể hỗ trợ chữa (VD: ["Hỗ trợ tiêu hóa, đầy hơi", "Giảm ho, tiêu đờm", "Hỗ trợ giảm viêm sưng"]). Để [] nếu không có công dụng chữa bệnh rõ hoặc quá độc.
+- "partsUsed": bộ phận dùng làm thuốc hoặc chế biến (VD: "Lá bánh tẻ, quả xanh/chín, hoa đực").
+- "activeCompounds": hoạt chất / dinh dưỡng nổi bật (VD: "Papain, Carpain, Flavonoid, Vitamin A, C").
+- "suggestedDishes": 2–5 món ăn / thức uống ngon chế biến được nếu an toàn ("[]" nếu độc / không ăn được).
+- "shortUse": tóm tắt ngắn gọn 1 câu gồm tình trạng an toàn/độc tính % + công dụng nổi bật.
+- "uses": 2–4 gạch đầu dòng tóm tắt công dụng ăn uống & chữa bệnh.
+- "howToUse": cách sơ chế, nấu ăn hoặc bài thuốc dân gian tham khảo (liều lượng vừa phải).
+- "proInsights": đặc điểm nhận diện thực vật / giá trị dinh dưỡng hoặc dược tính chuyên sâu.
+- "safetyNotes": ghi rõ chống chỉ định (phụ nữ mang thai, trẻ nhỏ, dị ứng, tương tác thuốc) hoặc CẢNH BÁO ĐỎ "CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI — TUYỆT ĐỐI KHÔNG ĂN" nếu độc.${extra}`;
   }
 
   if (liveMode) {
@@ -761,6 +802,12 @@ function normalizeAnalysisPayload(parsed) {
       const toxicityPercent = Number.isFinite(rawTox) ? Math.max(0, Math.min(100, Math.round(rawTox))) : 0;
       const edibilityStatus = normalizeEdibilityStatus(item.edibilityStatus, toxicityPercent);
       const toxinName = typeof item.toxinName === 'string' ? item.toxinName.trim() : '';
+      const treatsDiseases = Array.isArray(item.treatsDiseases)
+        ? item.treatsDiseases.map((d) => String(d ?? '').trim()).filter(Boolean).slice(0, 6)
+        : [];
+      const medicinal = Boolean(item.medicinal) || treatsDiseases.length > 0;
+      const partsUsed = typeof item.partsUsed === 'string' ? item.partsUsed.trim() : '';
+      const activeCompounds = typeof item.activeCompounds === 'string' ? item.activeCompounds.trim() : '';
       const suggestedDishes = Array.isArray(item.suggestedDishes)
         ? item.suggestedDishes.map((d) => String(d ?? '').trim()).filter(Boolean).slice(0, 8)
         : [];
@@ -768,6 +815,11 @@ function normalizeAnalysisPayload(parsed) {
       const box2d = normalizeBox2d(item.box_2d) || polygonToBox2d(polygon);
       const studentAnswer = cleanStudentAnswer(item.studentAnswer);
       const correctAnswer = typeof item.correctAnswer === 'string' ? item.correctAnswer.trim() : '';
+      const gradeStatus = normalizeGradeStatus(item.gradeStatus, studentAnswer, correctAnswer);
+      const wrongReason =
+        typeof item.wrongReason === 'string' && item.wrongReason.trim()
+          ? item.wrongReason.trim()
+          : (gradeStatus === 'wrong' && typeof item.shortUse === 'string' ? item.shortUse.trim() : '');
       return {
         index: idx + 1,
         objectName: item.objectName || `Đồ vật #${idx + 1}`,
@@ -779,9 +831,10 @@ function normalizeAnalysisPayload(parsed) {
         questionLabel: typeof item.questionLabel === 'string' ? item.questionLabel.trim() : '',
         studentAnswer,
         correctAnswer,
-        gradeStatus: normalizeGradeStatus(item.gradeStatus, studentAnswer, correctAnswer),
+        gradeStatus,
+        wrongReason,
         extractedText: typeof item.extractedText === 'string' ? item.extractedText.trim() : '',
-        shortUse: item.shortUse || uses[0] || '',
+        shortUse: item.shortUse || wrongReason || uses[0] || '',
         uses,
         formulas,
         solutionSteps,
@@ -789,6 +842,10 @@ function normalizeAnalysisPayload(parsed) {
         edibilityStatus,
         toxicityPercent,
         toxinName,
+        medicinal,
+        treatsDiseases,
+        partsUsed,
+        activeCompounds,
         suggestedDishes,
         howToUse: item.howToUse || '',
         proInsights: item.proInsights || '',
@@ -811,6 +868,10 @@ function normalizeAnalysisPayload(parsed) {
     edibilityStatus: primary ? primary.edibilityStatus : 'none',
     toxicityPercent: primary ? primary.toxicityPercent : 0,
     toxinName: primary ? primary.toxinName : '',
+    medicinal: primary ? primary.medicinal : false,
+    treatsDiseases: primary ? primary.treatsDiseases : [],
+    partsUsed: primary ? primary.partsUsed : '',
+    activeCompounds: primary ? primary.activeCompounds : '',
     suggestedDishes: primary ? primary.suggestedDishes : [],
     howToUse: primary ? primary.howToUse : parsed.howToUse || '',
     proInsights: primary ? primary.proInsights : parsed.proInsights || '',
@@ -950,6 +1011,10 @@ function buildDemoResult(customPrompt, domainMode = 'auto') {
           edibilityStatus: 'deadly',
           toxicityPercent: 95,
           toxinName: 'Amatoxin (gây suy gan cấp)',
+          medicinal: false,
+          treatsDiseases: [],
+          partsUsed: 'Toàn cây nấm (đều cực độc)',
+          activeCompounds: 'Amatoxin, Phallotoxin',
           suggestedDishes: [],
           shortUse: 'ĐỘC TỐ CHẾT NGƯỜI 95% — TUYỆT ĐỐI KHÔNG ĂN.',
           uses: ['Không được ăn hoặc chạm miệng dưới mọi hình thức'],
@@ -964,6 +1029,10 @@ function buildDemoResult(customPrompt, domainMode = 'auto') {
           edibilityStatus: 'safe',
           toxicityPercent: 0,
           toxinName: '',
+          medicinal: true,
+          treatsDiseases: ['Bổ sung Vitamin C tăng đề kháng', 'Chống oxy hóa, đẹp da', 'Hỗ trợ tiêu hóa nhẹ'],
+          partsUsed: 'Quả cà chua chín, trứng gà',
+          activeCompounds: 'Lycopene, Vitamin C, Protein',
           suggestedDishes: [
             'Trứng chiên sốt cà chua',
             'Canh mây cà chua trứng',
@@ -1007,6 +1076,7 @@ function buildDemoResult(customPrompt, domainMode = 'auto') {
           studentAnswer: 'x = 2',
           correctAnswer: 'x = 2 hoặc x = 3',
           gradeStatus: 'wrong',
+          wrongReason: 'Sai ở bước kết luận nghiệm: học sinh chỉ tìm 1 nghiệm x = 2, bỏ sót nghiệm x = 3.',
           extractedText: 'x^2 - 5x + 6 = 0',
           shortUse: 'Sai vì học sinh chỉ tìm 1 nghiệm x = 2, thiếu nghiệm x = 3.',
           uses: ['Phương trình có 2 nghiệm: x = 2 và x = 3'],
@@ -1307,6 +1377,7 @@ function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
       "howToUse": "lời giải từng bước",
       "correctAnswer": "...",
       "gradeStatus": "correct|wrong|solved|none",
+      "wrongReason": "nếu wrong ghi rõ sai ở đâu; nếu correct/solved ghi lý do chốt đáp án",
       "shortUse": "nhận xét ngắn"${liveMode ? '' : ',\n      "uses": ["công thức/đáp án"],\n      "formulas": ["nếu là Toán/Lý/Hóa"],\n      "solutionSteps": [{"title": "Bước 1", "detail": "..."}],\n      "studyVisual": "CHỈ tạo khi thực sự là Toán hình/Đồ thị hàm số/Biểu đồ thống kê, tuyệt đối KHÔNG tạo cho câu chữ/Tiếng Anh",\n      "extractedText": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
     }
   ]
@@ -1324,7 +1395,7 @@ function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
       "category": "Danh mục tiếng Việt",
       "confidenceScore": 90,
       "box_2d": [100, 100, 400, 400],
-      "shortUse": "mô tả ngắn gọn bằng tiếng Việt"${liveMode ? '' : ',\n      "uses": ["công dụng 1", "công dụng 2"],\n      "edibilityStatus": "safe|caution|toxic|deadly|none",\n      "toxicityPercent": 0,\n      "toxinName": "",\n      "suggestedDishes": ["gợi ý món ăn nếu là thực phẩm an toàn"],\n      "extractedText": "",\n      "howToUse": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
+      "shortUse": "mô tả ngắn gọn bằng tiếng Việt"${liveMode && domainMode !== 'nature' ? '' : ',\n      "uses": ["công dụng 1", "công dụng 2"],\n      "edibilityStatus": "safe|caution|toxic|deadly|none",\n      "toxicityPercent": 0,\n      "toxinName": "",\n      "medicinal": false,\n      "treatsDiseases": ["bệnh/triệu chứng chữa được nếu là dược liệu"],\n      "partsUsed": "bộ phận dùng",\n      "activeCompounds": "hoạt chất chính",\n      "suggestedDishes": ["gợi ý món ăn nếu là thực phẩm an toàn"],\n      "extractedText": "",\n      "howToUse": "",\n      "proInsights": "",\n      "safetyNotes": ""'}
     }
   ]
 }`;
@@ -1349,7 +1420,7 @@ async function callGroqVision({
     model,
     responseJson: true,
     temperature: domainMode === 'study' || fastMode || liveMode ? 0.1 : 0.2,
-    maxTokens: domainMode === 'study' ? (liveMode ? 1200 : 3200) : liveMode ? 1400 : 2400,
+    maxTokens: domainMode === 'study' ? (liveMode ? 1600 : 3800) : liveMode ? 1400 : 2800,
     timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GROQ_TIMEOUT_MS,
     fetchImpl,
     messages: [
@@ -1514,7 +1585,7 @@ async function callGeminiVision({
     run: async (candidateModel) => {
       const generationConfig = {
         temperature: isStudy || fastMode || liveMode ? 0.1 : 0.2,
-        maxOutputTokens: isStudy ? (liveMode ? 1200 : 2800) : liveMode ? 1600 : fastMode ? 3200 : 4096,
+        maxOutputTokens: isStudy ? (liveMode ? 1600 : 4096) : liveMode ? 1600 : fastMode ? 3200 : 4096,
         responseMimeType: 'application/json',
         responseSchema: buildAnalysisSchema(liveMode, domainMode),
       };
