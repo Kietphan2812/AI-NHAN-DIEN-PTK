@@ -2166,7 +2166,7 @@ function normalizeVietnameseText(text) {
 function extractQuestionAfterWakeWord(rawTranscript) {
   const original = String(rawTranscript || '').trim();
   if (!original) return null;
-  const wakeRegex = /(?:^|[\s,.;:!?])(p\s*t\s*k|pe\s*te\s*ca|pe\s*te\s*ka|be\s*te\s*ca|be\s*te\s*ka|pê\s*tê\s*ca|bê\s*tê\s*ca|bê\s*tê\s*ka|kiệt|kiet|kệt|anh\s*kiệt)(?:$|[\s,.;:!?])/i;
+  const wakeRegex = /(?:^|[\s,.;:!?])(p\s*t\s*k|b\s*t\s*k|pe\s*te\s*ca|pe\s*te\s*ka|be\s*te\s*ca|be\s*te\s*ka|pê\s*tê\s*ca|bê\s*tê\s*ca|bê\s*tê\s*ka|bờ\s*tờ\s*ca|bờ\s*tờ\s*k|pờ\s*tờ\s*ca|kiệt|kiet|kệt|kiết|anh\s*kiệt)(?:$|[\s,.;:!?])/i;
   const match = wakeRegex.exec(original);
   if (!match) return null;
   const after = original.slice(match.index + match[0].length).replace(/^[\s,.:;!?-]+/, '').trim();
@@ -2723,11 +2723,17 @@ function startWakeListener() {
 
     pauseWakeListenerTemporarily();
     primeSpeechSynthesis();
+    const isKiet = /kiệt|kiet|kệt|kiết/i.test(latest);
     if (!remainder) {
-      await speakTextAndWait('Dạ, tôi nghe đây');
+      await speakTextAndWait(isKiet ? 'Dạ Kiệt nghe đây, bạn cần giúp gì?' : 'Tôi là PTK, bạn cần giúp gì?');
       await startMicConversation({ fillFollowupInput: false });
     } else {
+      state.voiceSessionActive = true;
       await handleSpokenInput(remainder);
+      if (state.voiceSessionActive && !state.voiceAbortRequested) {
+        await startMicConversation({ fillFollowupInput: false, keepSession: true });
+        return;
+      }
       if (state.wakeEnabled) startWakeListener();
     }
   };

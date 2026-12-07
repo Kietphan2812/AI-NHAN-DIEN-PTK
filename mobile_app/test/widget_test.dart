@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_omni_scanner/models/scan_models.dart';
 import 'package:ai_omni_scanner/screens/scanner_screen.dart';
 import 'package:ai_omni_scanner/services/app_update_service.dart';
+import 'package:ai_omni_scanner/services/offline_wake_word_service.dart';
 import 'package:ai_omni_scanner/utils/math_expression.dart';
 import 'package:ai_omni_scanner/utils/voice_command_parser.dart';
 import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
@@ -284,6 +287,7 @@ void main() {
       extractQuestionAfterWakeWord('Pi ti cây mở quét live đi'),
       equals('mở quét live đi'),
     );
+    expect(extractQuestionAfterWakeWord('Bờ tờ ca bật flash'), equals('bật flash'));
     expect(extractQuestionAfterWakeWord('Kiệt'), equals(''));
     expect(
       extractQuestionAfterWakeWord('Kiệt ơi bật flash rồi chụp và quét'),
@@ -367,5 +371,35 @@ void main() {
       latest: latest,
     );
     expect(upToDate.hasUpdate, isFalse);
+  });
+
+  test('matchWakeTokens matches PTK and Kiet variants and rejects non-wake speech', () {
+    expect(matchWakeTokens(['G', 'IH1', 'T']), equals('KIET'));
+    expect(matchWakeTokens(['G', 'EH1', 'T']), equals('KIET'));
+    expect(matchWakeTokens(['g', 'ěi', 'é']), equals('KIET'));
+    expect(matchWakeTokens(['AY1', 'N', 'G', 'IH1', 'T']), equals('KIET'));
+    expect(matchWakeTokens(['B', 'IY1', 'D', 'IY1', 'G', 'EY1']), equals('PTK'));
+    expect(matchWakeTokens(['m', 'ù', 'd', 'ōu', 'd', 'ā']), equals('PTK'));
+    expect(matchWakeTokens(['DH', 'EY1', 'DH', 'EY1', 'G', 'AA1']), equals('PTK'));
+    expect(matchWakeTokens(['D', 'IH1', 'D', 'G', 'IH1', 'V']), isNull);
+    expect(matchWakeTokens(['G', 'EH1', 'N', 'DH', 'AH0']), isNull);
+    expect(matchWakeTokens(['g', 'ěi', 'n', 'à'], isPause: true), isNull);
+  });
+
+  test('WakeAgcState preserves normal speech at unity and boosts quiet chunks cleanly', () {
+    final agc = WakeAgcState();
+    final normal = Float32List.fromList([0.3, -0.45, 0.25]);
+    final g1 = agc.apply(normal, 0.45);
+    expect(g1, equals(1.0));
+    expect(normal[1], closeTo(-0.45, 1e-6));
+
+    final quietAgc = WakeAgcState();
+    final quiet = Float32List.fromList([0.04, -0.05, 0.03]);
+    for (var k = 0; k < 6; k++) {
+      quietAgc.apply(Float32List.fromList([0.05, -0.05]), 0.05);
+    }
+    final g2 = quietAgc.apply(quiet, 0.05);
+    expect(g2, greaterThan(1.5));
+    expect(quiet[1].abs(), lessThanOrEqualTo(0.88));
   });
 }

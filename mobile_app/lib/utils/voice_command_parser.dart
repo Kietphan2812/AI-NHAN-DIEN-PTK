@@ -55,8 +55,9 @@ String? extractQuestionAfterWakeWord(String transcript) {
     r'pi\s*ti\s*(?:ca|ka|kê|cây|kay)|'
     r'bi\s*ti\s*(?:ca|ka|kê|cây)|'
     r'b\s*\.?\s*t\s*\.?\s*k|bt\s*[ck]a|'
+    r'bờ\s*tờ\s*(?:ca|ka|k|cờ)|pờ\s*tờ\s*(?:ca|ka|k)|'
     r'pê\s*[ck]a|tê\s*[ck]a|pk|'
-    r'kiệt|kiet|anh\s*kiệt|kệt'
+    r'kiệt|kiet|anh\s*kiệt|kệt|kiết'
     r')(?=$|[\s,.:;!?…\-]+)',
     caseSensitive: false,
   );
