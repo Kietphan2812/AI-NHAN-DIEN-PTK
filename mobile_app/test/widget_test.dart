@@ -284,6 +284,22 @@ void main() {
       extractQuestionAfterWakeWord('Pi ti cây mở quét live đi'),
       equals('mở quét live đi'),
     );
+    expect(extractQuestionAfterWakeWord('Kiệt'), equals(''));
+    expect(
+      extractQuestionAfterWakeWord('Kiệt ơi bật flash rồi chụp và quét'),
+      equals('bật flash rồi chụp và quét'),
+    );
+
+    final multi = parseVoiceActionCommands('bật flash rồi chuyển sang học tập xong chụp và quét');
+    expect(
+      multi.map((e) => e.type).toList(),
+      equals([
+        VoiceActionType.enableTorch,
+        VoiceActionType.setDomainStudy,
+        VoiceActionType.captureAndAnalyze,
+      ]),
+    );
+    expect(parseVoiceActionCommand('thôi')?.type, equals(VoiceActionType.endVoiceSession));
   });
 
   test('parseVoiceActionCommand maps control commands and preserves questions', () {

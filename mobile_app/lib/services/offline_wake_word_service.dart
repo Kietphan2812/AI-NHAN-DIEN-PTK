@@ -13,7 +13,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 class OfflineWakeWordService {
   static const int _sampleRate = 16000;
   static const Duration _cooldown = Duration(milliseconds: 1600);
-  static const String _modelRevision = 'kws_zh_en_2025_12_20_v2';
+  static const String _modelRevision = 'kws_zh_en_2025_12_20_v3';
 
   sherpa_onnx.KeywordSpotter? _spotter;
   sherpa_onnx.OnlineStream? _stream;

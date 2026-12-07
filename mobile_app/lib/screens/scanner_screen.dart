@@ -98,6 +98,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   bool _voiceAnswering = false;
   bool _voiceSpeaking = false;
   bool _voiceSubmittedForTurn = false;
+  bool _voiceSessionActive = false;
+  int _voiceIdleStreak = 0;
   double _wakeAudioLevel = 0.0;
   Timer? _wakeDebounceTimer;
   Timer? _wakeRestartTimer;
@@ -975,7 +977,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _ttsCompleter = completer;
     if (mounted) setState(() => _voiceSpeaking = true);
     await _tts.speak(clean);
-    await completer.future.timeout(const Duration(seconds: 6), onTimeout: () {
+    final maxSecs = (clean.length ~/ 10).clamp(6, 26);
+    await completer.future.timeout(Duration(seconds: maxSecs), onTimeout: () {
       _resolveTtsCompleter();
       if (mounted) setState(() => _voiceSpeaking = false);
     });
@@ -993,7 +996,14 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           final q = _voiceQuestion.trim();
           if (q.isNotEmpty) {
             unawaited(_submitVoiceQuestion(q));
+          } else if (_voiceSessionActive && _voiceIdleStreak < 1) {
+            _voiceIdleStreak += 1;
+            unawaited(_continueVoiceSessionTurn(
+              'Tôi vẫn đang nghe, mời bạn nói tiếp (nói "thôi" để dừng)...',
+            ));
           } else {
+            _voiceSessionActive = false;
+            _voiceIdleStreak = 0;
             setState(() {
               _voiceListening = false;
               _voiceAnswer = '';
@@ -1006,8 +1016,19 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         if (!mounted) return;
         if (_speechMode != _SpeechMode.activeMic) return;
         _speechMode = _SpeechMode.idle;
+        final recoverable = err.errorMsg.contains('no_match') ||
+            err.errorMsg.contains('timeout') ||
+            err.errorMsg.contains('busy');
+        if (_voiceQuestion.trim().isEmpty && recoverable && _voiceSessionActive && _voiceIdleStreak < 1) {
+          _voiceIdleStreak += 1;
+          unawaited(_continueVoiceSessionTurn(
+            'Tôi vẫn đang nghe, bạn nói lệnh hoặc câu hỏi tiếp nhé...',
+          ));
+          return;
+        }
+        _voiceSessionActive = false;
+        _voiceIdleStreak = 0;
         setState(() => _voiceListening = false);
-        final recoverable = err.errorMsg.contains('no_match') || err.errorMsg.contains('timeout');
         if (_voiceQuestion.trim().isEmpty && !recoverable) {
           _showError('Không nhận được giọng nói (${err.errorMsg}). Hãy thử lại.');
         } else if (_voiceQuestion.trim().isEmpty && recoverable) {
@@ -1019,17 +1040,25 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     return _speechReady;
   }
 
+  Future<void> _continueVoiceSessionTurn(String hint) async {
+    if (!mounted || !_voiceSessionActive || _voiceAnswering) return;
+    await Future<void>.delayed(const Duration(milliseconds: 280));
+    if (!mounted || !_voiceSessionActive || _voiceAnswering) return;
+    if (_speechMode != _SpeechMode.idle) return;
+    await _startActiveVoiceCapture(resetSubmitted: true, greetingHint: hint);
+  }
+
   void _scheduleWakeWordRestart({int delayMs = 350}) {
     _wakeRestartTimer?.cancel();
     if (!_ptkWakeEnabled || !mounted) return;
     _wakeRestartTimer = Timer(Duration(milliseconds: delayMs), () {
       if (mounted &&
           _ptkWakeEnabled &&
+          !_voiceSessionActive &&
           _speechMode == _SpeechMode.idle &&
           !_voiceListening &&
           !_voiceAnswering &&
-          !_voiceSpeaking &&
-          !_sheetOpen) {
+          !_voiceSpeaking) {
         unawaited(_startWakeWordListen());
       }
     });
@@ -1116,6 +1145,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Future<void> _onOfflineWakeDetected(String keyword) async {
     if (!mounted || _voiceAnswering || _voiceListening) return;
     _speechMode = _SpeechMode.activeMic;
+    _voiceSessionActive = true;
+    _voiceIdleStreak = 0;
     _wakeAudioLevel = 0.0;
     _wakeDebounceTimer?.cancel();
     _wakeRestartTimer?.cancel();
@@ -1123,10 +1154,11 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     if (!mounted) return;
 
     HapticFeedback.mediumImpact();
-    const greeting = 'Tôi là PTK, bạn cần giúp gì?';
+    final isKiet = keyword.toUpperCase().contains('KIET');
+    final greeting = isKiet ? 'Dạ Kiệt nghe đây, bạn cần giúp gì?' : 'Tôi là PTK, bạn cần giúp gì?';
     setState(() {
       _errorBanner = null;
-      _voiceQuestion = 'Đã gọi: PTK';
+      _voiceQuestion = isKiet ? 'Đã gọi: Kiệt' : 'Đã gọi: PTK';
       _voiceAnswer = greeting;
     });
 
@@ -1146,6 +1178,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       if (q.isNotEmpty) {
         await _submitVoiceQuestion(q);
       } else if (mounted) {
+        _voiceSessionActive = false;
+        _voiceIdleStreak = 0;
         setState(() {
           _voiceListening = false;
           _voiceAnswer = '';
@@ -1160,6 +1194,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     if (_speechMode == _SpeechMode.wakePassive) {
       _speechMode = _SpeechMode.idle;
     }
+    _voiceSessionActive = true;
+    _voiceIdleStreak = 0;
     await _offlineWake.stopListening();
     _resolveTtsCompleter();
     await _tts.stop();
@@ -1182,11 +1218,20 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       final ready = await _ensureSpeechInitialized();
       if (!ready) {
         _speechMode = _SpeechMode.idle;
+        _voiceSessionActive = false;
         _showError('Thiết bị chưa cấp quyền micro hoặc chưa có dịch vụ nhận giọng nói.');
         return;
       }
 
       if (resetSubmitted) _voiceSubmittedForTurn = false;
+      try {
+        if (_speech.isListening) {
+          await _speech.stop();
+          await Future<void>.delayed(const Duration(milliseconds: 180));
+        }
+      } catch (_) {}
+      if (!mounted) return;
+
       _speechMode = _SpeechMode.activeMic;
       setState(() {
         _voiceListening = true;
@@ -1273,6 +1318,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         if (!_ptkWakeEnabled) await _togglePtkWakeMode();
       case VoiceActionType.disablePtkWake:
         if (_ptkWakeEnabled) await _togglePtkWakeMode();
+      case VoiceActionType.endVoiceSession:
+        _voiceSessionActive = false;
+        _voiceIdleStreak = 0;
     }
   }
 
@@ -1280,6 +1328,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     final trimmed = question.trim();
     if (trimmed.isEmpty || _voiceSubmittedForTurn) return;
     _voiceSubmittedForTurn = true;
+    _voiceIdleStreak = 0;
     _wakeDebounceTimer?.cancel();
     _wakeRestartTimer?.cancel();
     _speechMode = _SpeechMode.idle;
@@ -1289,21 +1338,40 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     } catch (_) {}
 
     if (!mounted) return;
-    final command = parseVoiceActionCommand(trimmed);
+    final commands = parseVoiceActionCommands(trimmed);
 
-    if (command != null) {
+    if (commands.isNotEmpty) {
+      final endsSession = commands.any((c) => c.type == VoiceActionType.endVoiceSession);
+      final confirmSpeech = commands.length == 1
+          ? commands.first.confirmSpeech
+          : 'Ok, tôi sẽ thực hiện ${commands.length} yêu cầu của bạn ngay.';
+
       setState(() {
         _voiceListening = false;
         _voiceAnswering = false;
         _voiceQuestion = trimmed;
-        _voiceAnswer = command.confirmSpeech;
+        _voiceAnswer = confirmSpeech;
         _errorBanner = null;
       });
-      await _speakAndWait(command.confirmSpeech);
+      await _speakAndWait(confirmSpeech);
       if (!mounted) return;
       _voiceSubmittedForTurn = false;
-      await _executeVoiceAction(command.type);
-      _scheduleWakeWordRestart(delayMs: 450);
+      for (final cmd in commands) {
+        await _executeVoiceAction(cmd.type);
+        if (!mounted) return;
+      }
+      if (endsSession) {
+        _voiceSessionActive = false;
+        setState(() {
+          _voiceQuestion = '';
+          _voiceAnswer = '';
+        });
+        _scheduleWakeWordRestart(delayMs: 350);
+      } else if (_voiceSessionActive) {
+        await _continueVoiceSessionTurn('Đã xong! Bạn nói lệnh hoặc câu hỏi tiếp theo nhé...');
+      } else {
+        _scheduleWakeWordRestart(delayMs: 450);
+      }
       return;
     }
 
@@ -1325,10 +1393,17 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         _voiceAnswering = false;
         _voiceAnswer = answer;
       });
-      await _speakText(answer);
+      await _speakAndWait(answer);
+      if (!mounted) return;
+      if (_voiceSessionActive) {
+        await _continueVoiceSessionTurn('Bạn muốn hỏi hay ra lệnh gì tiếp không?');
+      } else {
+        _scheduleWakeWordRestart(delayMs: 450);
+      }
     } catch (e) {
       if (!mounted) return;
       _voiceSubmittedForTurn = false;
+      _voiceSessionActive = false;
       setState(() => _voiceAnswering = false);
       _showError(e.toString().replaceFirst('Exception: ', ''));
       _scheduleWakeWordRestart(delayMs: 800);
@@ -1336,6 +1411,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   }
 
   void _closeVoiceCard() {
+    _voiceSessionActive = false;
+    _voiceIdleStreak = 0;
     _wakeDebounceTimer?.cancel();
     _resolveTtsCompleter();
     _speech.cancel();
@@ -1719,8 +1796,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         ? const Color(0xCC0EA5E9)
         : const Color(0xCC0F766E);
     final wakeLabel = _ptkWakeEnabled
-        ? (isWakeActive ? 'PTK Offline: Sẵn sàng' : 'Kêu PTK: Bật')
-        : 'Kêu PTK: Tắt';
+        ? (isWakeActive ? 'PTK / Kiệt: Sẵn sàng' : 'Kêu PTK/Kiệt: Bật')
+        : 'Kêu PTK/Kiệt: Tắt';
 
     return Align(
       alignment: Alignment.centerRight,

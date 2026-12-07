@@ -179,6 +179,7 @@ const state = {
   wakeRecognition: null,
   activeRecorderStop: null,
   voiceAbortRequested: false,
+  voiceSessionActive: false,
 };
 
 const diffCanvas = document.createElement('canvas');
@@ -2165,7 +2166,7 @@ function normalizeVietnameseText(text) {
 function extractQuestionAfterWakeWord(rawTranscript) {
   const original = String(rawTranscript || '').trim();
   if (!original) return null;
-  const wakeRegex = /(?:^|[\s,.;:!?])(p\s*t\s*k|pe\s*te\s*ca|pe\s*te\s*ka|be\s*te\s*ca|be\s*te\s*ka|pê\s*tê\s*ca|bê\s*tê\s*ca|bê\s*tê\s*ka)(?:$|[\s,.;:!?])/i;
+  const wakeRegex = /(?:^|[\s,.;:!?])(p\s*t\s*k|pe\s*te\s*ca|pe\s*te\s*ka|be\s*te\s*ca|be\s*te\s*ka|pê\s*tê\s*ca|bê\s*tê\s*ca|bê\s*tê\s*ka|kiệt|kiet|kệt|anh\s*kiệt)(?:$|[\s,.;:!?])/i;
   const match = wakeRegex.exec(original);
   if (!match) return null;
   const after = original.slice(match.index + match[0].length).replace(/^[\s,.:;!?-]+/, '').trim();
@@ -2177,9 +2178,18 @@ function switchDomainFromVoice(domainId) {
   if (chip) chip.click();
 }
 
-function parseVoiceActionCommand(rawTranscript) {
+function parseSingleVoiceActionCommand(rawTranscript) {
   const norm = normalizeVietnameseText(rawTranscript);
   if (!norm) return null;
+  if (/^(thoi|tam biet|ngung|ngung di|du roi|cam on|tat mic|xong roi)$/.test(norm)) {
+    return {
+      endSession: true,
+      confirmText: 'Ok, khi nào cần cứ gọi PTK hoặc Kiệt nhé.',
+      run: () => {
+        state.voiceSessionActive = false;
+      },
+    };
+  }
 
   if (
     (norm.includes('dung') || norm.includes('tat') || norm.includes('ngung')) &&
@@ -2327,6 +2337,38 @@ function parseVoiceActionCommand(rawTranscript) {
   return null;
 }
 
+function parseVoiceActionCommands(rawTranscript) {
+  const trimmed = String(rawTranscript || '').trim();
+  if (!trimmed) return [];
+  const shielded = trimmed
+    .replace(/\bchụp\s+và\s+quét\b/gi, 'chụp_va_quét')
+    .replace(/\bđọc\s+và\s+dịch\b/gi, 'đọc_va_dịch')
+    .replace(/\bthuốc\s+và\s+mỹ\s+phẩm\b/gi, 'thuốc_va_mỹ_phẩm')
+    .replace(/\bthực\s+vật\s+và\s+động\s+vật\b/gi, 'thực_vật_va_động_vật')
+    .replace(/\bthực\s+phẩm\s+và\s+cây\b/gi, 'thực_phẩm_va_cây');
+  const parts = shielded.split(/\s*(?:,|;|\brồi\b|\bsau đó\b|\bxong rồi\b|\bxong\b|\btiếp theo\b|\bvà\b)\s*/i);
+  const commands = [];
+  for (const part of parts) {
+    const restored = part
+      .replace(/chụp_va_quét/g, 'chụp và quét')
+      .replace(/đọc_va_dịch/g, 'đọc và dịch')
+      .replace(/thuốc_va_mỹ_phẩm/g, 'thuốc và mỹ phẩm')
+      .replace(/thực_vật_va_động_vật/g, 'thực vật và động vật')
+      .replace(/thực_phẩm_va_cây/g, 'thực phẩm và cây')
+      .trim();
+    if (!restored) continue;
+    const cmd = parseSingleVoiceActionCommand(restored);
+    if (!cmd) return [];
+    commands.push(cmd);
+  }
+  return commands;
+}
+
+function parseVoiceActionCommand(rawTranscript) {
+  const list = parseVoiceActionCommands(rawTranscript);
+  return list[0] || null;
+}
+
 function pickSupportedAudioMimeType() {
   if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
@@ -2467,7 +2509,7 @@ async function recordWithMediaRecorderAndVad() {
       audioBase64,
       mimeType: blob.type || chosenMime || 'audio/webm',
       language: 'vi',
-      prompt: 'PTK, Quét Live, Chụp và Quét, Đổi Cam, Bật Flash, Tắt Flash, Phóng to, Chi tiết, Đọc kết quả, Học tập, Số 1, Số 2, Câu 1, Câu 2.',
+      prompt: 'PTK, Kiệt, Quét Live, Chụp và Quét, Đổi Cam, Bật Flash, Tắt Flash, Phóng to, Chi tiết, Đọc kết quả, Học tập, Số 1, Số 2, Câu 1, Câu 2.',
       demoMode: getSettings().demoMode,
     }),
   });
@@ -2543,12 +2585,20 @@ async function handleSpokenInput(spokenText) {
     return;
   }
 
-  const command = parseVoiceActionCommand(text);
-  if (command) {
-    setVoiceUiState('speaking', { heard: text, answer: command.confirmText, showCard: true });
-    await speakTextAndWait(command.confirmText);
-    await Promise.resolve(command.run());
-    setVoiceUiState('idle', { heard: text, answer: command.confirmText, showCard: true });
+  const commands = parseVoiceActionCommands(text);
+  if (commands.length > 0) {
+    const endsSession = commands.some((c) => c.endSession);
+    const confirmMsg =
+      commands.length === 1
+        ? commands[0].confirmText
+        : `Ok, tôi sẽ thực hiện ${commands.length} yêu cầu của bạn ngay.`;
+    setVoiceUiState('speaking', { heard: text, answer: confirmMsg, showCard: true });
+    await speakTextAndWait(confirmMsg);
+    for (const cmd of commands) {
+      await Promise.resolve(cmd.run());
+    }
+    setVoiceUiState('idle', { heard: text, answer: confirmMsg, showCard: true });
+    if (endsSession) state.voiceSessionActive = false;
     return;
   }
 
@@ -2572,20 +2622,23 @@ async function handleSpokenInput(spokenText) {
     await speakTextAndWait(answer);
     setVoiceUiState('idle', { heard: text, answer, showCard: true });
   } catch (err) {
+    state.voiceSessionActive = false;
     const msg = err?.message || 'Không thể kết nối AI lúc này.';
     setVoiceUiState('idle', { heard: text, answer: `Lỗi: ${msg}`, showCard: true });
     await speakTextAndWait(msg);
   }
 }
 
-async function startMicConversation({ fillFollowupInput = false } = {}) {
+async function startMicConversation({ fillFollowupInput = false, keepSession = false } = {}) {
   primeSpeechSynthesis();
   if (state.voiceState === 'listening' && state.activeRecorderStop) {
+    state.voiceSessionActive = false;
     state.activeRecorderStop();
     return;
   }
   if (state.voiceState !== 'idle') {
     stopSpeaking();
+    state.voiceSessionActive = false;
     state.voiceAbortRequested = true;
     state.activeRecorderStop?.();
     setVoiceUiState('idle');
@@ -2593,33 +2646,47 @@ async function startMicConversation({ fillFollowupInput = false } = {}) {
   }
 
   state.voiceAbortRequested = false;
+  if (!keepSession && !fillFollowupInput) {
+    state.voiceSessionActive = true;
+  }
   pauseWakeListenerTemporarily();
   stopSpeaking();
-  setVoiceUiState('listening', { heard: '', answer: 'Hãy nói câu hỏi hoặc lệnh điều khiển...', showCard: !fillFollowupInput });
+  setVoiceUiState('listening', {
+    heard: '',
+    answer: keepSession ? 'Mời bạn nói lệnh hoặc câu hỏi tiếp theo...' : 'Hãy nói câu hỏi hoặc lệnh điều khiển...',
+    showCard: !fillFollowupInput,
+  });
 
   try {
     const transcript = await captureSpokenTranscript();
     if (!transcript) {
+      state.voiceSessionActive = false;
       setVoiceUiState('idle', {
-        answer: 'Không nghe thấy tiếng nói. Nhấn Mic AI để thử lại.',
+        answer: keepSession ? 'Đã xong phiên trợ lý. Gọi PTK/Kiệt hoặc nhấn Mic AI khi cần.' : 'Không nghe thấy tiếng nói. Nhấn Mic AI để thử lại.',
         showCard: !fillFollowupInput,
       });
       return;
     }
     if (fillFollowupInput && els.followupInput) {
+      state.voiceSessionActive = false;
       els.followupInput.value = transcript;
       els.followupForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
       setVoiceUiState('idle');
       return;
     }
     await handleSpokenInput(transcript);
+    if (state.voiceSessionActive && !state.voiceAbortRequested) {
+      await startMicConversation({ fillFollowupInput: false, keepSession: true });
+      return;
+    }
   } catch (err) {
+    state.voiceSessionActive = false;
     setVoiceUiState('idle', {
       answer: err?.message || 'Không thể dùng micro. Hãy kiểm tra quyền Micro trong trình duyệt.',
       showCard: true,
     });
   } finally {
-    if (state.wakeEnabled) {
+    if (state.wakeEnabled && !state.voiceSessionActive) {
       startWakeListener();
     }
   }
@@ -2708,7 +2775,7 @@ function initVoiceAndPwa() {
       primeSpeechSynthesis();
       state.wakeEnabled = !state.wakeEnabled;
       els.wakePtkBtn.classList.toggle('active', state.wakeEnabled);
-      els.wakePtkBtn.textContent = state.wakeEnabled ? 'Kêu PTK: Bật' : 'Kêu PTK: Tắt';
+      els.wakePtkBtn.textContent = state.wakeEnabled ? 'Kêu PTK/Kiệt: Bật' : 'Kêu PTK/Kiệt: Tắt';
       if (state.wakeEnabled) {
         startWakeListener();
       } else {

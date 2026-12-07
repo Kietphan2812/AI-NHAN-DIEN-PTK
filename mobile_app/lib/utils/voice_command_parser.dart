@@ -22,6 +22,7 @@ enum VoiceActionType {
   setDomainText,
   enablePtkWake,
   disablePtkWake,
+  endVoiceSession,
 }
 
 class VoiceActionCommand {
@@ -34,7 +35,7 @@ class VoiceActionCommand {
   final String confirmSpeech;
 }
 
-/// Extracts the spoken command/question after the wake phrase "PTK"
+/// Extracts the spoken command/question after the wake phrase "PTK" or "Kiệt"
 /// (supporting common Vietnamese & English STT variations).
 ///
 /// Returns:
@@ -54,7 +55,8 @@ String? extractQuestionAfterWakeWord(String transcript) {
     r'pi\s*ti\s*(?:ca|ka|kê|cây|kay)|'
     r'bi\s*ti\s*(?:ca|ka|kê|cây)|'
     r'b\s*\.?\s*t\s*\.?\s*k|bt\s*[ck]a|'
-    r'pê\s*[ck]a|tê\s*[ck]a|pk'
+    r'pê\s*[ck]a|tê\s*[ck]a|pk|'
+    r'kiệt|kiet|anh\s*kiệt|kệt'
     r')(?=$|[\s,.:;!?…\-]+)',
     caseSensitive: false,
   );
@@ -73,11 +75,19 @@ String? extractQuestionAfterWakeWord(String transcript) {
   return after;
 }
 
-/// Parses a spoken Vietnamese utterance into an app control [VoiceActionCommand],
-/// or returns `null` when the utterance should be answered as a Gemini AI question.
-VoiceActionCommand? parseVoiceActionCommand(String input) {
+/// Parses a single command clause or returns `null` when the utterance is a question.
+VoiceActionCommand? _parseSingleClause(String input) {
   final q = input.trim().toLowerCase();
   if (q.isEmpty) return null;
+
+  if (RegExp(
+    r'^(?:thôi|tạm biệt|ngưng|ngừng|dừng lại đi|đủ rồi|cảm ơn|cảm ơn bạn|tắt mic|nghỉ đi|xong rồi)[.!?\s]*$',
+  ).hasMatch(q)) {
+    return const VoiceActionCommand(
+      type: VoiceActionType.endVoiceSession,
+      confirmSpeech: 'Ok, khi nào cần cứ gọi PTK hoặc Kiệt nhé.',
+    );
+  }
 
   final looksLikeQuestion = RegExp(
     r'(là cái gì|là gì|cái gì|bao nhiêu|giá mấy|tại sao|vì sao|như thế nào|dùng để làm gì|uống thế nào|giải thích|chỉ tôi|cách giải|đáp án|số \d+)',
@@ -284,4 +294,52 @@ VoiceActionCommand? parseVoiceActionCommand(String input) {
   }
 
   return null;
+}
+
+/// Parses one or more chained app control commands (separated by "rồi", "sau đó",
+/// "xong", "và", commas...) so a single utterance can assign multiple tasks.
+List<VoiceActionCommand> parseVoiceActionCommands(String input) {
+  final trimmed = input.trim();
+  if (trimmed.isEmpty) return const [];
+
+  // Shield fixed phrases that contain "và" before splitting compound tasks
+  final shielded = trimmed
+      .replaceAllMapped(RegExp(r'\bchụp\s+và\s+quét\b', caseSensitive: false), (_) => 'chụp_va_quét')
+      .replaceAllMapped(RegExp(r'\bđọc\s+và\s+dịch\b', caseSensitive: false), (_) => 'đọc_va_dịch')
+      .replaceAllMapped(RegExp(r'\bthuốc\s+và\s+mỹ\s+phẩm\b', caseSensitive: false), (_) => 'thuốc_va_mỹ_phẩm')
+      .replaceAllMapped(RegExp(r'\bthực\s+vật\s+và\s+động\s+vật\b', caseSensitive: false), (_) => 'thực_vật_va_động_vật')
+      .replaceAllMapped(RegExp(r'\bthực\s+phẩm\s+và\s+cây\b', caseSensitive: false), (_) => 'thực_phẩm_va_cây');
+
+  final rawParts = shielded.split(
+    RegExp(r'\s*(?:,|;|\brồi\b|\bsau đó\b|\bxong rồi\b|\bxong\b|\btiếp theo\b|\bkế tiếp\b|\bvà\b)\s*', caseSensitive: false),
+  );
+
+  final commands = <VoiceActionCommand>[];
+  for (final part in rawParts) {
+    final restored = part
+        .replaceAll('chụp_va_quét', 'chụp và quét')
+        .replaceAll('đọc_va_dịch', 'đọc và dịch')
+        .replaceAll('thuốc_va_mỹ_phẩm', 'thuốc và mỹ phẩm')
+        .replaceAll('thực_vật_va_động_vật', 'thực vật và động vật')
+        .replaceAll('thực_phẩm_va_cây', 'thực phẩm và cây')
+        .trim();
+    if (restored.isEmpty) continue;
+    final cmd = _parseSingleClause(restored);
+    if (cmd == null) {
+      // If any clause isn't a pure command (e.g. a compound AI question),
+      // only return commands when ALL non-empty parts are valid commands or handle single.
+      if (rawParts.length <= 1) return const [];
+      return const [];
+    }
+    if (!commands.any((c) => c.type == cmd.type)) {
+      commands.add(cmd);
+    }
+  }
+  return commands;
+}
+
+/// Backward-compatible single-command parser.
+VoiceActionCommand? parseVoiceActionCommand(String input) {
+  final list = parseVoiceActionCommands(input);
+  return list.isNotEmpty ? list.first : null;
 }
