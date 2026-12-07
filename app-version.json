@@ -1,7 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "1.0.11",
+  "versionCode": 13,
+  "versionName": "1.0.12",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Sửa lỗi thoát app khi tải cập nhật OTA trong app, nâng cấp PTK Offline nhận nhạy hơn (Pi Ti Cây / Bờ Tờ Ca / Ok AI) và cảnh báo độc tố Thực vật.",
+  "releaseNotes": "Thêm từ khóa Kiệt (cạnh PTK), giao nhiều việc trong một câu lệnh, và giữ hội thoại giọng nói liên tục nhiều lượt sau 1 lần gọi.",
   "forceUpdate": false
 }

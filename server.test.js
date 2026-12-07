@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const http = require('node:http');
 const {
   createAppServer,
@@ -36,10 +38,14 @@ test('GET /api/app-version returns latest mobile release metadata', async () => 
     const res = await fetch(`${baseUrl}/api/app-version`);
     assert.equal(res.status, 200);
     const body = await res.json();
+    const expectedVersion = JSON.parse(
+      fs.readFileSync(path.join(__dirname, 'app-version.json'), 'utf8'),
+    );
     assert.equal(body.ok, true);
     assert.equal(typeof body.versionCode, 'number');
-    assert.equal(body.versionCode, 12);
-    assert.equal(body.versionName, '1.0.11');
+    assert.ok(body.versionCode >= 13);
+    assert.equal(body.versionCode, expectedVersion.versionCode);
+    assert.equal(body.versionName, expectedVersion.versionName);
     assert.match(body.apkUrl, /^https?:\/\//);
 
     const dlRes = await fetch(`${baseUrl}/download-apk`, { redirect: 'manual' });
