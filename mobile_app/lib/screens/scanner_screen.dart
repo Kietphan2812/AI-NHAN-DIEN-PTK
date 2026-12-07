@@ -180,11 +180,25 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       final check = await _updateService.checkForUpdate(_settings.serverUrl);
       if (!mounted) return;
       if (check.hasUpdate) {
-        await showAppUpdateDialog(
-          context,
-          check,
-          updateService: _updateService,
-        );
+        _stopLiveScan(silent: true);
+        _wakeDebounceTimer?.cancel();
+        _wakeRestartTimer?.cancel();
+        if (_speechMode == _SpeechMode.wakePassive) {
+          _speechMode = _SpeechMode.idle;
+        }
+        await _offlineWake.stopListening();
+        if (!mounted) return;
+        try {
+          await showAppUpdateDialog(
+            context,
+            check,
+            updateService: _updateService,
+          );
+        } finally {
+          if (mounted && _ptkWakeEnabled) {
+            _scheduleWakeWordRestart(delayMs: 500);
+          }
+        }
       } else if (!silent) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

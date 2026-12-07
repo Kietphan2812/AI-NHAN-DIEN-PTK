@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -90,6 +91,17 @@ class AppUpdateService {
     );
   }
 
+  static const MethodChannel _systemChannel = MethodChannel('ai_omni_scanner/system');
+
+  Future<bool> openInBrowser(String url) async {
+    try {
+      final ok = await _systemChannel.invokeMethod<bool>('openUrl', {'url': url.trim()});
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> downloadAndInstallApk(
     String apkUrl, {
     required void Function(double progress, int receivedBytes, int totalBytes) onProgress,
@@ -112,28 +124,41 @@ class AppUpdateService {
       // Ignore stale/concurrent cache cleanup failure before download starts
     }
 
-    final request = http.Request('GET', uri);
-    final streamed = await _http.send(request).timeout(const Duration(seconds: 30));
-    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-      throw Exception('Không tải được file APK (HTTP ${streamed.statusCode}).');
-    }
-
-    final totalBytes = streamed.contentLength ?? 0;
-    int receivedBytes = 0;
-    final sink = apkFile.openWrite();
-
+    final ioClient = HttpClient()..connectionTimeout = const Duration(seconds: 25);
+    RandomAccessFile? raf;
     try {
-      await for (final chunk in streamed.stream) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        final progress = totalBytes > 0
-            ? (receivedBytes / totalBytes).clamp(0.0, 1.0)
-            : 0.0;
-        onProgress(progress, receivedBytes, totalBytes);
+      final req = await ioClient.getUrl(uri);
+      req.followRedirects = true;
+      req.maxRedirects = 6;
+      final response = await req.close().timeout(const Duration(seconds: 35));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception('Không tải được file APK (HTTP ${response.statusCode}).');
       }
-      await sink.flush();
+
+      final totalBytes = response.contentLength > 0 ? response.contentLength : 0;
+      var receivedBytes = 0;
+      var lastEmitAt = 0;
+
+      raf = await apkFile.open(mode: FileMode.write);
+      await for (final chunk in response) {
+        // Sequential blocking disk write enforces natural TCP backpressure -> minimal RAM footprint.
+        await raf.writeFrom(chunk);
+        receivedBytes += chunk.length;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now - lastEmitAt >= 180 || (totalBytes > 0 && receivedBytes >= totalBytes)) {
+          lastEmitAt = now;
+          final progress = totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+          onProgress(progress, receivedBytes, totalBytes);
+        }
+      }
+      await raf.flush();
+      await raf.close();
+      raf = null;
     } finally {
-      await sink.close();
+      try {
+        await raf?.close();
+      } catch (_) {}
+      ioClient.close(force: true);
     }
 
     final openResult = await OpenFilex.open(

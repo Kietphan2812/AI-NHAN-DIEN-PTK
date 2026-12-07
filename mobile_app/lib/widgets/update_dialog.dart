@@ -164,6 +164,16 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Để sau', style: TextStyle(color: Color(0xFFCBD5E1))),
             ),
+          if (!_downloading)
+            TextButton(
+              onPressed: () async {
+                final opened = await widget.updateService.openInBrowser(latest.apkUrl);
+                if (!opened && context.mounted) {
+                  setState(() => _error = 'Không mở được trình duyệt để tải APK.');
+                }
+              },
+              child: const Text('Trình duyệt', style: TextStyle(color: Color(0xFF38BDF8))),
+            ),
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xFF10B981),
