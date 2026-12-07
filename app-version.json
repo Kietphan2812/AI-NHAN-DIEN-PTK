@@ -1,7 +1,7 @@
 {
-  "versionCode": 13,
-  "versionName": "1.0.12",
+  "versionCode": 14,
+  "versionName": "1.0.13",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Thêm từ khóa Kiệt (cạnh PTK), giao nhiều việc trong một câu lệnh, và giữ hội thoại giọng nói liên tục nhiều lượt sau 1 lần gọi.",
+  "releaseNotes": "Sửa nhận diện giọng gọi PTK và Kiệt (KWS + ASR ngoại tuyến, thu âm MIC sạch, chống lỗi kẹt trạng thái micro).",
   "forceUpdate": false
 }
