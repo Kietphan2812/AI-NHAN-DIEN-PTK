@@ -644,3 +644,75 @@ test('POST /api/analyze study demoMode returns studyVisual, formulas, and soluti
     assert.ok(natureBody.result.items[1].suggestedDishes.length >= 2);
   });
 });
+
+test('POST /api/analyze supports domainMode=nature in live Gemini and Groq paths without reference errors', async () => {
+  resetModelCooldowns();
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevGroq = process.env.GROQ_API_KEY;
+  process.env.GEMINI_API_KEY = 'fake-gemini-key';
+  process.env.GROQ_API_KEY = 'fake-groq-key';
+
+  const mockFetch = async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    detectedDomain: 'Thực vật & Thực phẩm',
+                    summary: 'Quả cam thảo dây có độc tố cực mạnh.',
+                    items: [
+                      {
+                        objectName: 'Hạt cam thảo dây (Abrus precatorius)',
+                        category: 'Thực vật độc',
+                        confidenceScore: 97,
+                        box_2d: [100, 100, 850, 900],
+                        edibilityStatus: 'deadly',
+                        toxicityPercent: 98,
+                        toxinName: 'Abrin',
+                        suggestedDishes: [],
+                        shortUse: 'Độc tố chết người Abrin, tuyệt đối không ăn.',
+                        uses: ['Không được nhai hoặc nuốt hạt'],
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+
+  try {
+    await withServer(
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/analyze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: 'AAAA',
+            mimeType: 'image/jpeg',
+            domainMode: 'nature',
+            demoMode: false,
+          }),
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.ok, true);
+        assert.equal(body.result.items[0].edibilityStatus, 'deadly');
+        assert.equal(body.result.items[0].toxicityPercent, 98);
+      },
+      { fetchImpl: mockFetch }
+    );
+  } finally {
+    if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+    else delete process.env.GEMINI_API_KEY;
+    if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq;
+    else delete process.env.GROQ_API_KEY;
+    resetModelCooldowns();
+  }
+});

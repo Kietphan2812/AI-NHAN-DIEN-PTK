@@ -410,46 +410,6 @@ function buildAnalysisPrompt(customPrompt, fastMode = false, domainMode = 'auto'
       ? `\nYêu cầu/câu hỏi riêng của người dùng: "${customPrompt.trim()}". Hãy trả lời trực tiếp và chính xác điểm này.`
       : '';
 
-  if (domainMode === 'nature') {
-    return normalizeAnalysisPayload({
-      detectedDomain: 'Thực phẩm & Cây (Demo)',
-      summary: 'Cảnh báo nấm độc chết người và gợi ý món ăn cho nguyên liệu an toàn.' + extraNote,
-      followUpTip: '',
-      items: [
-        {
-          objectName: 'Nấm độc tán trắng (Demo)',
-          category: 'Nấm rừng có độc',
-          confidenceScore: 96,
-          box_2d: [160, 120, 460, 480],
-          edibilityStatus: 'deadly',
-          toxicityPercent: 95,
-          toxinName: 'Amatoxin (gây suy gan cấp)',
-          suggestedDishes: [],
-          shortUse: 'ĐỘC TỐ CHẾT NGƯỜI 95% — TUYỆT ĐỐI KHÔNG ĂN.',
-          uses: ['Không được ăn hoặc chạm miệng dưới mọi hình thức'],
-          howToUse: 'Loại bỏ ngay, rửa tay sạch bằng xà phòng; nếu ăn nhầm phải đi cấp cứu ngay.',
-          safetyNotes: 'CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI (95% Amatoxin): Không nấu chín vì nhiệt độ sôi không phá hủy được độc tố.',
-        },
-        {
-          objectName: 'Cà chua chín & Trứng gà (Demo)',
-          category: 'Thực phẩm tươi sống',
-          confidenceScore: 95,
-          box_2d: [500, 140, 820, 840],
-          edibilityStatus: 'safe',
-          toxicityPercent: 0,
-          toxinName: '',
-          suggestedDishes: [
-            'Trứng chiên sốt cà chua',
-            'Canh mây cà chua trứng',
-            'Mì xào cà chua trứng',
-          ],
-          shortUse: 'An toàn, giàu vitamin C và đạm — chế biến được nhiều món nhanh.',
-          uses: ['Nấu canh chua', 'Làm sốt cà chua', 'Chiên trứng cà chua'],
-          howToUse: 'Rửa sạch cà chua, thái múi cau, xào chín mềm rồi cho trứng đánh tan vào đảo đều 2 phút.',
-        },
-      ],
-    });
-  }
   if (domainMode === 'study') {
     if (liveMode) {
       return `Bạn là gia sư AI siêu giỏi mọi môn học (Toán học, Vật lý, Hóa học, Sinh học, Tiếng Anh, Ngữ văn, Lịch sử, Địa lý, GDCD, Tin học/Lập trình, Toán đại học).
@@ -1330,46 +1290,6 @@ async function postGroqChatCompletion({
 }
 
 function buildGroqJsonInstruction(domainMode = 'auto', liveMode = false) {
-  if (domainMode === 'nature') {
-    return normalizeAnalysisPayload({
-      detectedDomain: 'Thực phẩm & Cây (Demo)',
-      summary: 'Cảnh báo nấm độc chết người và gợi ý món ăn cho nguyên liệu an toàn.' + extraNote,
-      followUpTip: '',
-      items: [
-        {
-          objectName: 'Nấm độc tán trắng (Demo)',
-          category: 'Nấm rừng có độc',
-          confidenceScore: 96,
-          box_2d: [160, 120, 460, 480],
-          edibilityStatus: 'deadly',
-          toxicityPercent: 95,
-          toxinName: 'Amatoxin (gây suy gan cấp)',
-          suggestedDishes: [],
-          shortUse: 'ĐỘC TỐ CHẾT NGƯỜI 95% — TUYỆT ĐỐI KHÔNG ĂN.',
-          uses: ['Không được ăn hoặc chạm miệng dưới mọi hình thức'],
-          howToUse: 'Loại bỏ ngay, rửa tay sạch bằng xà phòng; nếu ăn nhầm phải đi cấp cứu ngay.',
-          safetyNotes: 'CẢNH BÁO ĐỘC TỐ CHẾT NGƯỜI (95% Amatoxin): Không nấu chín vì nhiệt độ sôi không phá hủy được độc tố.',
-        },
-        {
-          objectName: 'Cà chua chín & Trứng gà (Demo)',
-          category: 'Thực phẩm tươi sống',
-          confidenceScore: 95,
-          box_2d: [500, 140, 820, 840],
-          edibilityStatus: 'safe',
-          toxicityPercent: 0,
-          toxinName: '',
-          suggestedDishes: [
-            'Trứng chiên sốt cà chua',
-            'Canh mây cà chua trứng',
-            'Mì xào cà chua trứng',
-          ],
-          shortUse: 'An toàn, giàu vitamin C và đạm — chế biến được nhiều món nhanh.',
-          uses: ['Nấu canh chua', 'Làm sốt cà chua', 'Chiên trứng cà chua'],
-          howToUse: 'Rửa sạch cà chua, thái múi cau, xào chín mềm rồi cho trứng đánh tan vào đảo đều 2 phút.',
-        },
-      ],
-    });
-  }
   if (domainMode === 'study') {
     return `\n\nTRẢ VỀ DUY NHẤT MỘT OBJECT JSON HỢP LỆ theo mẫu:
 {
