@@ -1,8 +1,8 @@
 {
   "versionCode": 15,
   "versionName": "1.0.14",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "🌿 Enhanced Nature Mode: Chi tiết đầy đủ cây thực vật, độc tính, công dụng thuốc, ẩm thực. 📚 Improved Study Mode: Chấm bài chi tiết, giải bài rõ ràng. ⚡ Tối ưu hiệu suất & UI.",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.14-build/app-release.apk",
+  "releaseNotes": "🌿 Nature Mode v2.0: Chi tiết cây thực vật, độc tính %, công dụng làm thuốc, chế biến & ẩm thực. 📚 Study Mode v2.0: Chấm bài chi tiết, giải rõ ràng, chỉ sai lỗi. 🎨 UI: Thiết kế đẹp, nhanh chóng. ⚡ Tối ưu hiệu suất.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
