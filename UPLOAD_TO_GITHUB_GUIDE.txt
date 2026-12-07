@@ -1,0 +1,199 @@
+═══════════════════════════════════════════════════════════════════════════════
+   UPLOAD APK TO GITHUB RELEASES - STEP BY STEP
+═══════════════════════════════════════════════════════════════════════════════
+
+STATUS: APK Building (tôi đang build APK...)
+Expected Completion: 15-20 minutes
+You'll get file: mobile_app/build/app/outputs/flutter-app/release/app-release.apk
+
+═══════════════════════════════════════════════════════════════════════════════
+BƯỚC 1: WAIT FOR APK BUILD TO COMPLETE
+═══════════════════════════════════════════════════════════════════════════════
+
+The build is currently running. Check if it's done:
+
+Windows File Explorer:
+  1. Open: d:\AI NHAN DIEN PTK\mobile_app\build\app\outputs\flutter-app\release\
+  2. Look for: app-release.apk
+  3. File size should be: 20-50 MB
+  4. If present, it's done! ✅
+
+Or PowerShell:
+  ls "d:\AI NHAN DIEN PTK\mobile_app\build\app\outputs\flutter-app\release\" -ErrorAction SilentlyContinue
+
+═══════════════════════════════════════════════════════════════════════════════
+BƯỚC 2: CREATE GITHUB RELEASE
+═══════════════════════════════════════════════════════════════════════════════
+
+Once APK file exists:
+
+1. Go to: https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases
+
+2. Click: "Create a new release" (green button)
+
+3. Fill in the form:
+
+   Tag version: v1.0.14
+   
+   Release title: Release v1.0.14 - Enhanced Nature & Study Modes
+   
+   Description: (Use template from GITHUB_RELEASE_TEMPLATE.md)
+   
+   Or paste:
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   ## 🌿 What's New
+   
+   ### Nature Mode v2.0
+   - Full plant analysis with toxicity %, medicinal uses, dishes, warnings
+   - Color-coded status (🟢 Safe / 🟡 Caution / 🟠 Toxic / 🔴 Deadly)
+   
+   ### Study Mode v2.0
+   - Complete homework grading with % correct
+   - Full solutions with step-by-step breakdown
+   - Clear mistake explanations
+   
+   ### UI/UX
+   - Mobile-optimized design
+   - Beautiful card layout
+   - Smooth animations
+   
+   ## 📥 Installation
+   
+   1. Download app-release.apk below
+   2. Transfer to Android phone
+   3. Open & tap APK to install
+   4. Done! ✅
+   
+   ## 🔄 Auto-Update
+   
+   Your app checks for updates daily. When available, you'll see a notification!
+   
+   **Version**: 1.0.14 (Build 15)
+   **Status**: Stable ✅
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+4. Scroll down to "Attach binaries"
+
+5. Click: "Attach binaries by dropping them here or selecting them"
+   OR Drag & drop the APK file
+
+6. Select file: d:\AI NHAN DIEN PTK\mobile_app\build\app\outputs\flutter-app\release\app-release.apk
+
+7. Wait for upload (should show progress bar)
+
+8. Once uploaded, file will appear as: app-release.apk
+
+9. Click: "Publish release"
+
+═══════════════════════════════════════════════════════════════════════════════
+BƯỚC 3: VERIFY RELEASE
+═══════════════════════════════════════════════════════════════════════════════
+
+After publishing:
+
+1. Go to: https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases
+
+2. You should see: "Release v1.0.14" at the top
+
+3. Download link will be:
+   https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.14/app-release.apk
+
+4. Click link to verify download works
+
+═══════════════════════════════════════════════════════════════════════════════
+BƯỚC 4: UPDATE app-version.json (ALREADY DONE ✅)
+═══════════════════════════════════════════════════════════════════════════════
+
+The backend already has:
+{
+  "versionCode": 15,
+  "versionName": "1.0.14",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.14/app-release.apk"
+}
+
+No changes needed! ✅
+
+═══════════════════════════════════════════════════════════════════════════════
+BƯỚC 5: USERS GET AUTO-UPDATE
+═══════════════════════════════════════════════════════════════════════════════
+
+What happens automatically:
+
+1. User opens app
+2. App checks app-version.json
+3. Sees v1.0.14 available
+4. Shows: 🔔 "Update Available!"
+5. User clicks download
+6. Direct link to GitHub APK
+7. User installs
+8. Features available! ✅
+
+No further action needed from you!
+
+═══════════════════════════════════════════════════════════════════════════════
+TROUBLESHOOTING
+═══════════════════════════════════════════════════════════════════════════════
+
+❌ APK not found:
+  - Build may still be running
+  - Check: cd "d:\AI NHAN DIEN PTK\mobile_app" ; flutter build apk --release
+  - Wait 15-30 more minutes
+
+❌ GitHub login issues:
+  - Use web browser
+  - You should already be logged in
+  - If not, click login at top right
+
+❌ File upload fails:
+  - Try refreshing page
+  - Try uploading again
+  - File size too large? Check it's < 100MB
+
+❌ APK file is 0 bytes:
+  - Build failed
+  - Run: flutter clean && flutter build apk --release
+
+═══════════════════════════════════════════════════════════════════════════════
+QUICK CHECKLIST
+═══════════════════════════════════════════════════════════════════════════════
+
+✅ APK built & exists: 20-50 MB
+✅ GitHub release created: v1.0.14
+✅ APK file uploaded to release
+✅ Release published
+✅ app-version.json configured: ✅ Done
+✅ Download link works: Test by clicking
+✅ Users will auto-get notification: ✅ Automatic
+
+DONE! 🎉
+
+═══════════════════════════════════════════════════════════════════════════════
+AFTER RELEASE
+═══════════════════════════════════════════════════════════════════════════════
+
+What to expect:
+
+📱 Users will see:
+   - 🔔 "Update Available!" notification
+   - Option to download/install
+   - New features available immediately
+
+📊 You can track:
+   - GitHub Releases download count
+   - GitHub Discussions for feedback
+   - GitHub Issues for bug reports
+
+🚀 Next version:
+   - Bump versionCode to 16
+   - Create new APK
+   - Create new release
+   - Update app-version.json with new URL
+
+═══════════════════════════════════════════════════════════════════════════════
+
+Need help? Read:
+- GITHUB_RELEASE_TEMPLATE.md (Release notes template)
+- BUILD_INSTRUCTIONS.md (Build guide)
+- DEPLOYMENT.md (Deployment guide)
+
+═══════════════════════════════════════════════════════════════════════════════
