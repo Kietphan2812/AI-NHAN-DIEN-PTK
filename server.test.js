@@ -38,8 +38,8 @@ test('GET /api/app-version returns latest mobile release metadata', async () => 
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(typeof body.versionCode, 'number');
-    assert.equal(body.versionCode, 10);
-    assert.equal(body.versionName, '1.0.9');
+    assert.equal(body.versionCode, 11);
+    assert.equal(body.versionName, '1.0.10');
     assert.match(body.apkUrl, /^https?:\/\//);
 
     const dlRes = await fetch(`${baseUrl}/download-apk`, { redirect: 'manual' });

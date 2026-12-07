@@ -1,7 +1,7 @@
 {
-  "versionCode": 10,
-  "versionName": "1.0.9",
+  "versionCode": 11,
+  "versionName": "1.0.10",
   "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/latest/download/app-release.apk",
-  "releaseNotes": "Chiếu thẳng lời giải Toán & đoạn văn chữ xanh lá lên màn hình, bỏ khung vẽ tay thừa, gợi ý món ăn & cảnh báo đỏ % độc tố chết người cho Thực phẩm/Cây.",
+  "releaseNotes": "Nâng cấp PTK Offline: tăng độ nhạy, thêm cách đọc Bờ Tờ Ca / Ok PTK / Ok AI, khuếch đại mic tự động và đèn nháy nhận giọng.",
   "forceUpdate": false
 }
