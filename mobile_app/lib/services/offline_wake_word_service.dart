@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
@@ -12,7 +13,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 class OfflineWakeWordService {
   static const int _sampleRate = 16000;
   static const Duration _cooldown = Duration(milliseconds: 1600);
-  static const String _modelRevision = 'kws_zh_en_2025_12_20_v1';
+  static const String _modelRevision = 'kws_zh_en_2025_12_20_v2';
 
   sherpa_onnx.KeywordSpotter? _spotter;
   sherpa_onnx.OnlineStream? _stream;
@@ -90,10 +91,10 @@ class OfflineWakeWordService {
           debug: false,
           modelType: '',
         ),
-        maxActivePaths: 4,
-        numTrailingBlanks: 1,
-        keywordsScore: 1.0,
-        keywordsThreshold: 0.25,
+        maxActivePaths: 8,
+        numTrailingBlanks: 2,
+        keywordsScore: 1.8,
+        keywordsThreshold: 0.12,
         keywordsFile: keywordsPath,
       );
 
@@ -119,6 +120,7 @@ class OfflineWakeWordService {
 
   Future<bool> startListening({
     required void Function(String keyword) onKeywordDetected,
+    void Function(double level)? onAudioLevel,
     void Function(Object error)? onError,
   }) async {
     if (_disposed || _listening) return _listening;
@@ -142,8 +144,11 @@ class OfflineWakeWordService {
           sampleRate: _sampleRate,
           numChannels: 1,
           echoCancel: false,
-          noiseSuppress: false,
+          noiseSuppress: true,
           autoGain: false,
+          androidConfig: AndroidRecordConfig(
+            audioSource: AndroidAudioSource.voiceRecognition,
+          ),
         ),
       );
 
@@ -151,7 +156,7 @@ class OfflineWakeWordService {
       _audioSub = stream.listen(
         (chunk) {
           if (!_listening || _disposed) return;
-          _processPcmChunk(chunk, onKeywordDetected);
+          _processPcmChunk(chunk, onKeywordDetected, onAudioLevel);
         },
         onError: (Object err) {
           _listening = false;
@@ -173,6 +178,7 @@ class OfflineWakeWordService {
   void _processPcmChunk(
     Uint8List chunk,
     void Function(String keyword) onKeywordDetected,
+    void Function(double level)? onAudioLevel,
   ) {
     final spotter = _spotter;
     final kwsStream = _stream;
@@ -197,9 +203,22 @@ class OfflineWakeWordService {
     final bd = ByteData.sublistView(aligned, 0, usableLen);
     final count = usableLen ~/ 2;
     final samples = Float32List(count);
+    var peak = 0.0;
     for (var i = 0; i < count; i++) {
-      samples[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
+      final v = bd.getInt16(i * 2, Endian.little) / 32768.0;
+      samples[i] = v;
+      final av = v.abs();
+      if (av > peak) peak = av;
     }
+
+    // Gentle software AGC so distant or quiet phone mics stay clearly audible to KWS
+    if (peak > 0.008 && peak < 0.35) {
+      final gain = math.min(5.0, 0.38 / peak);
+      for (var i = 0; i < count; i++) {
+        samples[i] = (samples[i] * gain).clamp(-1.0, 1.0);
+      }
+    }
+    onAudioLevel?.call((peak * 4.5).clamp(0.0, 1.0));
 
     kwsStream.acceptWaveform(samples: samples, sampleRate: _sampleRate);
     while (spotter.isReady(kwsStream)) {

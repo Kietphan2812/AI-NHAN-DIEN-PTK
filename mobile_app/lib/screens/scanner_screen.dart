@@ -98,6 +98,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   bool _voiceAnswering = false;
   bool _voiceSpeaking = false;
   bool _voiceSubmittedForTurn = false;
+  double _wakeAudioLevel = 0.0;
   Timer? _wakeDebounceTimer;
   Timer? _wakeRestartTimer;
   Completer<void>? _ttsCompleter;
@@ -1071,10 +1072,19 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         if (!mounted || _speechMode != _SpeechMode.wakePassive) return;
         unawaited(_onOfflineWakeDetected(kw));
       },
+      onAudioLevel: (lvl) {
+        if (!mounted || _speechMode != _SpeechMode.wakePassive) return;
+        final active = lvl > 0.08;
+        final prevActive = _wakeAudioLevel > 0.08;
+        if (active != prevActive || (lvl - _wakeAudioLevel).abs() > 0.2) {
+          setState(() => _wakeAudioLevel = lvl);
+        }
+      },
       onError: (_) {
         if (!mounted) return;
         if (_speechMode == _SpeechMode.wakePassive) {
           _speechMode = _SpeechMode.idle;
+          _wakeAudioLevel = 0.0;
           _scheduleWakeWordRestart(delayMs: 1200);
         }
       },
@@ -1091,7 +1101,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
 
   Future<void> _onOfflineWakeDetected(String keyword) async {
     if (!mounted || _voiceAnswering || _voiceListening) return;
-    _speechMode = _SpeechMode.idle;
+    _speechMode = _SpeechMode.activeMic;
+    _wakeAudioLevel = 0.0;
     _wakeDebounceTimer?.cancel();
     _wakeRestartTimer?.cancel();
     await _offlineWake.stopListening();
@@ -1107,6 +1118,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
 
     await _speakAndWait(greeting);
     if (!mounted) return;
+    _wakeRestartTimer?.cancel();
     await _startActiveVoiceCapture(resetSubmitted: true, greetingHint: greeting);
   }
 
@@ -1150,9 +1162,12 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     required bool resetSubmitted,
     String greetingHint = '',
   }) async {
+    _speechMode = _SpeechMode.activeMic;
+    _wakeRestartTimer?.cancel();
     try {
       final ready = await _ensureSpeechInitialized();
       if (!ready) {
+        _speechMode = _SpeechMode.idle;
         _showError('Thiết bị chưa cấp quyền micro hoặc chưa có dịch vụ nhận giọng nói.');
         return;
       }
@@ -1725,9 +1740,24 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                     children: [
                       Icon(
                         _ptkWakeEnabled ? Icons.hearing_rounded : Icons.hearing_disabled_rounded,
-                        color: Colors.white,
+                        color: isWakeActive && _wakeAudioLevel > 0.08
+                            ? const Color(0xFF4ADE80)
+                            : Colors.white,
                         size: 16,
                       ),
+                      if (isWakeActive) ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _wakeAudioLevel > 0.08
+                                ? const Color(0xFF4ADE80)
+                                : const Color(0xFF93C5FD),
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 5),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 165),
