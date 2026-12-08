@@ -1836,7 +1836,28 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         let usedModel;
         let usedMode = 'gemini';
 
-        if (apiKey) {
+        // NON-LIVE mode (Chụp & Quét): ALWAYS use Gemini (no Groq fallback to avoid token limit errors)
+        if (!isLive) {
+          if (!apiKey) {
+            throw Object.assign(
+              new Error('Chế độ chụp ảnh yêu cầu Gemini API Key. Groq không hỗ trợ do giới hạn token output.'),
+              { statusCode: 400, code: 'GEMINI_REQUIRED_FOR_CAPTURE' }
+            );
+          }
+          ({ data: result, usedModel } = await callGeminiVision({
+            apiKey,
+            model,
+            imageBase64,
+            mimeType: safeMimeType,
+            customPrompt,
+            fastMode: useFastMode,
+            domainMode: safeDomainMode,
+            liveMode: isLive,
+            fetchImpl,
+          }));
+        }
+        // LIVE mode: Use Gemini with Groq fallback (live scan uses smaller images, less tokens)
+        else if (apiKey) {
           try {
             ({ data: result, usedModel } = await callGeminiVision({
               apiKey,
