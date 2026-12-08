@@ -1913,6 +1913,10 @@ function initDomainChips() {
         state.cloudPinnedSignature = null;
         state.cloudTrackers = [];
       }
+      // Update region select button visibility
+      if (typeof window.updateRegionSelectButton === 'function') {
+        window.updateRegionSelectButton();
+      }
     });
   }
 }
@@ -2921,6 +2925,10 @@ function initVoiceAndPwa() {
 }
 
 initDomainChips();
+// Initialize region select button visibility
+if (typeof window.updateRegionSelectButton === 'function') {
+  window.updateRegionSelectButton();
+}
 initVoiceAndPwa();
 checkServerHealth();
 renderHistory();

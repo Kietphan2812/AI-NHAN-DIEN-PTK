@@ -28,6 +28,12 @@
       </div>
 
       <div id="boxesOverlay" class="boxes-overlay" aria-label="Đường viền nhận diện đối tượng"></div>
+      
+      <!-- Region Selection Canvas for Study Mode -->
+      <canvas id="regionSelectCanvas" class="hidden" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; cursor: crosshair;"></canvas>
+      <div id="regionSelectHint" class="hidden" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.8); color: white; padding: 16px; border-radius: 8px; z-index: 101; text-align: center;">
+        Vẽ hình chữ nhật quanh bài tập cần giải
+      </div>
 
       <div id="cameraPlaceholder" class="camera-placeholder">
         <div class="placeholder-glass">
@@ -127,6 +133,9 @@
         </div>
 
         <div class="hud-controls">
+          <button id="regionSelectBtn" type="button" class="btn btn-glass hidden" style="background: #FF9800; color: white;">
+            📐 Chọn vùng
+          </button>
           <button id="liveScanBtn" type="button" class="btn btn-glass btn-live-toggle">
             Quét Live
           </button>
@@ -367,6 +376,7 @@
     <script src="/realtime-vision.js"></script>
     <script src="/study-visual.js"></script>
     <script src="/nature-study-ui.js"></script>
+    <script src="/region-select.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
