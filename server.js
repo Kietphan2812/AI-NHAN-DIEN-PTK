@@ -1609,13 +1609,13 @@ async function callGeminiVision({
             },
           ],
           generationConfig,
-          // Enable Google Search for Study mode to get accurate information
-          ...(domainMode === 'study' && !liveMode ? {
+          // Enable Google Search for ALL modes (not live) - ALWAYS search for most accurate info
+          ...(!liveMode ? {
             tools: [{
               googleSearchRetrieval: {
                 dynamicRetrievalConfig: {
-                  mode: 'MODE_DYNAMIC',
-                  dynamicThreshold: 0.3
+                  mode: 'MODE_UNSPECIFIED', // Always search Google
+                  dynamicThreshold: 0.0 // No threshold - always retrieve
                 }
               }
             }]
