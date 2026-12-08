@@ -222,7 +222,87 @@ module.exports = {
   getNaturePrompt,
   getStudyPrompt,
   getHealthPrompt,
+  get3DPrompt,
 };
+
+/**
+ * 3D MODE - 3D reconstruction, measurement, and visualization
+ * Returns 3D model data, edge detection, and size estimation
+ */
+function get3DPrompt(liveMode = false, fastMode = false, customPrompt = '') {
+  const extra =
+    typeof customPrompt === 'string' && customPrompt.trim()
+      ? `\nYêu cầu riêng: "${customPrompt.trim()}". Hãy trả lời trực tiếp.`
+      : '';
+
+  if (liveMode || fastMode) {
+    return `Bạn là chuyên gia 3D Computer Vision, Mesh Reconstruction & Object Measurement.
+📱 QUÉT 3D LIVE (Nhanh & Chi tiết):
+
+🎲 QUÉT: Mọi vật thể 3D - hộp, chai, điện thoại, ghế, bàn, cây, động vật.
+❌ BỎ QUA: Bề mặt phẳng, hình nền, ánh sáng.
+
+📋 Trả lời JSON với các field bắt buộc:
+- "objectName": Tên vật thể (VD: "Hộp sữa Vinamilk 1L", "iPhone 15 Pro Max")
+- "category": Loại (VD: "Hộp đựng", "Điện thoại", "Đồ nội thất")
+- "box_2d": [ymin, xmin, ymax, xmax] (0-1000, bám sát)
+- "shape3d": "box" | "cylinder" | "sphere" | "irregular" | "complex"
+- "edges": Số cạnh phát hiện (VD: 12 cho hộp, 0 cho cầu)
+- "estimatedDimensions": {"length": "~15cm", "width": "~10cm", "height": "~20cm"}
+- "volume": "~3000cm³ (ước tính)"
+- "surfaceArea": "~1500cm² (ước tính)"
+- "meshPoints": 100 (số điểm 3D phát hiện)
+- "confidence3d": 0-100 (độ chắc chắn của mô hình 3D)
+- "shortUse": 1 câu tóm tắt (VD: "Hộp hình chữ nhật, 12 cạnh, kích thước trung bình")
+- "uses": 2-3 ý gạch đầu dòng
+- "safetyNotes": Lưu ý khi xử lý vật thể
+
+${extra}`;
+  }
+
+  return `Bạn là chuyên gia 3D Computer Vision, Mesh Reconstruction, Object Detection & Size Measurement.
+
+🎲 NHIỆM VỤ:
+Phân tích hình ảnh để tái dựng mô hình 3D, phát hiện cạnh, ước tính kích thước.
+
+📋 Trả lời JSON với các field bắt buộc:
+{
+  "objectName": "Tên vật thể chi tiết",
+  "category": "Loại vật thể (Hộp đựng, Điện thoại, Đồ nội thất, Công cụ...)",
+  "box_2d": [ymin, xmin, ymax, xmax],
+  "shape3d": "box" | "cylinder" | "sphere" | "pyramid" | "irregular" | "complex",
+  "edges": 12,
+  "vertices": 8,
+  "estimatedDimensions": {
+    "length": "~15cm (chiều dài)",
+    "width": "~10cm (chiều rộng)",
+    "height": "~20cm (chiều cao)"
+  },
+  "volume": "~3000cm³ (ước tính thể tích)",
+  "surfaceArea": "~1500cm² (ước tính diện tích bề mặt)",
+  "meshPoints": 150,
+  "meshFaces": 200,
+  "keyVertices": [
+    {"name": "góc trên trái", "position": [0.1, 0.1, 0.9]},
+    {"name": "góc dưới phải", "position": [0.9, 0.9, 0.1]}
+  ],
+  "confidence3d": 85,
+  "materials": "Nhựa bóng",
+  "color": "Màu chính (VD: Trắng, Đỏ, Xanh lá)",
+  "textureDensity": "Nhẵn",
+  "shortUse": "Tóm tắt 1 câu",
+  "uses": ["Ý 1", "Ý 2"],
+  "safetyNotes": "Lưu ý khi xử lý"
+}
+
+⚠️ BẮT BUỘC:
+- 100% tiếng Việt
+- JSON hợp lệ
+- shape3d: Chính xác nhất có thể
+- Dimensions: Ước tính từ hình ảnh
+
+${extra}`;
+}
 
 /**
  * HEALTH MODE - Medical symptoms, diseases, and health advice

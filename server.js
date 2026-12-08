@@ -1,7 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DOMAIN_PRESETS, getNaturePrompt, getStudyPrompt, getHealthPrompt } = require('./prompts');
+const { DOMAIN_PRESETS, getNaturePrompt, getStudyPrompt, getHealthPrompt, get3DPrompt } = require('./prompts');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
@@ -2015,6 +2015,143 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         sendJson(res, err.statusCode || 500, {
           ok: false,
           error: err.message || 'Lỗi máy chủ khi phân tích sức khỏe.',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/3d') {
+      try {
+        const body = await readJsonBody(req);
+        const {
+          imageBase64,
+          mimeType,
+          apiKeyOverride,
+          modelOverride,
+          customPrompt,
+          demoMode,
+          fastMode,
+          liveMode,
+        } = body;
+
+        if (!imageBase64 || typeof imageBase64 !== 'string') {
+          sendJson(res, 400, { ok: false, error: 'Thiếu dữ liệu ảnh (imageBase64) cho 3D Mode.' });
+          return;
+        }
+
+        const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
+
+        if (demoMode === true) {
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'demo',
+            model: 'demo-simulator',
+            result: {
+              objectName: '[Demo] Hộp sữa Vinamilk 1L',
+              category: 'Hộp đựng',
+              box_2d: [100, 100, 400, 350],
+              shape3d: 'box',
+              edges: 12,
+              vertices: 8,
+              estimatedDimensions: {
+                length: '~7.5cm',
+                width: '~6cm',
+                height: '~19cm'
+              },
+              volume: '~855cm³',
+              surfaceArea: '~666cm²',
+              meshPoints: 120,
+              meshFaces: 180,
+              confidence3d: 92,
+              materials: 'Giấy bóng',
+              color: 'Trắng + Xanh lá',
+              textureDensity: 'Nhẵn',
+              shortUse: 'Hộp hình chữ nhật, 12 cạnh, chứa sữa tươi 1L, kích thước tiêu chuẩn',
+              uses: ['Đựng sữa tươi', 'Dễ vận chuyển', 'Có ngàn hàng riêng'],
+              safetyNotes: 'Tránh tác động mạnh, nơi nóng, để thoáng khí, bảo quản 2-8°C'
+            },
+          });
+          return;
+        }
+
+        const apiKey =
+          (typeof apiKeyOverride === 'string' && apiKeyOverride.trim()) ||
+          (process.env.GEMINI_API_KEY || '').trim();
+        const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
+
+        if (!apiKey && !groqApiKey) {
+          sendJson(res, 400, {
+            ok: false,
+            code: 'MISSING_API_KEY',
+            error: 'Chưa có GEMINI_API_KEY hoặc GROQ_API_KEY. Hãy nhập key hoặc dùng Chế độ Demo.',
+          });
+          return;
+        }
+
+        const useFastMode = Boolean(fastMode);
+        const model =
+          (typeof modelOverride === 'string' && modelOverride.trim()) ||
+          (useFastMode ? FAST_MODEL : (process.env.GEMINI_MODEL || DEFAULT_MODEL).trim());
+        const isLive = Boolean(liveMode);
+        const custom3DPrompt = get3DPrompt(isLive, useFastMode, customPrompt);
+
+        let result;
+        let usedModel;
+        let usedMode = 'gemini';
+
+        if (apiKey) {
+          try {
+            ({ data: result, usedModel } = await callGeminiVision({
+              apiKey,
+              model,
+              imageBase64,
+              mimeType: safeMimeType,
+              customPrompt: custom3DPrompt,
+              fastMode: useFastMode,
+              domainMode: '3d',
+              liveMode: isLive,
+              fetchImpl,
+            }));
+          } catch (geminiErr) {
+            if (!groqApiKey || !shouldFallbackToGroq(geminiErr)) {
+              throw geminiErr;
+            }
+            usedMode = 'groq';
+            ({ data: result, usedModel } = await callGroqVision({
+              groqApiKey,
+              imageBase64,
+              mimeType: safeMimeType,
+              customPrompt: custom3DPrompt,
+              fastMode: useFastMode,
+              domainMode: '3d',
+              liveMode: isLive,
+              fetchImpl,
+            }));
+          }
+        } else {
+          usedMode = 'groq';
+          ({ data: result, usedModel } = await callGroqVision({
+            groqApiKey,
+            imageBase64,
+            mimeType: safeMimeType,
+            customPrompt: custom3DPrompt,
+            fastMode: useFastMode,
+            domainMode: '3d',
+            liveMode: isLive,
+            fetchImpl,
+          }));
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          mode: usedMode,
+          model: usedModel,
+          result,
+        });
+      } catch (err) {
+        sendJson(res, err.statusCode || 500, {
+          ok: false,
+          error: err.message || 'Lỗi máy chủ khi phân tích 3D.',
         });
       }
       return;
