@@ -829,11 +829,12 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         Size(ctrl.value.previewSize!.height, ctrl.value.previewSize!.width),
       );
 
-      if (!mounted) return;
-      setState(() {
-        _capturedPhoto = croppedFrame;
-        _sourceSize = Size(croppedFrame.width.toDouble(), croppedFrame.height.toDouble());
-      });
+      // KHÔNG LƯU _capturedPhoto - giữ nguyên camera view
+      // if (!mounted) return;
+      // setState(() {
+      //   _capturedPhoto = croppedFrame;
+      //   _sourceSize = Size(croppedFrame.width.toDouble(), croppedFrame.height.toDouble());
+      // });
 
       final response = await _apiClient.analyzeImage(
         settings: _settings,
@@ -1810,7 +1811,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                         Expanded(
                           flex: 10,
                           child: _ActionButton(
-                            label: _regionSelectMode ? '❌ Hủy' : '📐 Chọn vùng',
+                            label: _regionSelectMode ? 'Hủy' : 'Chọn vùng',
                             borderColor: _regionSelectMode 
                                 ? const Color(0xE6F87171)
                                 : const Color(0xFFFF9800),

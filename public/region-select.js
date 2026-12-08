@@ -44,7 +44,7 @@ function enableRegionSelect() {
   regionCanvas.width = video.videoWidth || video.clientWidth;
   regionCanvas.height = video.videoHeight || video.clientHeight;
   
-  regionSelectBtn.textContent = '❌ Hủy chọn';
+  regionSelectBtn.textContent = 'Hủy chọn';
   regionSelectBtn.style.background = '#F44336';
   
   // Add event listeners
@@ -68,7 +68,7 @@ function disableRegionSelect() {
   const ctx = regionCanvas.getContext('2d');
   ctx.clearRect(0, 0, regionCanvas.width, regionCanvas.height);
   
-  regionSelectBtn.textContent = '📐 Chọn vùng';
+  regionSelectBtn.textContent = 'Chọn vùng';
   regionSelectBtn.style.background = '#FF9800';
   
   // Remove event listeners
@@ -233,7 +233,7 @@ async function scanSelectedRegion() {
     // Disable region select mode
     disableRegionSelect();
     
-    // Analyze cropped image
+    // Analyze cropped image (but keep original video view)
     const captured = {
       base64,
       mimeType: 'image/jpeg',
@@ -242,10 +242,10 @@ async function scanSelectedRegion() {
     
     state.lastCapturedImage = captured;
     
-    // Show preview
-    els.capturedPreview.src = captured.dataUrl;
-    els.capturedPreview.classList.remove('hidden');
-    els.cameraVideo.classList.add('hidden');
+    // KHÔNG ẨN VIDEO - giữ nguyên camera view
+    // els.capturedPreview.src = captured.dataUrl;
+    // els.capturedPreview.classList.remove('hidden');
+    // els.cameraVideo.classList.add('hidden');
     
     // Analyze
     els.scanBtn.disabled = true;

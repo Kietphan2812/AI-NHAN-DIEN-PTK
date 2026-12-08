@@ -112,7 +112,7 @@ class _RegionSelectorState extends State<RegionSelector> {
                 ),
               ),
               child: const Text(
-                '❌ Hủy chọn',
+                'Hủy chọn',
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 15,

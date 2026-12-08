@@ -196,22 +196,40 @@ ${extra}`;
   "formulas": ["Fe + 2HCl → FeCl₂ + H₂"] (nếu Toán/Lý/Hóa/Thống kê)
   
   "solutionSteps": [
-    { "title": "Bước 1: Xác định hóa trị", "detail": "Fe: +2, H: +1, Cl: -1, O: -2" },
-    { "title": "Bước 2: Cân bằng Fe", "detail": "1 Fe ở trái, 1 Fe ở phải → Hệ số Fe = 1" },
-    { "title": "Bước 3: Cân bằng Cl", "detail": "1 Cl ở trái, 1 Cl ở phải... cần điều chỉnh" }
+    { "title": "Bước 1: Phân tích đề", "detail": "Xác định rõ điều kiện, dữ kiện cho trước, đại lượng cần tìm" },
+    { "title": "Bước 2: Áp dụng công thức/định lý", "detail": "Nêu rõ công thức nào được dùng và tại sao áp dụng" },
+    { "title": "Bước 3: Tính toán chi tiết", "detail": "Thay số vào công thức, tính từng bước, ghi rõ đơn vị" },
+    { "title": "Bước 4: Kiểm tra và kết luận", "detail": "So sánh với điều kiện đề bài, ghi đáp án cuối cùng" }
   ]
+  ⚠️ BẮT BUỘC:
+  - Mỗi "title" phải ngắn gọn (5-8 chữ): "Bước 1: ...", "Bước 2: ..."
+  - Mỗi "detail" phải RÕ RÀNG, DỄ HIỂU (1-2 câu, không quá 150 chữ)
+  - Giải TỪNG BƯỚC một cách LOGIC, TRÌNH TỰ, dễ theo dõi
+  - Mỗi bước phải KẾT NỐI với bước tiếp theo (không nhảy cóc)
   
-  "howToUse": "Hướng dẫn cân bằng:\n1. Viết công thức hóa học ban đầu\n2. Xác định hóa trị từng nguyên tố\n3. Dùng hệ số nhỏ nhất để cân bằng" (giải chi tiết)
+  "howToUse": "HƯỚNG DẪN GIẢI CHI TIẾT:
   
-  "proInsights": "Đây là phản ứng khử-oxi hóa (redox): Fe từ 0 → +2 (mất 2e⁻), H từ +1 → 0 (nhận 1e⁻)"
+  1️⃣ ĐỌC ĐỀ KỸ: Gạch chân dữ kiện quan trọng, xác định điều cần tìm
+  2️⃣ CHỌN CÔNG THỨC: Nêu rõ công thức/định lý áp dụng và lý do
+  3️⃣ THAY SỐ TÍNH TOÁN: Làm từng bước nhỏ, GHI RÕ ĐƠN VỊ
+  4️⃣ KIỂM TRA ĐÁP ÁN: So sánh với điều kiện đề bài
   
-  "safetyNotes": "Thường sai: Bỏ sót hệ số, nhầm hóa trị Fe (nên nhớ Fe có thể +2 hoặc +3)"
+  💡 MẸO: [Nêu mẹo hay, cách nhớ nhanh, sai lầm thường gặp]
+  " (giải chi tiết từng bước, dễ hiểu cho học sinh)
+  
+  "proInsights": "KIẾN THỨC MỞ RỘNG: [Giải thích sâu về lý thuyết, ứng dụng thực tế, các trường hợp đặc biệt]"
+  
+  "safetyNotes": "⚠️ LƯU Ý SAI LẦM THƯỜNG GẶP: 
+  • [Sai lầm 1 và cách tránh]
+  • [Sai lầm 2 và cách tránh]
+  • [Điều kiện đặc biệt cần nhớ]"
 }
 
-✅ CHỈ ĐỊA CHỈ:
-- 100% tiếng Việt sạch đẹp
+✅ QUY TẮC TRÌNH BÀY:
+- 100% tiếng Việt rõ ràng, dễ hiểu (như giáo viên giảng bài)
 - Unicode toán học: x², √, ∫, ∑, Δ, π, ≤, ≥, ±, → (KHÔNG dùng LaTeX thô)
 - Liệt kê TẤT CẢ câu từ trên xuống dưới (KHÔNG bỏ sót câu ở cuối trang!)
+- Giải thích LOGIC, MẠCH LẠC, từng bước KẾT NỐI với nhau
 - Trả lời JSON hợp lệ
 
 ${extra}`;
