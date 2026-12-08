@@ -1124,16 +1124,6 @@ function renderSelectedItemDetails(item, fallbackResult, meta) {
   renderStudyGradeBanner(item);
   renderNatureToxicityBanner(active, fallbackResult);
   renderStudyVisualBlock(item, fallbackResult);
-  
-  // Health Mode - render health-specific UI if detected
-  if (active.severityLevel || active.mainDiagnosis || active.suggestedMedications) {
-    renderHealthModeUI(active, fallbackResult);
-  }
-  
-  // 3D Mode - render 3D-specific UI if detected
-  if (active.shape3d || active.meshPoints || active.estimatedDimensions) {
-    render3DModeUI(active, fallbackResult);
-  }
 
   const dishes = Array.isArray(active.suggestedDishes) && active.suggestedDishes.length > 0
     ? active.suggestedDishes
@@ -1541,15 +1531,7 @@ async function requestAnalysis(captured, options = {}) {
   state.lastCapturedImage = captured;
   const settings = getSettings();
   
-  // Route to correct endpoint based on domain mode
-  let endpoint = '/api/analyze';
-  if (state.domainMode === 'health-mode') {
-    endpoint = '/api/health';
-  } else if (state.domainMode === '3d-mode') {
-    endpoint = '/api/3d';
-  }
-  
-  const response = await fetch(endpoint, {
+  const response = await fetch('/api/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

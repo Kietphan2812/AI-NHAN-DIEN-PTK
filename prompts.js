@@ -221,8 +221,6 @@ module.exports = {
   DOMAIN_PRESETS,
   getNaturePrompt,
   getStudyPrompt,
-  getHealthPrompt,
-  get3DPrompt,
 };
 
 /**

@@ -1,7 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { DOMAIN_PRESETS, getNaturePrompt, getStudyPrompt, getHealthPrompt, get3DPrompt } = require('./prompts');
+const { DOMAIN_PRESETS, getNaturePrompt, getStudyPrompt } = require('./prompts');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB
