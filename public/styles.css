@@ -1501,3 +1501,47 @@ input:focus {
 .visual-zoom-dialog {
   width: min(760px, 95vw);
 }
+
+/* Google Search Indicator */
+.google-search-indicator {
+  margin-top: 12px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.15), rgba(16, 185, 129, 0.15));
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  animation: pulse-google 2s ease-in-out infinite;
+}
+
+.google-icon {
+  font-size: 1.3rem;
+  animation: rotate-search 2s linear infinite;
+}
+
+.google-text {
+  color: #60a5fa;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+@keyframes pulse-google {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes rotate-search {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}

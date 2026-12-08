@@ -129,6 +129,8 @@ const els = {
 
   historyList: document.getElementById('historyList'),
   clearHistoryBtn: document.getElementById('clearHistoryBtn'),
+  loadingStatusText: document.getElementById('loadingStatusText'),
+  googleSearchIndicator: document.getElementById('googleSearchIndicator'),
 };
 
 const BOX_COLORS = [
@@ -1531,30 +1533,51 @@ async function requestAnalysis(captured, options = {}) {
   state.lastCapturedImage = captured;
   const settings = getSettings();
   
-  const response = await fetch('/api/analyze', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      imageBase64: captured.base64,
-      mimeType: captured.mimeType,
-      apiKeyOverride: settings.apiKey,
-      modelOverride: settings.fastMode ? '' : settings.model,
-      customPrompt: els.customPromptInput.value.trim(),
-      demoMode: settings.demoMode,
-      fastMode: settings.fastMode,
-      domainMode: state.domainMode,
-      liveMode: Boolean(options.liveMode),
-    }),
-  });
-
-  const data = await response.json();
-  if (!response.ok || !data.ok) {
-    if (data.code === 'MISSING_API_KEY') {
-      openSettings();
+  // Show Google Search indicator after 1.5s (means API is processing)
+  const googleIndicatorTimer = setTimeout(() => {
+    if (els.googleSearchIndicator && !options.liveMode) {
+      els.googleSearchIndicator.classList.remove('hidden');
+      if (els.loadingStatusText) {
+        els.loadingStatusText.textContent = 'AI đang phân tích ảnh và chuẩn bị tìm kiếm...';
+      }
     }
-    throw new Error(data.error || 'Không thể phân tích ảnh lúc này.');
+  }, 1500);
+  
+  try {
+    const response = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: captured.base64,
+        mimeType: captured.mimeType,
+        apiKeyOverride: settings.apiKey,
+        modelOverride: settings.fastMode ? '' : settings.model,
+        customPrompt: els.customPromptInput.value.trim(),
+        demoMode: settings.demoMode,
+        fastMode: settings.fastMode,
+        domainMode: state.domainMode,
+        liveMode: Boolean(options.liveMode),
+      }),
+    });
+
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      if (data.code === 'MISSING_API_KEY') {
+        openSettings();
+      }
+      throw new Error(data.error || 'Không thể phân tích ảnh lúc này.');
+    }
+    return data;
+  } finally {
+    clearTimeout(googleIndicatorTimer);
+    // Hide Google Search indicator
+    if (els.googleSearchIndicator) {
+      els.googleSearchIndicator.classList.add('hidden');
+    }
+    if (els.loadingStatusText) {
+      els.loadingStatusText.textContent = 'AI đang quan sát và phân tích đa lĩnh vực...';
+    }
   }
-  return data;
 }
 
 async function analyzeCurrentImage() {

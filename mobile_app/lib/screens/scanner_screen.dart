@@ -75,8 +75,10 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   bool _mlKitInFlight = false;
   bool _cloudInFlight = false;
   bool _analyzingSnapshot = false;
+        _searchingGoogle = false;
   bool _sheetOpen = false;
   bool _regionSelectMode = false;
+  bool _searchingGoogle = false;
   DateTime _lastMlKitAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastLiveScanAt = DateTime.fromMillisecondsSinceEpoch(0);
   Uint8List? _lastLiveSig;
@@ -721,6 +723,13 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         _sourceSize = Size(frame.width.toDouble(), frame.height.toDouble());
       });
 
+      // Show Google Search indicator after 1.5s
+      Future.delayed(const Duration(milliseconds: 1500), () {
+        if (mounted && _analyzingSnapshot) {
+          setState(() => _searchingGoogle = true);
+        }
+      });
+
       final response = await _apiClient.analyzeImage(
         settings: _settings,
         imageBase64: frame.base64Data,
@@ -734,6 +743,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       final count = response.result.items.length;
       setState(() {
         _analyzingSnapshot = false;
+        _searchingGoogle = false;
         _result = response.result;
         _resultMode = response.mode;
         _resultModel = response.model;
@@ -753,6 +763,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       if (!mounted) return;
       setState(() {
         _analyzingSnapshot = false;
+        _searchingGoogle = false;
         _errorBanner = e.toString().replaceFirst('Exception: ', '');
       });
     }
@@ -849,6 +860,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       final count = response.result.items.length;
       setState(() {
         _analyzingSnapshot = false;
+        _searchingGoogle = false;
         _result = response.result;
         _resultMode = response.mode;
         _resultModel = response.model;
@@ -868,6 +880,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       if (!mounted) return;
       setState(() {
         _analyzingSnapshot = false;
+        _searchingGoogle = false;
         _errorBanner = e.toString().replaceFirst('Exception: ', '');
       });
     }
@@ -1840,7 +1853,9 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                       Expanded(
                         flex: 12,
                         child: _ActionButton(
-                          label: _analyzingSnapshot ? 'Đang quét...' : 'Chụp & Quét',
+                          label: _searchingGoogle 
+                            ? '🔍 Đang tìm Google...' 
+                            : (_analyzingSnapshot ? 'Đang quét...' : 'Chụp & Quét'),
                           borderColor: const Color(0xBF6EE7B7),
                           bgColor: const Color(0x2B10B981),
                           onTap: _analyzingSnapshot ? null : _captureAndAnalyze,
