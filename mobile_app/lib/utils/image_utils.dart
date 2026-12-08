@@ -203,3 +203,65 @@ Rect mapBox2dToViewport({
   final bottom = (box2d[2] / 1000.0 * renderedH + offsetY).clamp(3.0, viewportSize.height - 3.0);
   return Rect.fromLTRB(left, top, math.max(left, right), math.max(top, bottom));
 }
+
+class _CropImageTask {
+  const _CropImageTask({
+    required this.bytes,
+    required this.region,
+    required this.previewSize,
+  });
+
+  final Uint8List bytes;
+  final Rect region;
+  final Size previewSize;
+}
+
+EncodedFrame _cropImageWorker(_CropImageTask task) {
+  final decoded = img.decodeImage(task.bytes);
+  if (decoded == null) {
+    return EncodedFrame(
+      jpegBytes: task.bytes,
+      base64Data: base64Encode(task.bytes),
+      width: 1080,
+      height: 1920,
+    );
+  }
+
+  final oriented = img.bakeOrientation(decoded);
+  
+  // Convert preview region to image coordinates
+  final scaleX = oriented.width / task.previewSize.width;
+  final scaleY = oriented.height / task.previewSize.height;
+  
+  final cropX = (task.region.left * scaleX).round().clamp(0, oriented.width - 1);
+  final cropY = (task.region.top * scaleY).round().clamp(0, oriented.height - 1);
+  final cropW = ((task.region.width) * scaleX).round().clamp(1, oriented.width - cropX);
+  final cropH = ((task.region.height) * scaleY).round().clamp(1, oriented.height - cropY);
+  
+  final cropped = img.copyCrop(
+    oriented,
+    x: cropX,
+    y: cropY,
+    width: cropW,
+    height: cropH,
+  );
+
+  final outBytes = Uint8List.fromList(img.encodeJpg(cropped, quality: 90));
+  return EncodedFrame(
+    jpegBytes: outBytes,
+    base64Data: base64Encode(outBytes),
+    width: cropped.width,
+    height: cropped.height,
+  );
+}
+
+Future<EncodedFrame> cropImageRegion(
+  Uint8List rawBytes,
+  Rect region,
+  Size previewSize,
+) {
+  return compute(
+    _cropImageWorker,
+    _CropImageTask(bytes: rawBytes, region: region, previewSize: previewSize),
+  );
+}

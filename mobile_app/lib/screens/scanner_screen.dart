@@ -19,6 +19,7 @@ import '../services/offline_wake_word_service.dart';
 import '../utils/image_utils.dart';
 import '../utils/voice_command_parser.dart';
 import '../widgets/overlay_boxes.dart';
+import '../widgets/region_selector.dart';
 import '../widgets/result_bottom_sheet.dart';
 import '../widgets/settings_dialog.dart';
 import '../widgets/update_dialog.dart';
@@ -75,6 +76,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   bool _cloudInFlight = false;
   bool _analyzingSnapshot = false;
   bool _sheetOpen = false;
+  bool _regionSelectMode = false;
   DateTime _lastMlKitAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastLiveScanAt = DateTime.fromMillisecondsSinceEpoch(0);
   Uint8List? _lastLiveSig;
@@ -784,6 +786,90 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         _sourceSize = Size(p.height, p.width);
       }
     });
+  }
+
+  void _toggleRegionSelect() {
+    setState(() {
+      _regionSelectMode = !_regionSelectMode;
+      if (_regionSelectMode) {
+        _stopLiveScan();
+      }
+    });
+  }
+
+  void _cancelRegionSelect() {
+    setState(() {
+      _regionSelectMode = false;
+    });
+  }
+
+  Future<void> _analyzeSelectedRegion(Rect region) async {
+    setState(() {
+      _regionSelectMode = false;
+      _errorBanner = null;
+      _analyzingSnapshot = true;
+    });
+
+    final sw = Stopwatch()..start();
+    try {
+      final ctrl = _controller;
+      if (ctrl == null || !ctrl.value.isInitialized) {
+        throw Exception('Camera chưa sẵn sàng. Hãy bật camera hoặc chọn ảnh từ máy.');
+      }
+
+      // Capture full image first
+      final xFile = await ctrl.takePicture();
+      final rawBytes = await xFile.readAsBytes();
+      final fullFrame = await compressAndEncodeImage(rawBytes, maxDim: 1600, quality: 90);
+
+      // Crop the selected region
+      final croppedFrame = await cropImageRegion(
+        fullFrame.jpegBytes,
+        region,
+        Size(ctrl.value.previewSize!.height, ctrl.value.previewSize!.width),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _capturedPhoto = croppedFrame;
+        _sourceSize = Size(croppedFrame.width.toDouble(), croppedFrame.height.toDouble());
+      });
+
+      final response = await _apiClient.analyzeImage(
+        settings: _settings,
+        imageBase64: croppedFrame.base64Data,
+        customPrompt: _customPromptCtrl.text,
+        domain: _domain,
+        liveMode: false,
+      );
+      if (!mounted) return;
+
+      final secs = (sw.elapsedMilliseconds / 1000.0).toStringAsFixed(1);
+      final count = response.result.items.length;
+      setState(() {
+        _analyzingSnapshot = false;
+        _result = response.result;
+        _resultMode = response.mode;
+        _resultModel = response.model;
+        _selectedIndex = 0;
+        _overlayStatusText = 'Hoàn tất (${secs}s)${count > 1 ? ' • $count mục' : ''}';
+      });
+
+      await _saveHistoryEntry(croppedFrame, response);
+
+      if (!mounted) return;
+      if ((_domain == ScanDomain.study || _domain == ScanDomain.nature) && count > 0) {
+        // Keep green/red study answers or botanical/toxicity cards visible directly on screen!
+      } else {
+        _openResultSheet();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _analyzingSnapshot = false;
+        _errorBanner = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
   }
 
   Future<void> _saveHistoryEntry(EncodedFrame frame, AnalyzeResponse res) async {
@@ -1720,6 +1806,22 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
                     _buildSummaryBanner(items),
                   Row(
                     children: [
+                      if (_domain == ScanDomain.study && _capturedPhoto == null) ...[
+                        Expanded(
+                          flex: 10,
+                          child: _ActionButton(
+                            label: _regionSelectMode ? '❌ Hủy' : '📐 Chọn vùng',
+                            borderColor: _regionSelectMode 
+                                ? const Color(0xE6F87171)
+                                : const Color(0xFFFF9800),
+                            bgColor: _regionSelectMode 
+                                ? const Color(0x40EF4444)
+                                : const Color(0x40FF9800),
+                            onTap: _toggleRegionSelect,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
                       Expanded(
                         flex: 10,
                         child: _ActionButton(
@@ -1772,6 +1874,15 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
               ),
             ),
           ),
+
+          // Region Selector Overlay (Study Mode only)
+          if (_regionSelectMode)
+            Positioned.fill(
+              child: RegionSelector(
+                onRegionSelected: _analyzeSelectedRegion,
+                onCancel: _cancelRegionSelect,
+              ),
+            ),
         ],
       ),
     );
