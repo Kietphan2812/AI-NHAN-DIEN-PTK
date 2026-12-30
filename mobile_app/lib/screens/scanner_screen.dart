@@ -16,12 +16,14 @@ import '../services/api_client.dart';
 import '../services/app_update_service.dart';
 import '../services/native_vision_service.dart';
 import '../services/offline_wake_word_service.dart';
+import '../services/sos_service.dart';
 import '../utils/image_utils.dart';
 import '../utils/voice_command_parser.dart';
 import '../widgets/overlay_boxes.dart';
 import '../widgets/region_selector.dart';
 import '../widgets/result_bottom_sheet.dart';
 import '../widgets/settings_dialog.dart';
+import '../widgets/sos_sheet.dart';
 import '../widgets/update_dialog.dart';
 
 enum _SpeechMode { idle, wakePassive, activeMic }
@@ -47,6 +49,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   final AppUpdateService _updateService = AppUpdateService();
   final NativeVisionService _visionService = NativeVisionService();
   final OfflineWakeWordService _offlineWake = OfflineWakeWordService();
+  final SosService _sosService = SosService();
   final ImagePicker _picker = ImagePicker();
   final FlutterTts _tts = FlutterTts();
   final SpeechToText _speech = SpeechToText();
@@ -174,6 +177,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
 
   Future<void> _initAll() async {
     await _loadPreferences();
+    unawaited(_sosService.init(serverUrl: _settings.serverUrl));
     _checkHealth();
     _checkAppUpdate(silent: true);
     await _initCameras();
@@ -256,6 +260,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _controller?.dispose();
     _visionService.dispose();
     unawaited(_offlineWake.dispose());
+    _sosService.dispose();
     _speech.cancel();
     _tts.stop();
     super.dispose();
@@ -1291,6 +1296,16 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     if (!mounted) return;
 
     HapticFeedback.mediumImpact();
+    if (keyword.toUpperCase().contains('SOS')) {
+      setState(() {
+        _errorBanner = null;
+        _voiceQuestion = 'SOS KHẨN CẤP';
+        _voiceAnswer = 'Đang kích hoạt SOS cứu hộ 2 lớp...';
+      });
+      await _triggerSosEmergency();
+      return;
+    }
+
     final isKiet = keyword.toUpperCase().contains('KIET');
     final greeting = isKiet ? 'Dạ Kiệt nghe đây, bạn cần giúp gì?' : 'Tôi là PTK, bạn cần giúp gì?';
     setState(() {
@@ -1478,7 +1493,62 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       case VoiceActionType.endVoiceSession:
         _voiceSessionActive = false;
         _voiceIdleStreak = 0;
+      case VoiceActionType.triggerSos:
+        await _triggerSosEmergency();
     }
+  }
+
+  Future<SosTriggerReport> _runSosWithPhoto() async {
+    String? imgB64;
+    try {
+      final ctrl = _controller;
+      if (ctrl != null && ctrl.value.isInitialized && !ctrl.value.isTakingPicture) {
+        final photo = await ctrl.takePicture().timeout(const Duration(seconds: 4));
+        final bytes = await photo.readAsBytes();
+        final encoded = await compressAndEncodeImage(
+          bytes,
+          maxDim: 900,
+          quality: 75,
+        );
+        imgB64 = encoded.base64Data;
+      }
+    } catch (_) {}
+
+    return _sosService.triggerTwoLayerSos(
+      serverUrl: _settings.serverUrl,
+      imageBase64: imgB64,
+      onBeforeMorseTorch: () {
+        if (_torchOn) {
+          unawaited(_setTorch(false));
+        }
+      },
+    );
+  }
+
+  Future<void> _triggerSosEmergency() async {
+    final report = await _runSosWithPhoto();
+    if (!mounted) return;
+    setState(() {
+      _voiceAnswer = report.hasNetwork
+          ? 'SOS đã gửi cảnh báo & bật còi/đèn Morse/Bluetooth!'
+          : 'Mất mạng: Đã bật còi hú, đèn Morse, Bluetooth & lưu chờ có sóng!';
+    });
+    await _openSosSheet();
+  }
+
+  Future<void> _openSosSheet() async {
+    if (!mounted) return;
+    await showSosSheet(
+      context: context,
+      sosService: _sosService,
+      serverUrl: _settings.serverUrl,
+      onTriggerSos: _runSosWithPhoto,
+      onBeforeMorseTorch: () {
+        if (_torchOn) {
+          unawaited(_setTorch(false));
+        }
+      },
+    );
   }
 
   Future<void> _submitVoiceQuestion(String question) async {
@@ -1990,6 +2060,52 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _openSosSheet,
+                onLongPress: _triggerSosEmergency,
+                borderRadius: BorderRadius.circular(999),
+                child: Ink(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: _sosService.sosActive ||
+                            _sosService.sirenActive ||
+                            _sosService.morseActive
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xCC991B1B),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: const Color(0xFFFCA5A5),
+                      width: 1.1,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x55EF4444),
+                        blurRadius: 8,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sos_rounded, color: Colors.white, size: 16),
+                      SizedBox(width: 4),
+                      Text(
+                        'SOS',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
             Material(
               color: Colors.transparent,
               child: InkWell(

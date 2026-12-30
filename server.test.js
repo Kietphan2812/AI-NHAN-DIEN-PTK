@@ -844,3 +844,60 @@ test('Multi-key Gemini pool rotates keys, fails over on 429, and recovers from 4
     resetModelCooldowns();
   }
 });
+
+test('POST /api/sos-alert dispatches SOS email with GPS coordinates via Resend API', async () => {
+  const prevResend = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = 're_test_key_123';
+  let capturedEmailPayload = null;
+
+  const mockFetch = async (url, init) => {
+    if (String(url) === 'https://api.resend.com/emails') {
+      capturedEmailPayload = JSON.parse(init.body);
+      return new Response(JSON.stringify({ id: 'email_123' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    await withServer(
+      async (baseUrl) => {
+        const badRes = await fetch(`${baseUrl}/api/sos-alert`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ senderName: 'Kiệt', emails: [] }),
+        });
+        assert.equal(badRes.status, 200);
+        const badBody = await badRes.json();
+        assert.equal(badBody.emailSent, false);
+
+        const res = await fetch(`${baseUrl}/api/sos-alert`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            senderName: 'Kiệt',
+            emails: ['nguoithan@gmail.com'],
+            phones: ['0901234567'],
+            message: 'Lạc trong rừng cần cứu hộ!',
+            lat: 11.940419,
+            lng: 108.458313,
+            accuracy: 8.5,
+          }),
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.ok, true);
+        assert.equal(body.provider, 'resend');
+        assert.deepEqual(capturedEmailPayload.to, ['nguoithan@gmail.com']);
+        assert.ok(capturedEmailPayload.subject.includes('KHẨN CẤP SOS'));
+        assert.ok(capturedEmailPayload.text.includes('maps.google.com/?q=11.940419,108.458313'));
+      },
+      { fetchImpl: mockFetch }
+    );
+  } finally {
+    if (prevResend !== undefined) process.env.RESEND_API_KEY = prevResend;
+    else delete process.env.RESEND_API_KEY;
+  }
+});

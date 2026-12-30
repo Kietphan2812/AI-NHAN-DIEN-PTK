@@ -27,8 +27,9 @@ function getNaturePrompt(liveMode = false, fastMode = false, customPrompt = '') 
     return `Bạn là chuyên gia Thực vật học, Dược liệu, Độc chất học & Ẩm thực hàng đầu.
 📱 QUÉT LIVE (Nhanh & Súc tích):
 
-🌿 CHỈ QUÉT: Cây cối, lá, hoa, quả, trái cây, hạt, rau củ, nấm, thảo dược, thực phẩm, động vật.
+🌿 CHỈ QUÉT: Cây cối, lá, hoa, quả, trái cây, hạt, rau củ, nấm, thảo dược, thực phẩm, động vật (bao gồm rắn độc/không độc, côn trùng nguy hiểm) và vết thương/cấp cứu sinh tồn trong rừng.
 ❌ BỎ QUA: Khung cửa, song sắt, hàng rào, tường, bàn, điện thoại, bàn phím, nút UI.
+🐍 Nếu là RẮN / CÔN TRÙNG ĐỘC / VẾT THƯƠNG SINH TỒN: ghi rõ có độc hay không vào "toxicityPercent" (0-100) & "toxinName", cách sơ cứu khẩn cấp vào "howToUse" và cảnh báo đỏ vào "safetyNotes".
 
 📋 Trả lời JSON với các field bắt buộc:
 - "objectName": Tên cây/quả/thực phẩm (VD: "Lá đu đủ (Carica papaya)", "Hạt cam thảo dây")

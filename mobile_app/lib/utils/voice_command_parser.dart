@@ -23,6 +23,7 @@ enum VoiceActionType {
   enablePtkWake,
   disablePtkWake,
   endVoiceSession,
+  triggerSos,
 }
 
 class VoiceActionCommand {
@@ -95,6 +96,14 @@ VoiceActionCommand? _parseSingleClause(String input) {
   ).hasMatch(q);
 
   bool hasAny(List<String> phrases) => phrases.any(q.contains);
+
+  if (RegExp(r'\b(?:s\s*o\s*s|sos)\b', caseSensitive: false).hasMatch(q) ||
+      hasAny(['cứu tôi', 'cấp cứu', 'cứu hộ', 'báo động khẩn'])) {
+    return const VoiceActionCommand(
+      type: VoiceActionType.triggerSos,
+      confirmSpeech: 'Khẩn cấp! Đang kích hoạt SOS cứu hộ 2 lớp ngay lập tức.',
+    );
+  }
 
   final wantsStop = hasAny(['tắt', 'dừng', 'ngừng', 'ngưng', 'đóng', 'ẩn', 'hủy', 'thôi']);
   final wantsTurnOn = hasAny(['bật', 'mở', 'chạy', 'vào', 'chuyển', 'qua', 'sang', 'đi']);

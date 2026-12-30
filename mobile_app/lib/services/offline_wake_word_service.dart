@@ -9,8 +9,8 @@ import 'package:record/record.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 /// Matches unboosted phoneme token sequences emitted by the bilingual ZH/EN
-/// Sherpa-ONNX transducer for Vietnamese & English calls of "PTK" and "Kiet".
-/// Returns `'KIET'`, `'PTK'`, or `null` when no wake phrase matches.
+/// Sherpa-ONNX transducer for Vietnamese & English calls of "PTK", "Kiet", and "SOS".
+/// Returns `'SOS'`, `'KIET'`, `'PTK'`, or `null` when no wake phrase matches.
 String? matchWakeTokens(List<String> tokens, {bool isPause = false}) {
   if (tokens.isEmpty) return null;
 
@@ -27,6 +27,17 @@ String? matchWakeTokens(List<String> tokens, {bool isPause = false}) {
       if (ok) return true;
     }
     return false;
+  }
+
+  const sosPatterns = <List<String>>[
+    ['EH1', 'S', 'OW1', 'EH1', 'S'],
+    ['EH1', 'S', 'OW1', 'S'],
+    ['EH1', 'S', 'OW1', 'EH0', 'S'],
+    ['K', 'UW1', 'T', 'OW1', 'IY0'],
+    ['K', 'AH1', 'P', 'K', 'UW1'],
+  ];
+  for (final pat in sosPatterns) {
+    if (containsSeq(pat)) return 'SOS';
   }
 
   const kietPatterns = <List<String>>[
@@ -132,7 +143,7 @@ class WakeAgcState {
 class OfflineWakeWordService {
   static const int _sampleRate = 16000;
   static const Duration _cooldown = Duration(milliseconds: 1600);
-  static const String _modelRevision = 'kws_zh_en_2025_12_20_v4';
+  static const String _modelRevision = 'kws_zh_en_2025_12_20_v5';
 
   sherpa_onnx.KeywordSpotter? _spotter;
   sherpa_onnx.OnlineStream? _stream;

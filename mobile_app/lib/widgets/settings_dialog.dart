@@ -18,7 +18,7 @@ class SettingsDialog extends StatefulWidget {
 
 class _SettingsDialogState extends State<SettingsDialog> {
   late final TextEditingController _serverCtrl;
-  late final TextEditingController _keyCtrl;
+  late final List<TextEditingController> _keyCtrls;
   late final TextEditingController _modelCtrl;
   late bool _demoMode;
   bool _obscureKeys = true;
@@ -27,7 +27,15 @@ class _SettingsDialogState extends State<SettingsDialog> {
   void initState() {
     super.initState();
     _serverCtrl = TextEditingController(text: widget.initialSettings.serverUrl);
-    _keyCtrl = TextEditingController(text: widget.initialSettings.apiKeyOverride);
+    final existingKeys = widget.initialSettings.apiKeyOverride
+        .split(RegExp(r'[\s,;]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    _keyCtrls = List.generate(
+      4,
+      (idx) => TextEditingController(text: idx < existingKeys.length ? existingKeys[idx] : ''),
+    );
     _modelCtrl = TextEditingController(text: widget.initialSettings.modelOverride);
     _demoMode = widget.initialSettings.demoMode;
   }
@@ -35,7 +43,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
   @override
   void dispose() {
     _serverCtrl.dispose();
-    _keyCtrl.dispose();
+    for (final c in _keyCtrls) {
+      c.dispose();
+    }
     _modelCtrl.dispose();
     super.dispose();
   }
@@ -68,19 +78,17 @@ class _SettingsDialogState extends State<SettingsDialog> {
               decoration: _inputDeco(AppSettings.defaultServerUrl),
             ),
             const SizedBox(height: 14),
-            const Text(
-              'Gemini API Key (dùng 1 hoặc nhiều key cách nhau dấu phẩy ,)',
-              style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: _keyCtrl,
-              obscureText: _obscureKeys,
-              maxLines: _obscureKeys ? 1 : 3,
-              minLines: 1,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
-              decoration: _inputDeco('AIzaKey1, AIzaKey2...').copyWith(
-                suffixIcon: IconButton(
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '4 Gemini API Key (xoay vòng chống hết lượt)',
+                    style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5),
+                  ),
+                ),
+                IconButton(
+                  constraints: const BoxConstraints(),
+                  padding: EdgeInsets.zero,
                   onPressed: () => setState(() => _obscureKeys = !_obscureKeys),
                   icon: Icon(
                     _obscureKeys ? Icons.visibility_rounded : Icons.visibility_off_rounded,
@@ -88,8 +96,18 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     size: 18,
                   ),
                 ),
-              ),
+              ],
             ),
+            const SizedBox(height: 6),
+            for (var i = 0; i < 4; i++) ...[
+              TextField(
+                controller: _keyCtrls[i],
+                obscureText: _obscureKeys,
+                style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                decoration: _inputDeco('Gemini Key ${i + 1} (AIza...)'),
+              ),
+              if (i < 3) const SizedBox(height: 6),
+            ],
             const SizedBox(height: 14),
             const Text(
               'Model Gemini (khi tắt chế độ Siêu nhanh)',
@@ -155,10 +173,14 @@ class _SettingsDialogState extends State<SettingsDialog> {
             final model = _modelCtrl.text.trim().isEmpty
                 ? AppSettings.defaultModel
                 : _modelCtrl.text.trim();
+            final joinedKeys = _keyCtrls
+                .map((c) => c.text.trim())
+                .where((k) => k.isNotEmpty)
+                .join(', ');
             Navigator.of(context).pop(
               widget.initialSettings.copyWith(
                 serverUrl: serverUrl,
-                apiKeyOverride: _keyCtrl.text.trim(),
+                apiKeyOverride: joinedKeys,
                 modelOverride: model,
                 demoMode: _demoMode,
               ),

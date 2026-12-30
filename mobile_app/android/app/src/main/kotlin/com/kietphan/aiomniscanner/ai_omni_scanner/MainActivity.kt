@@ -1,14 +1,74 @@
 package com.kietphan.aiomniscanner.ai_omni_scanner
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.telephony.SmsManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.sin
 
 class MainActivity : FlutterActivity() {
+  companion object {
+    private const val SOS_PERM_REQ = 4201
+    private const val BLE_MFG_ID = 0x534F // "SO"
+  }
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var sosEventSink: EventChannel.EventSink? = null
+  private var pendingPermResult: MethodChannel.Result? = null
+
+  @Volatile private var sirenRunning = false
+  private var sirenThread: Thread? = null
+
+  @Volatile private var morseRunning = false
+  private var morseThread: Thread? = null
+
+  private var bleAdvertiser: BluetoothLeAdvertiser? = null
+  private var bleScanner: BluetoothLeScanner? = null
+  private var advertiseCallback: AdvertiseCallback? = null
+  private var scanCallback: ScanCallback? = null
+  private var meshActive = false
+  private val seenPackets = LinkedHashMap<String, Long>()
+  private val chunkBuffers = HashMap<Int, Array<String?>>()
+
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_omni_scanner/system")
       .setMethodCallHandler { call, result ->
         if (call.method == "openUrl") {
@@ -30,5 +90,543 @@ class MainActivity : FlutterActivity() {
           result.notImplemented()
         }
       }
+
+    EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.kietphan.aiomniscanner/sos_events")
+      .setStreamHandler(object : EventChannel.StreamHandler {
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+          sosEventSink = events
+        }
+        override fun onCancel(arguments: Any?) {
+          sosEventSink = null
+        }
+      })
+
+    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.kietphan.aiomniscanner/sos")
+      .setMethodCallHandler { call, result ->
+        when (call.method) {
+          "requestSosPermissions" -> requestSosPermissions(result)
+          "getCurrentLocation" -> getCurrentLocation(result)
+          "hasNetwork" -> result.success(hasNetworkConnection())
+          "sendDirectSms" -> {
+            val phone = call.argument<String>("phone")?.trim() ?: ""
+            val message = call.argument<String>("message")?.trim() ?: ""
+            sendDirectSms(phone, message, result)
+          }
+          "makeDirectCall" -> {
+            val phone = call.argument<String>("phone")?.trim() ?: ""
+            makeDirectCall(phone, result)
+          }
+          "startSiren" -> {
+            startSiren()
+            result.success(true)
+          }
+          "stopSiren" -> {
+            stopSiren()
+            result.success(true)
+          }
+          "startMorseFlash" -> {
+            startMorseFlash()
+            result.success(true)
+          }
+          "stopMorseFlash" -> {
+            stopMorseFlash()
+            result.success(true)
+          }
+          "startBluetoothMesh" -> {
+            val payload = call.argument<String>("payload") ?: ""
+            startBluetoothMesh(payload, result)
+          }
+          "sendBluetoothMessage" -> {
+            val payload = call.argument<String>("payload") ?: ""
+            broadcastBluetoothPayload(payload, result)
+          }
+          "stopBluetoothMesh" -> {
+            stopBluetoothMesh()
+            result.success(true)
+          }
+          else -> result.notImplemented()
+        }
+      }
+  }
+
+  private fun requiredSosPermissions(): List<String> {
+    val perms = mutableListOf(
+      Manifest.permission.ACCESS_FINE_LOCATION,
+      Manifest.permission.ACCESS_COARSE_LOCATION,
+      Manifest.permission.SEND_SMS,
+      Manifest.permission.CALL_PHONE,
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      perms.add(Manifest.permission.BLUETOOTH_SCAN)
+      perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+      perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    return perms
+  }
+
+  private fun hasPermission(perm: String): Boolean =
+    ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+
+  private fun requestSosPermissions(result: MethodChannel.Result) {
+    val missing = requiredSosPermissions().filter { !hasPermission(it) }
+    if (missing.isEmpty()) {
+      result.success(true)
+      return
+    }
+    pendingPermResult = result
+    ActivityCompat.requestPermissions(this, missing.toTypedArray(), SOS_PERM_REQ)
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray,
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == SOS_PERM_REQ) {
+      val res = pendingPermResult
+      pendingPermResult = null
+      res?.success(hasPermission(Manifest.permission.ACCESS_FINE_LOCATION))
+    }
+  }
+
+  private fun hasNetworkConnection(): Boolean {
+    val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    val net = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(net) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun getCurrentLocation(result: MethodChannel.Result) {
+    if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) &&
+      !hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+    ) {
+      result.success(null)
+      return
+    }
+    val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    if (lm == null) {
+      result.success(null)
+      return
+    }
+
+    var best: Location? = null
+    for (provider in listOf(
+      LocationManager.GPS_PROVIDER,
+      LocationManager.NETWORK_PROVIDER,
+      LocationManager.PASSIVE_PROVIDER,
+    )) {
+      try {
+        val loc = lm.getLastKnownLocation(provider)
+        if (loc != null && (best == null || loc.time > best.time)) {
+          best = loc
+        }
+      } catch (_: Exception) {}
+    }
+
+    // If last known location is fresh (< 45s), return immediately
+    if (best != null && System.currentTimeMillis() - best.time < 45_000L) {
+      result.success(
+        hashMapOf(
+          "lat" to best.latitude,
+          "lng" to best.longitude,
+          "accuracy" to best.accuracy.toDouble(),
+          "timestamp" to best.time,
+        )
+      )
+      return
+    }
+
+    var finished = false
+    val finishOnce = { loc: Location? ->
+      if (!finished) {
+        finished = true
+        val chosen = loc ?: best
+        if (chosen != null) {
+          result.success(
+            hashMapOf(
+              "lat" to chosen.latitude,
+              "lng" to chosen.longitude,
+              "accuracy" to chosen.accuracy.toDouble(),
+              "timestamp" to chosen.time,
+            )
+          )
+        } else {
+          result.success(null)
+        }
+      }
+    }
+
+    val listener = object : LocationListener {
+      override fun onLocationChanged(location: Location) {
+        try { lm.removeUpdates(this) } catch (_: Exception) {}
+        finishOnce(location)
+      }
+      @Deprecated("Deprecated in API 29")
+      override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+      override fun onProviderEnabled(provider: String) {}
+      override fun onProviderDisabled(provider: String) {}
+    }
+
+    try {
+      val provider = if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+        LocationManager.GPS_PROVIDER
+      } else {
+        LocationManager.NETWORK_PROVIDER
+      }
+      lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+      mainHandler.postDelayed({
+        try { lm.removeUpdates(listener) } catch (_: Exception) {}
+        finishOnce(null)
+      }, 3200L)
+    } catch (_: Exception) {
+      finishOnce(null)
+    }
+  }
+
+  private fun sendDirectSms(phone: String, message: String, result: MethodChannel.Result) {
+    if (phone.isEmpty() || message.isEmpty()) {
+      result.success(false)
+      return
+    }
+    if (hasPermission(Manifest.permission.SEND_SMS)) {
+      try {
+        val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          getSystemService(SmsManager::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          SmsManager.getDefault()
+        }
+        if (smsManager != null) {
+          val parts = smsManager.divideMessage(message)
+          smsManager.sendMultipartTextMessage(phone, null, parts, null, null)
+          result.success(true)
+          return
+        }
+      } catch (_: Exception) {}
+    }
+    try {
+      val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
+        putExtra("sms_body", message)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      startActivity(intent)
+      result.success(true)
+    } catch (_: Exception) {
+      result.success(false)
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun makeDirectCall(phone: String, result: MethodChannel.Result) {
+    if (phone.isEmpty()) {
+      result.success(false)
+      return
+    }
+    try {
+      val action = if (hasPermission(Manifest.permission.CALL_PHONE)) {
+        Intent.ACTION_CALL
+      } else {
+        Intent.ACTION_DIAL
+      }
+      val intent = Intent(action, Uri.parse("tel:$phone")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      startActivity(intent)
+      result.success(true)
+    } catch (_: Exception) {
+      result.success(false)
+    }
+  }
+
+  private fun startSiren() {
+    if (sirenRunning) return
+    sirenRunning = true
+    try {
+      val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 0
+      if (am != null && maxVol > 0) {
+        am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+      }
+    } catch (_: Exception) {}
+
+    sirenThread = thread(isDaemon = true, name = "SosSiren") {
+      val sampleRate = 22050
+      val minBuf = AudioTrack.getMinBufferSize(
+        sampleRate,
+        AudioFormat.CHANNEL_OUT_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+      )
+      val track = try {
+        AudioTrack.Builder()
+          .setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_ALARM)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+              .build()
+          )
+          .setAudioFormat(
+            AudioFormat.Builder()
+              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+              .setSampleRate(sampleRate)
+              .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+              .build()
+          )
+          .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 2))
+          .setTransferMode(AudioTrack.MODE_STREAM)
+          .build()
+      } catch (_: Exception) {
+        sirenRunning = false
+        return@thread
+      }
+
+      try {
+        track.play()
+        val chunk = ShortArray(1024)
+        var phase = 0.0
+        var tick = 0
+        while (sirenRunning) {
+          // Two-tone urgent emergency sweep 880 Hz <-> 1720 Hz
+          val phaseCycle = (tick % 30) / 30.0
+          val freq = if (phaseCycle < 0.5) 880.0 + (phaseCycle * 2.0) * 840.0 else 1720.0 - ((phaseCycle - 0.5) * 2.0) * 840.0
+          val step = 2.0 * PI * freq / sampleRate
+          for (i in chunk.indices) {
+            chunk[i] = (sin(phase) * 32000.0).toInt().toShort()
+            phase += step
+            if (phase > 2.0 * PI) phase -= 2.0 * PI
+          }
+          track.write(chunk, 0, chunk.size)
+          tick++
+        }
+      } catch (_: Exception) {
+      } finally {
+        try {
+          track.stop()
+          track.release()
+        } catch (_: Exception) {}
+      }
+    }
+  }
+
+  private fun stopSiren() {
+    sirenRunning = false
+    try { sirenThread?.interrupt() } catch (_: Exception) {}
+    sirenThread = null
+  }
+
+  private fun findBackFlashCameraId(cm: CameraManager): String? {
+    for (id in cm.cameraIdList) {
+      val chars = cm.getCameraCharacteristics(id)
+      val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+      val facing = chars.get(CameraCharacteristics.LENS_FACING)
+      if (hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK) {
+        return id
+      }
+    }
+    return null
+  }
+
+  private fun startMorseFlash() {
+    if (morseRunning) return
+    val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
+    val camId = try { findBackFlashCameraId(cm) } catch (_: Exception) { null } ?: return
+    morseRunning = true
+    morseThread = thread(isDaemon = true, name = "SosMorse") {
+      // SOS Morse: ... --- ...
+      val pattern = longArrayOf(
+        180, 180, 180, 180, 180, 380, // S (...)
+        520, 180, 520, 180, 520, 380, // O (---)
+        180, 180, 180, 180, 180, 900  // S (...) + gap
+      )
+      try {
+        while (morseRunning) {
+          for (idx in pattern.indices) {
+            if (!morseRunning) break
+            val on = idx % 2 == 0
+            try { cm.setTorchMode(camId, on) } catch (_: Exception) {}
+            Thread.sleep(pattern[idx])
+          }
+        }
+      } catch (_: InterruptedException) {
+      } finally {
+        try { cm.setTorchMode(camId, false) } catch (_: Exception) {}
+      }
+    }
+  }
+
+  private fun stopMorseFlash() {
+    morseRunning = false
+    try { morseThread?.interrupt() } catch (_: Exception) {}
+    morseThread = null
+    try {
+      val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
+      val camId = findBackFlashCameraId(cm)
+      if (camId != null) cm.setTorchMode(camId, false)
+    } catch (_: Exception) {}
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startBluetoothMesh(initialPayload: String, result: MethodChannel.Result) {
+    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter
+    if (adapter == null || !adapter.isEnabled) {
+      result.success(false)
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      (!hasPermission(Manifest.permission.BLUETOOTH_SCAN) ||
+        !hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE))
+    ) {
+      result.success(false)
+      return
+    }
+
+    stopBluetoothMesh()
+    meshActive = true
+    bleScanner = adapter.bluetoothLeScanner
+    bleAdvertiser = adapter.bluetoothLeAdvertiser
+
+    val cb = object : ScanCallback() {
+      override fun onScanResult(callbackType: Int, scanResult: ScanResult) {
+        val mfg = scanResult.scanRecord?.getManufacturerSpecificData(BLE_MFG_ID) ?: return
+        handleIncomingBleChunk(mfg, scanResult.rssi)
+      }
+    }
+    scanCallback = cb
+    try {
+      val filter = ScanFilter.Builder()
+        .setManufacturerData(BLE_MFG_ID, byteArrayOf())
+        .build()
+      val settings = ScanSettings.Builder()
+        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        .build()
+      bleScanner?.startScan(listOf(filter), settings, cb)
+    } catch (_: Exception) {
+      meshActive = false
+      result.success(false)
+      return
+    }
+
+    if (initialPayload.isNotEmpty()) {
+      advertiseChunkedMessage(initialPayload)
+    }
+    result.success(true)
+  }
+
+  private fun broadcastBluetoothPayload(payload: String, result: MethodChannel.Result) {
+    if (!meshActive || payload.isEmpty()) {
+      result.success(false)
+      return
+    }
+    advertiseChunkedMessage(payload)
+    result.success(true)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun advertiseChunkedMessage(payload: String) {
+    val adv = bleAdvertiser ?: return
+    val bytes = payload.toByteArray(Charsets.UTF_8)
+    val chunkSize = 18
+    val total = maxOf(1, (bytes.size + chunkSize - 1) / chunkSize).coerceAtMost(9)
+    val msgId = ((System.currentTimeMillis() / 100) % 250).toInt() + 1
+
+    thread(isDaemon = true, name = "BleBroadcast") {
+      for (repeat in 0 until 2) {
+        for (idx in 0 until total) {
+          if (!meshActive) return@thread
+          val start = idx * chunkSize
+          val end = minOf(bytes.size, start + chunkSize)
+          val slice = bytes.copyOfRange(start, end)
+          val packet = ByteArray(3 + slice.size)
+          packet[0] = msgId.toByte()
+          packet[1] = idx.toByte()
+          packet[2] = total.toByte()
+          System.arraycopy(slice, 0, packet, 3, slice.size)
+
+          try {
+            advertiseCallback?.let { adv.stopAdvertising(it) }
+          } catch (_: Exception) {}
+
+          val cb = object : AdvertiseCallback() {}
+          advertiseCallback = cb
+          try {
+            val settings = AdvertiseSettings.Builder()
+              .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+              .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+              .setConnectable(false)
+              .build()
+            val data = AdvertiseData.Builder()
+              .setIncludeDeviceName(false)
+              .addManufacturerData(BLE_MFG_ID, packet)
+              .build()
+            adv.startAdvertising(settings, data, cb)
+            Thread.sleep(280)
+          } catch (_: Exception) {
+            break
+          }
+        }
+      }
+      try {
+        advertiseCallback?.let { adv.stopAdvertising(it) }
+      } catch (_: Exception) {}
+    }
+  }
+
+  private fun handleIncomingBleChunk(data: ByteArray, rssi: Int) {
+    if (data.size < 4) return
+    val msgId = data[0].toInt() and 0xFF
+    val idx = data[1].toInt() and 0xFF
+    val total = (data[2].toInt() and 0xFF).coerceIn(1, 9)
+    if (idx >= total) return
+
+    val now = System.currentTimeMillis()
+    val dedupKey = "$msgId:$total"
+    val lastSeen = seenPackets[dedupKey]
+    if (lastSeen != null && now - lastSeen < 4500L) return
+
+    val partStr = String(data.copyOfRange(3, data.size), Charsets.UTF_8)
+    val slots = chunkBuffers.getOrPut(msgId) { arrayOfNulls(total) }
+    if (slots.size != total) return
+    slots[idx] = partStr
+
+    if (slots.all { it != null }) {
+      val full = slots.joinToString("")
+      chunkBuffers.remove(msgId)
+      seenPackets[dedupKey] = now
+      if (seenPackets.size > 40) {
+        val oldest = seenPackets.keys.firstOrNull()
+        if (oldest != null) seenPackets.remove(oldest)
+      }
+      mainHandler.post {
+        sosEventSink?.success(
+          hashMapOf(
+            "raw" to full,
+            "rssi" to rssi,
+            "receivedAt" to now,
+          )
+        )
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun stopBluetoothMesh() {
+    meshActive = false
+    try {
+      scanCallback?.let { bleScanner?.stopScan(it) }
+    } catch (_: Exception) {}
+    try {
+      advertiseCallback?.let { bleAdvertiser?.stopAdvertising(it) }
+    } catch (_: Exception) {}
+    scanCallback = null
+    advertiseCallback = null
+  }
+
+  override fun onDestroy() {
+    stopSiren()
+    stopMorseFlash()
+    stopBluetoothMesh()
+    super.onDestroy()
   }
 }

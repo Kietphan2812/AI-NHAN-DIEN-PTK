@@ -1,0 +1,730 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SosContactConfig {
+  const SosContactConfig({
+    this.senderName = 'Người dùng AI Omni',
+    this.phones = const [],
+    this.emails = const [],
+    this.sosMessage = 'KHẨN CẤP! Tôi đang gặp nguy hiểm và cần cứu hộ ngay.',
+    this.autoCallFirst = true,
+    this.autoSiren = true,
+    this.autoMorseFlash = true,
+    this.autoBleMesh = true,
+  });
+
+  final String senderName;
+  final List<String> phones;
+  final List<String> emails;
+  final String sosMessage;
+  final bool autoCallFirst;
+  final bool autoSiren;
+  final bool autoMorseFlash;
+  final bool autoBleMesh;
+
+  SosContactConfig copyWith({
+    String? senderName,
+    List<String>? phones,
+    List<String>? emails,
+    String? sosMessage,
+    bool? autoCallFirst,
+    bool? autoSiren,
+    bool? autoMorseFlash,
+    bool? autoBleMesh,
+  }) {
+    return SosContactConfig(
+      senderName: senderName ?? this.senderName,
+      phones: phones ?? this.phones,
+      emails: emails ?? this.emails,
+      sosMessage: sosMessage ?? this.sosMessage,
+      autoCallFirst: autoCallFirst ?? this.autoCallFirst,
+      autoSiren: autoSiren ?? this.autoSiren,
+      autoMorseFlash: autoMorseFlash ?? this.autoMorseFlash,
+      autoBleMesh: autoBleMesh ?? this.autoBleMesh,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'senderName': senderName,
+        'phones': phones,
+        'emails': emails,
+        'sosMessage': sosMessage,
+        'autoCallFirst': autoCallFirst,
+        'autoSiren': autoSiren,
+        'autoMorseFlash': autoMorseFlash,
+        'autoBleMesh': autoBleMesh,
+      };
+
+  factory SosContactConfig.fromJson(Map<String, dynamic> json) {
+    return SosContactConfig(
+      senderName: (json['senderName'] ?? 'Người dùng AI Omni').toString(),
+      phones: (json['phones'] as List?)
+              ?.map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const [],
+      emails: (json['emails'] as List?)
+              ?.map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const [],
+      sosMessage: (json['sosMessage'] ??
+              'KHẨN CẤP! Tôi đang gặp nguy hiểm và cần cứu hộ ngay.')
+          .toString(),
+      autoCallFirst: json['autoCallFirst'] != false,
+      autoSiren: json['autoSiren'] != false,
+      autoMorseFlash: json['autoMorseFlash'] != false,
+      autoBleMesh: json['autoBleMesh'] != false,
+    );
+  }
+}
+
+class BleMeshMessage {
+  BleMeshMessage({
+    required this.sender,
+    required this.text,
+    required this.isSos,
+    required this.isMine,
+    required this.timestampMs,
+    this.lat,
+    this.lng,
+    this.rssi,
+    this.relayed = false,
+  });
+
+  final String sender;
+  final String text;
+  final bool isSos;
+  final bool isMine;
+  final int timestampMs;
+  final double? lat;
+  final double? lng;
+  final int? rssi;
+  bool relayed;
+}
+
+class PendingSosAlert {
+  const PendingSosAlert({
+    required this.id,
+    required this.senderName,
+    required this.emails,
+    required this.phones,
+    required this.message,
+    required this.createdAtMs,
+    this.lat,
+    this.lng,
+    this.accuracy,
+    this.imageBase64,
+  });
+
+  final String id;
+  final String senderName;
+  final List<String> emails;
+  final List<String> phones;
+  final String message;
+  final int createdAtMs;
+  final double? lat;
+  final double? lng;
+  final double? accuracy;
+  final String? imageBase64;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'senderName': senderName,
+        'emails': emails,
+        'phones': phones,
+        'message': message,
+        'createdAtMs': createdAtMs,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        if (accuracy != null) 'accuracy': accuracy,
+        if (imageBase64 != null) 'imageBase64': imageBase64,
+      };
+
+  factory PendingSosAlert.fromJson(Map<String, dynamic> json) {
+    return PendingSosAlert(
+      id: (json['id'] ?? '').toString(),
+      senderName: (json['senderName'] ?? 'Người dùng AI Omni').toString(),
+      emails: (json['emails'] as List?)?.map((e) => e.toString()).toList() ??
+          const [],
+      phones: (json['phones'] as List?)?.map((e) => e.toString()).toList() ??
+          const [],
+      message: (json['message'] ?? '').toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      lat: (json['lat'] as num?)?.toDouble(),
+      lng: (json['lng'] as num?)?.toDouble(),
+      accuracy: (json['accuracy'] as num?)?.toDouble(),
+      imageBase64: json['imageBase64'] as String?,
+    );
+  }
+}
+
+class SosTriggerReport {
+  const SosTriggerReport({
+    required this.hasNetwork,
+    required this.emailSent,
+    required this.emailQueued,
+    required this.smsSentCount,
+    required this.callPlaced,
+    required this.sirenActive,
+    required this.morseActive,
+    required this.bleActive,
+    this.lat,
+    this.lng,
+    this.errorNote,
+  });
+
+  final bool hasNetwork;
+  final bool emailSent;
+  final bool emailQueued;
+  final int smsSentCount;
+  final bool callPlaced;
+  final bool sirenActive;
+  final bool morseActive;
+  final bool bleActive;
+  final double? lat;
+  final double? lng;
+  final String? errorNote;
+}
+
+class SosService extends ChangeNotifier {
+  static const MethodChannel _channel =
+      MethodChannel('com.kietphan.aiomniscanner/sos');
+  static const EventChannel _eventsChannel =
+      EventChannel('com.kietphan.aiomniscanner/sos_events');
+
+  static const _prefsConfigKey = 'sos_contact_config_v1';
+  static const _prefsLocationKey = 'sos_last_location_v1';
+  static const _prefsQueueKey = 'sos_pending_queue_v1';
+
+  SosContactConfig _config = const SosContactConfig();
+  SosContactConfig get config => _config;
+
+  bool _sosActive = false;
+  bool get sosActive => _sosActive;
+
+  bool _sirenActive = false;
+  bool get sirenActive => _sirenActive;
+
+  bool _morseActive = false;
+  bool get morseActive => _morseActive;
+
+  bool _bleMeshActive = false;
+  bool get bleMeshActive => _bleMeshActive;
+
+  bool _hasNetwork = true;
+  bool get hasNetwork => _hasNetwork;
+
+  double? _lastLat;
+  double? get lastLat => _lastLat;
+
+  double? _lastLng;
+  double? get lastLng => _lastLng;
+
+  double? _lastAccuracy;
+  double? get lastAccuracy => _lastAccuracy;
+
+  int? _lastLocationAtMs;
+  int? get lastLocationAtMs => _lastLocationAtMs;
+
+  final List<PendingSosAlert> _pendingQueue = [];
+  List<PendingSosAlert> get pendingQueue => List.unmodifiable(_pendingQueue);
+
+  final List<BleMeshMessage> _bleMessages = [];
+  List<BleMeshMessage> get bleMessages => List.unmodifiable(_bleMessages);
+
+  final Set<String> _seenBlePackets = {};
+  StreamSubscription<dynamic>? _bleSubscription;
+  Timer? _flushTimer;
+  String? _activeServerUrl;
+  bool _initialized = false;
+
+  Future<void> init({String? serverUrl}) async {
+    if (serverUrl != null && serverUrl.isNotEmpty) {
+      _activeServerUrl = serverUrl;
+    }
+    if (_initialized) return;
+    _initialized = true;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawConfig = prefs.getString(_prefsConfigKey);
+      if (rawConfig != null && rawConfig.isNotEmpty) {
+        _config = SosContactConfig.fromJson(
+          jsonDecode(rawConfig) as Map<String, dynamic>,
+        );
+      }
+
+      final rawLoc = prefs.getString(_prefsLocationKey);
+      if (rawLoc != null && rawLoc.isNotEmpty) {
+        final loc = jsonDecode(rawLoc) as Map<String, dynamic>;
+        _lastLat = (loc['lat'] as num?)?.toDouble();
+        _lastLng = (loc['lng'] as num?)?.toDouble();
+        _lastAccuracy = (loc['accuracy'] as num?)?.toDouble();
+        _lastLocationAtMs = (loc['timestamp'] as num?)?.toInt();
+      }
+
+      final rawQueue = prefs.getString(_prefsQueueKey);
+      if (rawQueue != null && rawQueue.isNotEmpty) {
+        final list = jsonDecode(rawQueue) as List;
+        _pendingQueue
+          ..clear()
+          ..addAll(list.map(
+              (e) => PendingSosAlert.fromJson(e as Map<String, dynamic>)));
+      }
+    } catch (e) {
+      debugPrint('SOS init prefs error: $e');
+    }
+
+    try {
+      _bleSubscription = _eventsChannel.receiveBroadcastStream().listen(
+            _handleIncomingBleEvent,
+            onError: (e) => debugPrint('BLE event error: $e'),
+          );
+    } catch (e) {
+      debugPrint('BLE stream unavailable: $e');
+    }
+
+    _flushTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      final url = _activeServerUrl;
+      if (url != null && url.isNotEmpty && _pendingQueue.isNotEmpty) {
+        unawaited(flushPendingQueue(url));
+      }
+    });
+
+    notifyListeners();
+  }
+
+  Future<void> saveConfig(SosContactConfig next) async {
+    _config = next;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsConfigKey, jsonEncode(next.toJson()));
+    } catch (e) {
+      debugPrint('SOS saveConfig error: $e');
+    }
+  }
+
+  Future<void> _savePendingQueue() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefsQueueKey,
+        jsonEncode(_pendingQueue.map((e) => e.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('SOS savePendingQueue error: $e');
+    }
+  }
+
+  Future<bool> requestPermissions() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('requestSosPermissions');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> checkHasNetwork() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('hasNetwork');
+      _hasNetwork = ok ?? false;
+    } catch (_) {
+      _hasNetwork = false;
+    }
+    notifyListeners();
+    return _hasNetwork;
+  }
+
+  Future<void> refreshLocation() async {
+    try {
+      final res =
+          await _channel.invokeMapMethod<String, dynamic>('getCurrentLocation');
+      if (res != null && res['lat'] != null && res['lng'] != null) {
+        _lastLat = (res['lat'] as num).toDouble();
+        _lastLng = (res['lng'] as num).toDouble();
+        _lastAccuracy = (res['accuracy'] as num?)?.toDouble();
+        _lastLocationAtMs = (res['timestamp'] as num?)?.toInt() ??
+            DateTime.now().millisecondsSinceEpoch;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          _prefsLocationKey,
+          jsonEncode({
+            'lat': _lastLat,
+            'lng': _lastLng,
+            'accuracy': _lastAccuracy,
+            'timestamp': _lastLocationAtMs,
+          }),
+        );
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('SOS refreshLocation error: $e');
+    }
+  }
+
+  String _buildSosText() {
+    final base = _config.sosMessage.trim().isEmpty
+        ? 'KHẨN CẤP! Tôi cần cứu hộ ngay.'
+        : _config.sosMessage.trim();
+    if (_lastLat != null && _lastLng != null) {
+      final lat = _lastLat!.toStringAsFixed(6);
+      final lng = _lastLng!.toStringAsFixed(6);
+      return '[SOS - ${_config.senderName}] $base\nToa do GPS: $lat, $lng\nBan do: https://maps.google.com/?q=$lat,$lng';
+    }
+    return '[SOS - ${_config.senderName}] $base\n(Chua lay duoc GPS)';
+  }
+
+  Future<SosTriggerReport> triggerTwoLayerSos({
+    required String serverUrl,
+    String? imageBase64,
+    VoidCallback? onBeforeMorseTorch,
+  }) async {
+    _activeServerUrl = serverUrl;
+    _sosActive = true;
+    notifyListeners();
+
+    await requestPermissions();
+    final networkOk = await checkHasNetwork();
+    await refreshLocation();
+
+    // Layer 2: Survival signals (work even in 0-signal deep forest / caves)
+    if (_config.autoSiren) {
+      await setSiren(true);
+    }
+    if (_config.autoMorseFlash) {
+      onBeforeMorseTorch?.call();
+      await setMorseFlash(true);
+    }
+    if (_config.autoBleMesh) {
+      await startBleMesh(isSosBeacon: true);
+    }
+
+    // Layer 1: Network + Cellular SMS/Call
+    var emailSent = false;
+    var emailQueued = false;
+    var smsSentCount = 0;
+    var callPlaced = false;
+    String? errorNote;
+
+    final alert = PendingSosAlert(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      senderName: _config.senderName,
+      emails: _config.emails,
+      phones: _config.phones,
+      message: _config.sosMessage,
+      lat: _lastLat,
+      lng: _lastLng,
+      accuracy: _lastAccuracy,
+      imageBase64: imageBase64,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    if (_config.emails.isNotEmpty) {
+      if (networkOk) {
+        final sent = await _postSosAlertToServer(serverUrl, alert);
+        if (sent) {
+          emailSent = true;
+        } else {
+          _pendingQueue.add(alert);
+          await _savePendingQueue();
+          emailQueued = true;
+          errorNote = 'Server email chưa gửi được, đã lưu hàng chờ.';
+        }
+      } else {
+        _pendingQueue.add(alert);
+        await _savePendingQueue();
+        emailQueued = true;
+      }
+    }
+
+    final smsBody = _buildSosText();
+    for (final phone in _config.phones) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('sendDirectSms', {
+          'phone': phone,
+          'message': smsBody,
+        });
+        if (ok == true) smsSentCount++;
+      } catch (e) {
+        debugPrint('SMS error ($phone): $e');
+      }
+    }
+
+    if (_config.autoCallFirst && _config.phones.isNotEmpty) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('makeDirectCall', {
+          'phone': _config.phones.first,
+        });
+        callPlaced = ok == true;
+      } catch (e) {
+        debugPrint('Call error: $e');
+      }
+    }
+
+    notifyListeners();
+    return SosTriggerReport(
+      hasNetwork: networkOk,
+      emailSent: emailSent,
+      emailQueued: emailQueued,
+      smsSentCount: smsSentCount,
+      callPlaced: callPlaced,
+      sirenActive: _sirenActive,
+      morseActive: _morseActive,
+      bleActive: _bleMeshActive,
+      lat: _lastLat,
+      lng: _lastLng,
+      errorNote: errorNote,
+    );
+  }
+
+  Future<bool> _postSosAlertToServer(
+    String serverUrl,
+    PendingSosAlert alert,
+  ) async {
+    try {
+      final base = serverUrl.endsWith('/')
+          ? serverUrl.substring(0, serverUrl.length - 1)
+          : serverUrl;
+      final resp = await http
+          .post(
+            Uri.parse('$base/api/sos-alert'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'senderName': alert.senderName,
+              'emails': alert.emails,
+              'phones': alert.phones,
+              'message': alert.message,
+              if (alert.lat != null) 'lat': alert.lat,
+              if (alert.lng != null) 'lng': alert.lng,
+              if (alert.accuracy != null) 'accuracy': alert.accuracy,
+              if (alert.imageBase64 != null) 'imageBase64': alert.imageBase64,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final body = jsonDecode(resp.body) as Map<String, dynamic>;
+        return body['ok'] == true;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('SOS post alert error: $e');
+      return false;
+    }
+  }
+
+  Future<int> flushPendingQueue(String serverUrl) async {
+    if (_pendingQueue.isEmpty) return 0;
+    final online = await checkHasNetwork();
+    if (!online) return 0;
+
+    var flushed = 0;
+    final remaining = <PendingSosAlert>[];
+    for (final alert in _pendingQueue) {
+      final ok = await _postSosAlertToServer(serverUrl, alert);
+      if (ok) {
+        flushed++;
+      } else {
+        remaining.add(alert);
+      }
+    }
+    if (flushed > 0) {
+      _pendingQueue
+        ..clear()
+        ..addAll(remaining);
+      await _savePendingQueue();
+      notifyListeners();
+    }
+    return flushed;
+  }
+
+  Future<void> setSiren(bool enable) async {
+    try {
+      await _channel.invokeMethod(enable ? 'startSiren' : 'stopSiren');
+      _sirenActive = enable;
+    } catch (e) {
+      debugPrint('Siren error: $e');
+    }
+    notifyListeners();
+  }
+
+  Future<void> setMorseFlash(bool enable) async {
+    try {
+      await _channel
+          .invokeMethod(enable ? 'startMorseFlash' : 'stopMorseFlash');
+      _morseActive = enable;
+    } catch (e) {
+      debugPrint('Morse error: $e');
+    }
+    notifyListeners();
+  }
+
+  String _encodeBlePacket({required String text, required bool isSos}) {
+    final compact = <String, dynamic>{
+      'n': _config.senderName.length > 14
+          ? _config.senderName.substring(0, 14)
+          : _config.senderName,
+      's': isSos ? 1 : 0,
+      if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
+      if (_lastLng != null) 'ln': double.parse(_lastLng!.toStringAsFixed(5)),
+      if (text.isNotEmpty) 'm': text,
+      't': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    };
+    return jsonEncode(compact);
+  }
+
+  Future<bool> startBleMesh({bool isSosBeacon = false}) async {
+    await requestPermissions();
+    final payload = _encodeBlePacket(
+      text: isSosBeacon ? 'SOS! Can cuu ho!' : 'San sang ket noi',
+      isSos: isSosBeacon,
+    );
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'startBluetoothMesh',
+        {'payload': payload},
+      );
+      _bleMeshActive = ok == true;
+      notifyListeners();
+      return _bleMeshActive;
+    } catch (e) {
+      debugPrint('BLE start error: $e');
+      return false;
+    }
+  }
+
+  Future<void> stopBleMesh() async {
+    try {
+      await _channel.invokeMethod('stopBluetoothMesh');
+    } catch (_) {}
+    _bleMeshActive = false;
+    notifyListeners();
+  }
+
+  Future<bool> sendBleChat(String text, {bool isSos = false}) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty && !isSos) return false;
+    if (!_bleMeshActive) {
+      await startBleMesh(isSosBeacon: isSos);
+    }
+    final payload = _encodeBlePacket(text: trimmed, isSos: isSos);
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'sendBluetoothMessage',
+        {'payload': payload},
+      );
+      _bleMessages.insert(
+        0,
+        BleMeshMessage(
+          sender: _config.senderName,
+          text: trimmed.isEmpty ? 'SOS! Cần cứu hộ!' : trimmed,
+          isSos: isSos,
+          isMine: true,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          lat: _lastLat,
+          lng: _lastLng,
+        ),
+      );
+      notifyListeners();
+      return ok == true;
+    } catch (e) {
+      debugPrint('BLE send error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> relayBleSosToServer(
+    BleMeshMessage msg,
+    String serverUrl,
+  ) async {
+    if (_config.emails.isEmpty) return false;
+    final alert = PendingSosAlert(
+      id: 'relay_${msg.timestampMs}',
+      senderName: '${msg.sender} (qua Bluetooth)',
+      emails: _config.emails,
+      phones: _config.phones,
+      message: 'TIN HIEU SOS CHUYEN TIEP QUA BLUETOOTH: ${msg.text}',
+      lat: msg.lat,
+      lng: msg.lng,
+      createdAtMs: msg.timestampMs,
+    );
+    final ok = await _postSosAlertToServer(serverUrl, alert);
+    if (ok) {
+      msg.relayed = true;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  void _handleIncomingBleEvent(dynamic event) {
+    if (event is! Map) return;
+    final raw = event['raw']?.toString() ?? '';
+    final rssi = (event['rssi'] as num?)?.toInt();
+    if (raw.isEmpty) return;
+    if (_seenBlePackets.contains(raw)) return;
+    _seenBlePackets.add(raw);
+    if (_seenBlePackets.length > 200) {
+      _seenBlePackets.remove(_seenBlePackets.first);
+    }
+
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final sender = (data['n'] ?? 'Đồng đội').toString();
+      final isSos = data['s'] == 1;
+      final lat = (data['la'] as num?)?.toDouble();
+      final lng = (data['ln'] as num?)?.toDouble();
+      final text =
+          (data['m'] ?? (isSos ? 'TÍN HIỆU SOS KHẨN CẤP!' : '')).toString();
+      if (text.isEmpty && !isSos) return;
+
+      _bleMessages.insert(
+        0,
+        BleMeshMessage(
+          sender: sender,
+          text: text,
+          isSos: isSos,
+          isMine: false,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          lat: lat,
+          lng: lng,
+          rssi: rssi,
+        ),
+      );
+      notifyListeners();
+    } catch (_) {
+      _bleMessages.insert(
+        0,
+        BleMeshMessage(
+          sender: 'Bluetooth',
+          text: raw,
+          isSos: false,
+          isMine: false,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          rssi: rssi,
+        ),
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopAllAlarms() async {
+    _sosActive = false;
+    await setSiren(false);
+    await setMorseFlash(false);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _bleSubscription?.cancel();
+    _flushTimer?.cancel();
+    super.dispose();
+  }
+}

@@ -1,4 +1,5 @@
 const http = require('node:http');
+const tls = require('node:tls');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DOMAIN_PRESETS, getNaturePrompt, getStudyPrompt } = require('./prompts');
@@ -542,10 +543,10 @@ Nếu ảnh có giao diện nút bấm/thanh pin điện thoại (ảnh chụp m
 BẮT BUỘC 100% THUẦN TIẾNG VIỆT: toàn bộ tên đối tượng ("objectName"), danh mục ("category"), mô tả ("shortUse"), công dụng ("uses"), hướng dẫn ("howToUse") và tóm tắt ("summary") PHẢI viết hoàn toàn bằng tiếng Việt tự nhiên (VD: viết "Máy tính xách tay", "Bộ chuyển đổi mạng", "Cốc nước"; TUYỆT ĐỐI KHÔNG chêm tiếng Anh hay mở ngoặc dịch tiếng Anh kiểu "Bàn phím (Keyboard)"). Ngoại lệ duy nhất là khi trích chữ gốc trên nhãn sản phẩm hoặc bài tập ngoại ngữ trong "extractedText".
 
 Bước 1 — Điền mảng "sceneInventory":
-Quét có hệ thống từ TRÊN XUỐNG DƯỚI, từ TRÁI SANG PHẢI qua 4 vùng (Trần/Tường: đèn, rèm, tranh, lịch, đồng hồ, cửa; Trái/Giữa: bàn ghế, tủ, tượng/cột gỗ, thùng, bình nước, cây cối; Phải/Phía sau: đồ vật nằm xa hoặc khuất một phần; Tiền cảnh/Mép dưới: quạt, bàn phím, chuột, sách vở, bút, đồ dùng nhỏ...) và liệt kê TÊN TIẾNG VIỆT TẤT CẢ mọi đồ vật/nội dung nhìn thấy được (tối đa 25 mục, TUYỆT ĐỐI KHÔNG BỎ SÓT món nào dù nhỏ hay ở rìa ảnh).
+Quét có hệ thống từ TRÊN XUỐNG DƯỚI, từ TRÁI SANG PHẢI và chỉ liệt kê các đối tượng CHÍNH, RÕ NÉT nhất trong khung hình (tối đa 12 mục rõ ràng — KHÔNG tách nhỏ vụn vặt tường/trần nhà/dây nhỏ gây rối khung).
 
 Bước 2 — Điền mảng "items":
-Với MỖI tên đã liệt kê trong "sceneInventory", bắt buộc tạo đúng 1 phần tử tương ứng trong "items" (đầy đủ 1:1 theo thứ tự, KHÔNG được cắt bớt chỉ còn 3–4 món) kèm "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000 bám sát vật thể đó, ymin < ymax, xmin < xmax). ${detailRule}
+Với MỖI tên đã liệt kê trong "sceneInventory", tạo đúng 1 phần tử tương ứng trong "items" (1:1 theo thứ tự) kèm "box_2d": [ymin, xmin, ymax, xmax] (4 số nguyên 0-1000: 0=mép trên/trái, 1000=mép dưới/phải, ymin < ymax, xmin < xmax). BẮT BUỘC kiểm tra lại tọa độ từng box_2d sao cho ôm ĐÚNG vị trí vật thể đó trong ảnh, TUYỆT ĐỐI KHÔNG để lệch vị trí sang vật khác hay kéo dãn cả khung ảnh! ${detailRule}
 - Nếu trong ảnh có bài tập, công thức, code hoặc văn bản: đọc chữ vào "extractedText", tóm tắt bằng tiếng Việt vào "shortUse", nêu cách giải/sửa bằng tiếng Việt vào "howToUse" và "proInsights".${natureFoodInstruction}
 - "followUpTip": để chuỗi rỗng nếu ảnh rõ; chỉ điền nếu ảnh mờ/thiếu sáng.
 - Chỉ trả về items là [] nếu ảnh hoàn toàn trống trơn.
@@ -1863,6 +1864,217 @@ function serveStaticFile(reqPath, res) {
   });
 }
 
+function sendSmtpEmail({
+  smtpUser,
+  smtpPass,
+  smtpHost = 'smtp.gmail.com',
+  smtpPort = 465,
+  toList,
+  subject,
+  textBody,
+  imageBase64 = '',
+  mimeType = 'image/jpeg',
+}) {
+  return new Promise((resolve, reject) => {
+    const cleanPass = String(smtpPass || '').replace(/\s+/g, '');
+    const boundary = `----sos_${Date.now()}`;
+    const recipients = toList.filter(Boolean);
+    if (!smtpUser || !cleanPass || recipients.length === 0) {
+      reject(new Error('Thiếu cấu hình SMTP hoặc danh sách người nhận.'));
+      return;
+    }
+
+    const parts = [
+      `--${boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(textBody, 'utf8').toString('base64')}\r\n`,
+    ];
+    const cleanImg = String(imageBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+    if (cleanImg) {
+      const ext = mimeType === 'image/png' ? 'png' : 'jpg';
+      parts.push(
+        `--${boundary}\r\nContent-Type: ${mimeType}; name="sos_scene.${ext}"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="sos_scene.${ext}"\r\n\r\n${cleanImg}\r\n`
+      );
+    }
+    const rawMail = [
+      `From: "AI Omni SOS" <${smtpUser}>`,
+      `To: ${recipients.join(', ')}`,
+      `Subject: =?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      ...parts,
+      `--${boundary}--`,
+      '.',
+    ].join('\r\n');
+
+    const socket = tls.connect({ host: smtpHost, port: smtpPort, servername: smtpHost });
+    socket.setTimeout(15000);
+    let buffer = '';
+    let step = 0;
+    let rcptIdx = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(err);
+    };
+
+    const sendLine = (line) => socket.write(`${line}\r\n`);
+
+    socket.on('timeout', () => fail(new Error('Hết thời gian kết nối Gmail SMTP.')));
+    socket.on('error', (err) => fail(err));
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!line) continue;
+        if (/^\d{3}-/.test(line)) continue;
+        const code = Number.parseInt(line.slice(0, 3), 10);
+        if (code >= 400) {
+          fail(new Error(`Gmail SMTP lỗi (${code}): ${line}`));
+          return;
+        }
+        if (step === 0 && code === 220) {
+          step = 1;
+          sendLine('EHLO ai-omni-sos');
+        } else if (step === 1 && code === 250) {
+          step = 2;
+          sendLine('AUTH LOGIN');
+        } else if (step === 2 && code === 334) {
+          step = 3;
+          sendLine(Buffer.from(smtpUser, 'utf8').toString('base64'));
+        } else if (step === 3 && code === 334) {
+          step = 4;
+          sendLine(Buffer.from(cleanPass, 'utf8').toString('base64'));
+        } else if (step === 4 && code === 235) {
+          step = 5;
+          sendLine(`MAIL FROM:<${smtpUser}>`);
+        } else if (step === 5 && code === 250) {
+          step = 6;
+          rcptIdx = 0;
+          sendLine(`RCPT TO:<${recipients[rcptIdx]}>`);
+        } else if (step === 6 && (code === 250 || code === 251)) {
+          rcptIdx += 1;
+          if (rcptIdx < recipients.length) {
+            sendLine(`RCPT TO:<${recipients[rcptIdx]}>`);
+          } else {
+            step = 7;
+            sendLine('DATA');
+          }
+        } else if (step === 7 && code === 354) {
+          step = 8;
+          socket.write(`${rawMail}\r\n`);
+        } else if (step === 8 && code === 250) {
+          step = 9;
+          sendLine('QUIT');
+          if (!settled) {
+            settled = true;
+            socket.end();
+            resolve({ sentCount: recipients.length });
+          }
+        }
+      }
+    });
+  });
+}
+
+async function dispatchSosEmailAlert({
+  senderName,
+  emergencyNote,
+  emails,
+  phones,
+  latitude,
+  longitude,
+  accuracy,
+  imageBase64,
+  mimeType,
+  timestamp,
+  fetchImpl = fetch,
+}) {
+  const validEmails = (Array.isArray(emails) ? emails : [])
+    .map((e) => String(e || '').trim())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+    .slice(0, 5);
+  if (validEmails.length === 0) {
+    return { emailSent: false, sentCount: 0, reason: 'Chưa có địa chỉ Gmail người thân hợp lệ.' };
+  }
+
+  const hasCoords = Number.isFinite(Number(latitude)) && Number.isFinite(Number(longitude));
+  const mapUrl = hasCoords ? `https://maps.google.com/?q=${latitude},${longitude}` : '';
+  const subject = `🆘 KHẨN CẤP SOS: ${senderName || 'Người thân'} đang cần cứu hộ!`;
+  const textBody = [
+    `CẢNH BÁO SOS KHẨN CẤP TỪ ${senderName || 'Ứng dụng AI Omni SOS'}`,
+    `Thời gian: ${timestamp || new Date().toISOString()}`,
+    emergencyNote ? `Nội dung: ${emergencyNote}` : '',
+    hasCoords
+      ? `Vị trí GPS: ${latitude}, ${longitude} (sai số ~${Math.round(Number(accuracy || 0))}m)\nBản đồ Google Maps: ${mapUrl}`
+      : 'Vị trí GPS: Chưa lấy được tọa độ vệ tinh.',
+    Array.isArray(phones) && phones.length > 0 ? `SĐT liên hệ: ${phones.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  if (resendKey) {
+    const cleanImg = String(imageBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+    const res = await fetchImpl('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM_EMAIL || 'AI Omni SOS <onboarding@resend.dev>',
+        to: validEmails,
+        subject,
+        text: textBody,
+        ...(cleanImg
+          ? {
+              attachments: [
+                {
+                  filename: mimeType === 'image/png' ? 'sos_scene.png' : 'sos_scene.jpg',
+                  content: cleanImg,
+                },
+              ],
+            }
+          : {}),
+      }),
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(errJson?.message || `Resend lỗi HTTP ${res.status}`);
+    }
+    return { emailSent: true, provider: 'resend', sentCount: validEmails.length, mapUrl };
+  }
+
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+  if (smtpUser && smtpPass) {
+    await sendSmtpEmail({
+      smtpUser,
+      smtpPass,
+      smtpHost: (process.env.SMTP_HOST || 'smtp.gmail.com').trim(),
+      smtpPort: Number(process.env.SMTP_PORT) || 465,
+      toList: validEmails,
+      subject,
+      textBody,
+      imageBase64,
+      mimeType,
+    });
+    return { emailSent: true, provider: 'gmail_smtp', sentCount: validEmails.length, mapUrl };
+  }
+
+  return {
+    emailSent: false,
+    sentCount: 0,
+    mapUrl,
+    reason: 'Server chưa cấu hình SMTP_USER/SMTP_PASS hoặc RESEND_API_KEY để gửi Gmail tự động (SMS & gọi điện vẫn hoạt động trực tiếp trên máy).',
+  };
+}
+
 function getAppVersionMeta() {
   let fileMeta = {};
   const versionFile = path.join(__dirname, 'app-version.json');
@@ -1918,6 +2130,63 @@ function createAppServer({ fetchImpl = fetch } = {}) {
       const { apkUrl } = getAppVersionMeta();
       res.writeHead(302, { Location: apkUrl });
       res.end();
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/sos-alert') {
+      try {
+        const body = await readJsonBody(req);
+        const {
+          senderName,
+          emergencyNote,
+          message,
+          emails,
+          phones,
+          latitude,
+          lat,
+          longitude,
+          lng,
+          accuracy,
+          imageBase64,
+          mimeType,
+          timestamp,
+          demoMode,
+        } = body || {};
+
+        if (demoMode === true) {
+          sendJson(res, 200, {
+            ok: true,
+            emailSent: true,
+            provider: 'demo',
+            sentCount: Array.isArray(emails) ? emails.length : 1,
+          });
+          return;
+        }
+
+        const safeMimeType = ALLOWED_MIME_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
+        const resolvedNote = typeof emergencyNote === 'string' && emergencyNote.trim()
+          ? emergencyNote.trim()
+          : (typeof message === 'string' ? message.trim() : '');
+        const outcome = await dispatchSosEmailAlert({
+          senderName: typeof senderName === 'string' ? senderName.trim() : '',
+          emergencyNote: resolvedNote,
+          emails,
+          phones,
+          latitude: latitude ?? lat,
+          longitude: longitude ?? lng,
+          accuracy,
+          imageBase64: typeof imageBase64 === 'string' ? imageBase64 : '',
+          mimeType: safeMimeType,
+          timestamp: typeof timestamp === 'string' ? timestamp : new Date().toISOString(),
+          fetchImpl,
+        });
+        sendJson(res, 200, { ok: true, ...outcome });
+      } catch (err) {
+        sendJson(res, err.statusCode || 500, {
+          ok: false,
+          error: err.message || 'Không gửi được email cảnh báo SOS.',
+        });
+      }
       return;
     }
 
@@ -2518,6 +2787,7 @@ module.exports = {
   loadDotEnv,
   parseApiKeyList,
   resolveGeminiApiKeys,
+  dispatchSosEmailAlert,
   buildModelCandidates,
   isTransientModelError,
   runWithModelFallback,

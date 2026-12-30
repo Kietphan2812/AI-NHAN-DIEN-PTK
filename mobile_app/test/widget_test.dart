@@ -7,9 +7,11 @@ import 'package:ai_omni_scanner/models/scan_models.dart';
 import 'package:ai_omni_scanner/screens/scanner_screen.dart';
 import 'package:ai_omni_scanner/services/app_update_service.dart';
 import 'package:ai_omni_scanner/services/offline_wake_word_service.dart';
+import 'package:ai_omni_scanner/services/sos_service.dart';
 import 'package:ai_omni_scanner/utils/math_expression.dart';
 import 'package:ai_omni_scanner/utils/voice_command_parser.dart';
 import 'package:ai_omni_scanner/widgets/overlay_boxes.dart';
+import 'package:ai_omni_scanner/widgets/settings_dialog.dart';
 import 'package:ai_omni_scanner/widgets/study_visual_card.dart';
 
 void main() {
@@ -409,5 +411,53 @@ void main() {
     final g2 = quietAgc.apply(quiet, 0.05);
     expect(g2, greaterThan(1.5));
     expect(quiet[1].abs(), lessThanOrEqualTo(0.88));
+  });
+
+  test('SOS voice commands, offline SOS wake tokens, and SosContactConfig roundtrip', () {
+    expect(matchWakeTokens(['EH1', 'S', 'OW1', 'EH1', 'S']), equals('SOS'));
+    expect(matchWakeTokens(['K', 'UW1', 'T', 'OW1', 'IY0']), equals('SOS'));
+
+    final sosCmds = parseVoiceActionCommands('SOS cứu tôi ngay');
+    expect(sosCmds.length, equals(1));
+    expect(sosCmds.first.type, equals(VoiceActionType.triggerSos));
+
+    const cfg = SosContactConfig(
+      senderName: 'Kiệt',
+      phones: ['0901234567'],
+      emails: ['family@gmail.com'],
+      sosMessage: 'Cần cứu hộ khẩn cấp!',
+    );
+    final decoded = SosContactConfig.fromJson(cfg.toJson());
+    expect(decoded.senderName, equals('Kiệt'));
+    expect(decoded.phones, equals(['0901234567']));
+    expect(decoded.emails, equals(['family@gmail.com']));
+    expect(decoded.sosMessage, equals('Cần cứu hộ khẩn cấp!'));
+  });
+
+  testWidgets('SettingsDialog displays 4 separate Gemini API Key fields', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsDialog(
+            initialSettings: AppSettings(
+              serverUrl: 'https://example.com',
+              apiKeyOverride: 'key1, key2, key3, key4',
+              modelOverride: 'gemini-3.5-flash',
+              demoMode: false,
+              fastMode: true,
+            ),
+            onCheckUpdate: () async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('4 Gemini API Key (xoay vòng chống hết lượt)'), findsOneWidget);
+    expect(find.text('Gemini Key 1 (AIza...)'), findsOneWidget);
+    expect(find.text('Gemini Key 2 (AIza...)'), findsOneWidget);
+    expect(find.text('Gemini Key 3 (AIza...)'), findsOneWidget);
+    expect(find.text('Gemini Key 4 (AIza...)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
