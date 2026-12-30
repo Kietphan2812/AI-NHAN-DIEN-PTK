@@ -1,8 +1,8 @@
 {
-  "versionCode": 27,
-  "versionName": "1.0.26",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.26/app-release.apk",
-  "releaseNotes": "Sửa lỗi mic Kêu PTK/Kiệt & Mic AI (tạo AudioRecorder mới sạch mỗi lần), đổi nhãn ADMIN-PC thành SOS màu đỏ và tự động quét ghép nhóm SOS 4+ máy không cần bấm tay.",
+  "versionCode": 28,
+  "versionName": "1.0.27",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.27/app-release.apk",
+  "releaseNotes": "Sửa dứt điểm lỗi ReceivePort nút Kêu PTK/Kiệt (Stream has already been listened to), giữ đầy đủ tự động kết nối nhóm SOS 4+ máy & nhãn SOS màu đỏ.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
