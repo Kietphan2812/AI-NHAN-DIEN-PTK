@@ -1,8 +1,8 @@
 {
-  "versionCode": 19,
-  "versionName": "1.0.18",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.18/app-release.apk",
-  "releaseNotes": "Hiển thị số mét khoảng cách giữa 2 máy và thanh cường độ sóng % giảm dần theo khoảng cách (cập nhật liên tục qua BLE Mesh + GPS hoặc bấm Đo lại).",
+  "versionCode": 20,
+  "versionName": "1.0.19",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.19/app-release.apk",
+  "releaseNotes": "Đo khoảng cách (mét) & thanh cường độ sóng Bluetooth liên tục theo thời gian thực khi di chuyển (cả Điện thoại <-> Điện thoại và Điện thoại <-> Máy tính ADMIN-PC).",
   "forceUpdate": false,
   "features": {
     "natureMode": {
