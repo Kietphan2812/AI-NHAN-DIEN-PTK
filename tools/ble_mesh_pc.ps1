@@ -2,32 +2,92 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
-$null = [Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementPublisher, Windows.Devices.Bluetooth.Advertisement, ContentType = WindowsRuntime]
-$null = [Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher, Windows.Devices.Bluetooth.Advertisement, ContentType = WindowsRuntime]
-$null = [Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData, Windows.Devices.Bluetooth.Advertisement, ContentType = WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.BluetoothAdapter, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.BluetoothDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+$null = [Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+$null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+$null = [Windows.Networking.Sockets.StreamSocketListener, Windows.Networking.Sockets, ContentType = WindowsRuntime]
+$null = [Windows.Networking.Sockets.StreamSocket, Windows.Networking.Sockets, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.UnicodeEncoding, Windows.Storage.Streams, ContentType = WindowsRuntime]
 
-$BLE_MFG_ID = [uint16]0x534F
+$RFCOMM_UUID = [Guid]"8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f"
 $script:SenderName = "May tinh PC"
-$script:Chunks = @{}
-$script:SeenRaw = New-Object 'System.Collections.Generic.HashSet[string]'
-$script:CurrentPublisher = $null
+$script:PeerSocket = $null
+$script:PeerWriter = $null
+$script:Provider = $null
+$script:Listener = $null
+$script:ScannedDevices = @()
+
+$asTaskOpMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+$asTaskActionMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+})[0]
+
+function Await-WinRtOp {
+    param($Op, [Type]$ResultType)
+    $t = $asTaskOpMethod.MakeGenericMethod($ResultType).Invoke($null, @($Op))
+    return $t.GetAwaiter().GetResult()
+}
+
+function Await-WinRtAction {
+    param($Action)
+    $t = $asTaskActionMethod.Invoke($null, @($Action))
+    $t.GetAwaiter().GetResult()
+}
 
 function Append-ChatLine {
     param([string]$Line)
+    if ($txtLog.IsDisposed) { return }
     if ($txtLog.InvokeRequired) {
-        $txtLog.BeginInvoke([Action[string]]{ param($s) $txtLog.AppendText("$s`r`n") }, $Line) | Out-Null
+        $txtLog.BeginInvoke([Action[string]]{ param($s) if (-not $txtLog.IsDisposed) { $txtLog.AppendText("$s`r`n") } }, $Line) | Out-Null
     } else {
         $txtLog.AppendText("$Line`r`n")
     }
 }
 
-function Send-BleMeshPayload {
+function Set-PeerStatus {
+    param([string]$Text)
+    if ($lblStatus.IsDisposed) { return }
+    if ($lblStatus.InvokeRequired) {
+        $lblStatus.BeginInvoke([Action[string]]{ param($s) if (-not $lblStatus.IsDisposed) { $lblStatus.Text = $s } }, $Text) | Out-Null
+    } else {
+        $lblStatus.Text = $Text
+    }
+}
+
+function Start-SocketReader {
+    param([Windows.Networking.Sockets.StreamSocket]$Socket, [string]$Label)
+    try { if ($null -ne $script:PeerWriter) { $script:PeerWriter.DetachStream(); $script:PeerWriter.Dispose() } } catch {}
+    $script:PeerSocket = $Socket
+    $script:PeerWriter = New-Object Windows.Storage.Streams.DataWriter($Socket.OutputStream)
+    $script:PeerWriter.UnicodeEncoding = [Windows.Storage.Streams.UnicodeEncoding]::Utf8
+
+    Set-PeerStatus "Trang thai: Da ket noi voi $Label! Nhan tin 2 chieu san sang."
+    Append-ChatLine "[Ket noi thanh cong] Da noi Bluetooth voi: $Label"
+
+    $reader = New-Object Windows.Storage.Streams.DataReader($Socket.InputStream)
+    $reader.UnicodeEncoding = [Windows.Storage.Streams.UnicodeEncoding]::Utf8
+    $reader.InputStreamOptions = [Windows.Storage.Streams.InputStreamOptions]::Partial
+
+    $script:PollTimer.Tag = $reader
+    $script:PendingBuffer = ""
+}
+
+function Send-RfcommMessage {
     param([string]$Text, [bool]$IsSos = $false)
     $clean = $Text.Trim()
     if ([string]::IsNullOrEmpty($clean) -and -not $IsSos) { return }
-    if ($IsSos -and [string]::IsNullOrEmpty($clean)) { $clean = "SOS tu May tinh PC!" }
+    if ($IsSos -and [string]::IsNullOrEmpty($clean)) { $clean = "SOS khan cap tu May tinh PC!" }
+
+    if ($null -eq $script:PeerWriter) {
+        Append-ChatLine "[Chua ket noi] Hay bam 'Quet thiet bi BT' roi chon dien thoai va bam 'Ket noi' (hoac tren dien thoai quet & ket noi vao may tinh nay)."
+        return
+    }
 
     $payloadObj = @{
         n = $script:SenderName
@@ -35,96 +95,82 @@ function Send-BleMeshPayload {
         m = $clean
         t = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     }
-    $json = ($payloadObj | ConvertTo-Json -Compress)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-
-    $chunkSize = 18
-    $total = [Math]::Min(9, [Math]::Max(1, [Math]::Ceiling($bytes.Length / $chunkSize)))
-    $msgId = [byte]((([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 100) % 250) + 1)
-
-    $ts = (Get-Date).ToString("HH:mm:ss")
-    Append-ChatLine "[$ts] Toi (PC): $clean"
-
-    [System.Threading.Tasks.Task]::Run([Action]{
-        for ($rep = 0; $rep -lt 2; $rep++) {
-            for ($idx = 0; $idx -lt $total; $idx++) {
-                $start = $idx * $chunkSize
-                $len = [Math]::Min($chunkSize, $bytes.Length - $start)
-                $packet = New-Object byte[] (3 + $len)
-                $packet[0] = $msgId
-                $packet[1] = [byte]$idx
-                $packet[2] = [byte]$total
-                [Array]::Copy($bytes, $start, $packet, 3, $len)
-
-                try {
-                    if ($null -ne $script:CurrentPublisher) {
-                        $script:CurrentPublisher.Stop()
-                    }
-                } catch {}
-
-                try {
-                    $writer = New-Object Windows.Storage.Streams.DataWriter
-                    $writer.WriteBytes($packet)
-                    $buf = $writer.DetachBuffer()
-
-                    $mfg = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData
-                    $mfg.CompanyId = $BLE_MFG_ID
-                    $mfg.Data = $buf
-
-                    $pub = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementPublisher
-                    $pub.Advertisement.ManufacturerData.Add($mfg)
-                    $script:CurrentPublisher = $pub
-                    $pub.Start()
-                } catch {
-                    Append-ChatLine "[Loi phat BLE] $($_.Exception.Message)"
-                }
-                Start-Sleep -Milliseconds 190
-            }
-        }
-        Start-Sleep -Milliseconds 300
-        try {
-            if ($null -ne $script:CurrentPublisher) { $script:CurrentPublisher.Stop() }
-        } catch {}
-    }) | Out-Null
+    $json = ($payloadObj | ConvertTo-Json -Compress) + "`n"
+    try {
+        $script:PeerWriter.WriteString($json) | Out-Null
+        $null = Await-WinRtOp -Op ($script:PeerWriter.StoreAsync()) -ResultType ([uint32])
+        $ts = (Get-Date).ToString("HH:mm:ss")
+        $tag = $(if ($IsSos) { " [SOS]" } else { "" })
+        Append-ChatLine "[$ts] Toi (PC)${tag}: $clean"
+    } catch {
+        Append-ChatLine "[Loi gui tin] $($_.Exception.Message)"
+    }
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "AI Omni - Bluetooth Mesh Chat & SOS (Windows PC)"
-$form.Size = New-Object System.Drawing.Size(560, 480)
+$form.Text = "AI Omni - Bluetooth Classic Chat & SOS (Windows PC)"
+$form.Size = New-Object System.Drawing.Size(600, 540)
 $form.StartPosition = "CenterScreen"
 $form.BackColor = [System.Drawing.Color]::FromArgb(14, 19, 29)
 $form.ForeColor = [System.Drawing.Color]::White
 
 $lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Text = "Trang thai: Dang quet tin hieu BLE Mesh (0x534F) quanh day..."
+$lblStatus.Text = "Trang thai: Dang khoi dong Bluetooth Classic RFCOMM..."
 $lblStatus.Location = New-Object System.Drawing.Point(14, 12)
-$lblStatus.Size = New-Object System.Drawing.Size(520, 22)
+$lblStatus.Size = New-Object System.Drawing.Size(560, 22)
 $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248)
 $lblStatus.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($lblStatus)
+
+$btnScan = New-Object System.Windows.Forms.Button
+$btnScan.Text = "Quet thiet bi BT"
+$btnScan.Location = New-Object System.Drawing.Point(14, 42)
+$btnScan.Size = New-Object System.Drawing.Size(130, 30)
+$btnScan.BackColor = [System.Drawing.Color]::FromArgb(16, 185, 129)
+$btnScan.ForeColor = [System.Drawing.Color]::Black
+$btnScan.FlatStyle = "Flat"
+$btnScan.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($btnScan)
+
+$cmbDevices = New-Object System.Windows.Forms.ComboBox
+$cmbDevices.Location = New-Object System.Drawing.Point(152, 43)
+$cmbDevices.Size = New-Object System.Drawing.Size(316, 28)
+$cmbDevices.DropDownStyle = "DropDownList"
+$cmbDevices.BackColor = [System.Drawing.Color]::FromArgb(23, 32, 48)
+$cmbDevices.ForeColor = [System.Drawing.Color]::White
+$form.Controls.Add($cmbDevices)
+
+$btnConnect = New-Object System.Windows.Forms.Button
+$btnConnect.Text = "Ket noi"
+$btnConnect.Location = New-Object System.Drawing.Point(476, 42)
+$btnConnect.Size = New-Object System.Drawing.Size(96, 30)
+$btnConnect.BackColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
+$btnConnect.ForeColor = [System.Drawing.Color]::White
+$btnConnect.FlatStyle = "Flat"
+$form.Controls.Add($btnConnect)
 
 $txtLog = New-Object System.Windows.Forms.TextBox
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
-$txtLog.Location = New-Object System.Drawing.Point(14, 42)
-$txtLog.Size = New-Object System.Drawing.Size(516, 320)
+$txtLog.Location = New-Object System.Drawing.Point(14, 82)
+$txtLog.Size = New-Object System.Drawing.Size(558, 340)
 $txtLog.BackColor = [System.Drawing.Color]::FromArgb(23, 32, 48)
 $txtLog.ForeColor = [System.Drawing.Color]::White
 $txtLog.Font = New-Object System.Drawing.Font("Segoe UI", 10)
 $form.Controls.Add($txtLog)
 
 $txtInput = New-Object System.Windows.Forms.TextBox
-$txtInput.Location = New-Object System.Drawing.Point(14, 376)
-$txtInput.Size = New-Object System.Drawing.Size(320, 28)
+$txtInput.Location = New-Object System.Drawing.Point(14, 436)
+$txtInput.Size = New-Object System.Drawing.Size(356, 28)
 $txtInput.BackColor = [System.Drawing.Color]::FromArgb(23, 32, 48)
 $txtInput.ForeColor = [System.Drawing.Color]::White
 $txtInput.Font = New-Object System.Drawing.Font("Segoe UI", 10)
 $form.Controls.Add($txtInput)
 
 $btnSend = New-Object System.Windows.Forms.Button
-$btnSend.Text = "Gui BLE"
-$btnSend.Location = New-Object System.Drawing.Point(342, 374)
+$btnSend.Text = "Gui tin"
+$btnSend.Location = New-Object System.Drawing.Point(378, 434)
 $btnSend.Size = New-Object System.Drawing.Size(92, 32)
 $btnSend.BackColor = [System.Drawing.Color]::FromArgb(2, 132, 199)
 $btnSend.ForeColor = [System.Drawing.Color]::White
@@ -133,97 +179,158 @@ $form.Controls.Add($btnSend)
 
 $btnSos = New-Object System.Windows.Forms.Button
 $btnSos.Text = "Phat SOS"
-$btnSos.Location = New-Object System.Drawing.Point(440, 374)
-$btnSos.Size = New-Object System.Drawing.Size(90, 32)
+$btnSos.Location = New-Object System.Drawing.Point(478, 434)
+$btnSos.Size = New-Object System.Drawing.Size(94, 32)
 $btnSos.BackColor = [System.Drawing.Color]::FromArgb(220, 38, 38)
 $btnSos.ForeColor = [System.Drawing.Color]::White
 $btnSos.FlatStyle = "Flat"
 $form.Controls.Add($btnSos)
 
+$script:PollTimer = New-Object System.Windows.Forms.Timer
+$script:PollTimer.Interval = 250
+$script:PendingBuffer = ""
+$script:ReadInFlight = $null
+
+$script:PollTimer.Add_Tick({
+    $reader = $script:PollTimer.Tag
+    if ($null -eq $reader) { return }
+    try {
+        if ($null -eq $script:ReadInFlight) {
+            $script:ReadInFlight = $reader.LoadAsync(512)
+        }
+        if ($script:ReadInFlight.Status -eq [Windows.Foundation.AsyncStatus]::Completed) {
+            $count = $script:ReadInFlight.GetResults()
+            $script:ReadInFlight = $null
+            if ($count -eq 0) {
+                $script:PollTimer.Tag = $null
+                Set-PeerStatus "Trang thai: Mat ket noi voi dien thoai. Cho ket noi lai..."
+                Append-ChatLine "[Ngat ket noi] Thiet bi ben kia da dong ket noi."
+                return
+            }
+            $chunk = $reader.ReadString($count)
+            $script:PendingBuffer += $chunk
+            while ($script:PendingBuffer.Contains("`n")) {
+                $nl = $script:PendingBuffer.IndexOf("`n")
+                $line = $script:PendingBuffer.Substring(0, $nl).Trim()
+                $script:PendingBuffer = $script:PendingBuffer.Substring($nl + 1)
+                if ($line.Length -gt 0) {
+                    $ts = (Get-Date).ToString("HH:mm:ss")
+                    try {
+                        $obj = $line | ConvertFrom-Json
+                        $tag = $(if ($obj.s -eq 1) { " [SOS KHAN CAP]" } else { "" })
+                        $gps = $(if ($null -ne $obj.la -and $null -ne $obj.ln) { " (GPS: $($obj.la), $($obj.ln))" } else { "" })
+                        Append-ChatLine "[$ts]$tag $($obj.n): $($obj.m)$gps"
+                    } catch {
+                        Append-ChatLine "[$ts] Dien thoai: $line"
+                    }
+                }
+            }
+        } elseif ($script:ReadInFlight.Status -eq [Windows.Foundation.AsyncStatus]::Error) {
+            $script:ReadInFlight = $null
+            $script:PollTimer.Tag = $null
+            Set-PeerStatus "Trang thai: Loi doc luong Bluetooth."
+        }
+    } catch {}
+})
+
+$btnScan.Add_Click({
+    $cmbDevices.Items.Clear()
+    $script:ScannedDevices = @()
+    Append-ChatLine "[Dang quet] Tim cac dien thoai da ghep noi & xung quanh..."
+    try {
+        $selector = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelector()
+        $devs = Await-WinRtOp -Op ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)) -ResultType ([Windows.Devices.Enumeration.DeviceInformationCollection])
+        foreach ($d in $devs) {
+            $script:ScannedDevices += $d
+            $cmbDevices.Items.Add("$($d.Name)") | Out-Null
+        }
+        if ($cmbDevices.Items.Count -gt 0) {
+            $cmbDevices.SelectedIndex = 0
+            Append-ChatLine "[Quet xong] Tim thay $($cmbDevices.Items.Count) thiet bi Bluetooth. Chon dien thoai o o ben canh roi bam 'Ket noi'."
+        } else {
+            Append-ChatLine "[Khong thay] Chua thay thiet bi nao da ghep noi. Hay bat Bluetooth tren dien thoai, hoac ghep noi Windows <-> Dien thoai 1 lan, hoac bam 'Quet Bluetooth' ngay trong app dien thoai."
+        }
+    } catch {
+        Append-ChatLine "[Loi quet] $($_.Exception.Message)"
+    }
+})
+
+$btnConnect.Add_Click({
+    $idx = $cmbDevices.SelectedIndex
+    if ($idx -lt 0 -or $idx -ge $script:ScannedDevices.Count) {
+        Append-ChatLine "[Chua chon] Bam 'Quet thiet bi BT' truoc de chon dien thoai."
+        return
+    }
+    $devInfo = $script:ScannedDevices[$idx]
+    Append-ChatLine "[Dang ket noi] Toi $($devInfo.Name)..."
+    try {
+        $btDev = Await-WinRtOp -Op ([Windows.Devices.Bluetooth.BluetoothDevice]::FromIdAsync($devInfo.Id)) -ResultType ([Windows.Devices.Bluetooth.BluetoothDevice])
+        $svcId = [Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId]::FromUuid($RFCOMM_UUID)
+        $res = Await-WinRtOp -Op ($btDev.GetRfcommServicesForIdAsync($svcId, [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) -ResultType ([Windows.Devices.Bluetooth.Rfcomm.RfcommDeviceServicesResult])
+        if ($res.Services.Count -eq 0) {
+            Append-ChatLine "[Chua san sang] Khong tim thay dich vu AI Omni SOS tren $($devInfo.Name). Hay bat 'Bluetooth Mesh' trong app dien thoai truoc!"
+            return
+        }
+        $service = $res.Services[0]
+        $sock = New-Object Windows.Networking.Sockets.StreamSocket
+        Await-WinRtAction -Action ($sock.ConnectAsync($service.ConnectionHostName, $service.ConnectionServiceName, [Windows.Networking.Sockets.SocketProtectionLevel]::PlainSocket))
+        Start-SocketReader -Socket $sock -Label $devInfo.Name
+    } catch {
+        Append-ChatLine "[Loi ket noi] $($_.Exception.Message)"
+    }
+})
+
 $btnSend.Add_Click({
     $msg = $txtInput.Text
     $txtInput.Clear()
-    Send-BleMeshPayload -Text $msg -IsSos $false
+    Send-RfcommMessage -Text $msg -IsSos $false
 })
 $btnSos.Add_Click({
-    Send-BleMeshPayload -Text "SOS khan cap tu May tinh!" -IsSos $true
+    Send-RfcommMessage -Text "SOS khan cap tu May tinh!" -IsSos $true
 })
 $txtInput.Add_KeyDown({
     if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
         $_.SuppressKeyPress = $true
         $msg = $txtInput.Text
         $txtInput.Clear()
-        Send-BleMeshPayload -Text $msg -IsSos $false
-    }
-})
-
-$watcher = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher
-$watcher.ScanningMode = [Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode]::Active
-$mfgFilter = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData
-$mfgFilter.CompanyId = $BLE_MFG_ID
-$watcher.AdvertisementFilter.Advertisement.ManufacturerData.Add($mfgFilter)
-
-$watcher.Add_Received({
-    param($sender, $args)
-    foreach ($md in $args.Advertisement.ManufacturerData) {
-        if ($md.CompanyId -ne $BLE_MFG_ID) { continue }
-        $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($md.Data)
-        $bufLen = [int]$md.Data.Length
-        if ($bufLen -lt 4) { continue }
-        $bytes = New-Object byte[] $bufLen
-        $reader.ReadBytes($bytes)
-
-        $msgId = [int]$bytes[0]
-        $idx = [int]$bytes[1]
-        $total = [int]$bytes[2]
-        if ($total -lt 1 -or $idx -lt 0 -or $idx -ge $total) { continue }
-
-        if (-not $script:Chunks.ContainsKey($msgId)) {
-            $script:Chunks[$msgId] = @{}
-        }
-        $slice = New-Object byte[] ($bufLen - 3)
-        [Array]::Copy($bytes, 3, $slice, 0, $bufLen - 3)
-        $script:Chunks[$msgId][$idx] = $slice
-
-        if ($script:Chunks[$msgId].Count -eq $total) {
-            $ms = New-Object System.IO.MemoryStream
-            for ($i = 0; $i -lt $total; $i++) {
-                $part = $script:Chunks[$msgId][$i]
-                if ($null -eq $part) { $ms.Dispose(); return }
-                $ms.Write($part, 0, $part.Length)
-            }
-            $raw = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
-            $ms.Dispose()
-            $script:Chunks.Remove($msgId)
-
-            if ($script:SeenRaw.Add($raw)) {
-                $ts = (Get-Date).ToString("HH:mm:ss")
-                try {
-                    $obj = $raw | ConvertFrom-Json
-                    $tag = $(if ($obj.s -eq 1) { " [SOS KHAN CAP]" } else { "" })
-                    $gps = $(if ($null -ne $obj.la -and $null -ne $obj.ln) { " (GPS: $($obj.la), $($obj.ln))" } else { "" })
-                    Append-ChatLine "[$ts]$tag $($obj.n) ($($args.RawSignalStrengthInDBm) dBm): $($obj.m)$gps"
-                } catch {
-                    Append-ChatLine "[$ts] BLE ($($args.RawSignalStrengthInDBm) dBm): $raw"
-                }
-            }
-        }
+        Send-RfcommMessage -Text $msg -IsSos $false
     }
 })
 
 $form.Add_Shown({
     try {
-        $watcher.Start()
-        Append-ChatLine "San sang! Hay bat 'Bluetooth Mesh' trong app dien thoai roi nhan tin thu."
+        $adapter = Await-WinRtOp -Op ([Windows.Devices.Bluetooth.BluetoothAdapter]::GetDefaultAsync()) -ResultType ([Windows.Devices.Bluetooth.BluetoothAdapter])
+        if ($null -eq $adapter) {
+            Append-ChatLine "[Loi] Khong tim thay bo thu phat Bluetooth tren may tinh."
+            return
+        }
+        $bleNote = if ($adapter.IsLowEnergySupported) { "BLE + Classic OK" } else { "Bluetooth Classic RFCOMM OK (Card may tinh khong co BLE)" }
+
+        $svcId = [Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId]::FromUuid($RFCOMM_UUID)
+        $script:Provider = Await-WinRtOp -Op ([Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider]::CreateAsync($svcId)) -ResultType ([Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider])
+        $script:Listener = New-Object Windows.Networking.Sockets.StreamSocketListener
+        $script:Listener.add_ConnectionReceived({
+            param($s, $e)
+            $form.BeginInvoke([Action[object]]{
+                param($sock)
+                Start-SocketReader -Socket $sock -Label "Dien thoai"
+            }, $e.Socket) | Out-Null
+        })
+        Await-WinRtAction -Action ($script:Listener.BindServiceNameAsync($script:Provider.ServiceId.AsString(), [Windows.Networking.Sockets.SocketProtectionLevel]::PlainSocket))
+        $script:Provider.StartAdvertising($script:Listener, $true)
+        $script:PollTimer.Start()
+        Set-PeerStatus "Trang thai: $bleNote | Dang cho ket noi RFCOMM..."
+        Append-ChatLine "San sang ($bleNote)! Cach nhanh nhat: ghep noi Bluetooth Windows <-> Dien thoai 1 lan, mo app dien thoai bam 'Quet Bluetooth' -> chon may tinh nay -> 'Ket noi'!"
     } catch {
         Append-ChatLine "[Loi khoi dong Bluetooth] $($_.Exception.Message)"
-        Append-ChatLine "Hay kiem tra Bluetooth tren Windows da duoc bat trong Settings."
     }
 })
 
 $form.Add_FormClosing({
-    try { $watcher.Stop() } catch {}
-    try { if ($null -ne $script:CurrentPublisher) { $script:CurrentPublisher.Stop() } } catch {}
+    try { $script:PollTimer.Stop() } catch {}
+    try { if ($null -ne $script:Provider) { $script:Provider.StopAdvertising() } } catch {}
+    try { if ($null -ne $script:Listener) { $script:Listener.Dispose() } } catch {}
+    try { if ($null -ne $script:PeerSocket) { $script:PeerSocket.Dispose() } } catch {}
 })
 
 [System.Windows.Forms.Application]::EnableVisualStyles()

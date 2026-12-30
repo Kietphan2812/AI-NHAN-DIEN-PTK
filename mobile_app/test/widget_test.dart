@@ -432,6 +432,15 @@ void main() {
     expect(decoded.phones, equals(['0901234567']));
     expect(decoded.emails, equals(['family@gmail.com']));
     expect(decoded.sosMessage, equals('Cần cứu hộ khẩn cấp!'));
+
+    const peer = BluetoothPeerDevice(
+      name: 'Dell PC',
+      address: 'AA:BB:CC:DD:EE:FF',
+      bonded: true,
+      rssi: -52,
+    );
+    expect(peer.name, equals('Dell PC'));
+    expect(peer.bonded, isTrue);
   });
 
   testWidgets('SettingsDialog displays 4 separate Gemini API Key fields', (tester) async {

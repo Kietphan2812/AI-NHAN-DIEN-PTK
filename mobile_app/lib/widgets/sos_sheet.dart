@@ -455,14 +455,169 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                     ),
                   ],
                   const SizedBox(height: 12),
-                  const Text(
-                    'Nhắn tin Bluetooth Offline (Rừng / Hang động)',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Nhắn tin Bluetooth Offline (Rừng / Hang động)',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: sos.scanningDevices
+                            ? null
+                            : () => sos.scanBluetoothDevices(),
+                        icon: sos.scanningDevices
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.bluetooth_searching_rounded, size: 16),
+                        label: Text(
+                          sos.scanningDevices ? 'Đang quét...' : 'Quét Bluetooth',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
                   ),
+                  if (sos.connectedDeviceName != null)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.5),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.bluetooth_connected_rounded,
+                            color: Color(0xFF34D399),
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Đã kết nối: ${sos.connectedDeviceName}',
+                              style: const TextStyle(
+                                color: Color(0xFFA7F3D0),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => sos.disconnectBluetoothDevice(),
+                            child: const Text(
+                              'Ngắt',
+                              style: TextStyle(
+                                color: Color(0xFFFCA5A5),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (sos.discoveredDevices.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF172030),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Thiết bị Bluetooth xung quanh (chạm để kết nối):',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          ...sos.discoveredDevices.take(8).map((dev) {
+                            final isCurrent =
+                                sos.connectedDeviceAddress == dev.address;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    dev.bonded
+                                        ? Icons.bluetooth_connected_rounded
+                                        : Icons.bluetooth_rounded,
+                                    size: 16,
+                                    color: isCurrent
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFF7DD3FC),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '${dev.name}${dev.rssi != null ? ' (${dev.rssi} dBm)' : ''}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ),
+                                  ElevatedButton(
+                                    onPressed: (sos.connectingDevice || isCurrent)
+                                        ? null
+                                        : () async {
+                                            final ok = await sos
+                                                .connectBluetoothDevice(dev);
+                                            if (!mounted) return;
+                                            setState(() {
+                                              _statusBanner = ok
+                                                  ? 'Đã kết nối Bluetooth với ${dev.name}!'
+                                                  : 'Chưa nối được ${dev.name} — hãy đảm bảo máy kia đã mở app/tool Bluetooth.';
+                                            });
+                                          },
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: isCurrent
+                                          ? const Color(0xFF10B981)
+                                          : const Color(0xFF0284C7),
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: const Size(0, 28),
+                                    ),
+                                    child: Text(
+                                      isCurrent
+                                          ? 'Đã nối'
+                                          : (sos.connectingDevice
+                                              ? '...'
+                                              : 'Kết nối'),
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
                   const SizedBox(height: 6),
                   Row(
                     children: [

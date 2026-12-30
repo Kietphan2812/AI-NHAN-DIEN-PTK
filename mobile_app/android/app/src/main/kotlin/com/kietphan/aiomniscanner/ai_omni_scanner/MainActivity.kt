@@ -2,7 +2,11 @@ package com.kietphan.aiomniscanner.ai_omni_scanner
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
@@ -12,8 +16,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -38,6 +44,10 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.UUID
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.sin
@@ -46,6 +56,8 @@ class MainActivity : FlutterActivity() {
   companion object {
     private const val SOS_PERM_REQ = 4201
     private const val BLE_MFG_ID = 0x534F // "SO"
+    private val RFCOMM_UUID: UUID = UUID.fromString("8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f")
+    private const val RFCOMM_SERVICE_NAME = "AIOmniSOS"
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -65,6 +77,12 @@ class MainActivity : FlutterActivity() {
   private var meshActive = false
   private val seenPackets = LinkedHashMap<String, Long>()
   private val chunkBuffers = HashMap<Int, Array<String?>>()
+
+  @Volatile private var rfcommServerRunning = false
+  private var rfcommServerSocket: BluetoothServerSocket? = null
+  private var rfcommPeerSocket: BluetoothSocket? = null
+  private var rfcommWriter: OutputStreamWriter? = null
+  private var discoveryReceiver: BroadcastReceiver? = null
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
@@ -142,6 +160,19 @@ class MainActivity : FlutterActivity() {
           }
           "stopBluetoothMesh" -> {
             stopBluetoothMesh()
+            result.success(true)
+          }
+          "scanBluetoothDevices" -> scanBluetoothDevices(result)
+          "stopBluetoothScan" -> {
+            stopBluetoothDiscovery()
+            result.success(true)
+          }
+          "connectBluetoothDevice" -> {
+            val address = call.argument<String>("address")?.trim() ?: ""
+            connectBluetoothDevice(address, result)
+          }
+          "disconnectBluetoothDevice" -> {
+            disconnectRfcommPeer()
             result.success(true)
           }
           else -> result.notImplemented()
@@ -484,43 +515,282 @@ class MainActivity : FlutterActivity() {
 
     stopBluetoothMesh()
     meshActive = true
+    startRfcommServer(adapter)
     bleScanner = adapter.bluetoothLeScanner
     bleAdvertiser = adapter.bluetoothLeAdvertiser
 
-    val cb = object : ScanCallback() {
-      override fun onScanResult(callbackType: Int, scanResult: ScanResult) {
-        val mfg = scanResult.scanRecord?.getManufacturerSpecificData(BLE_MFG_ID) ?: return
-        handleIncomingBleChunk(mfg, scanResult.rssi)
+    var bleStarted = false
+    if (bleScanner != null) {
+      val cb = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, scanResult: ScanResult) {
+          val mfg = scanResult.scanRecord?.getManufacturerSpecificData(BLE_MFG_ID) ?: return
+          handleIncomingBleChunk(mfg, scanResult.rssi)
+        }
       }
-    }
-    scanCallback = cb
-    try {
-      val filter = ScanFilter.Builder()
-        .setManufacturerData(BLE_MFG_ID, byteArrayOf())
-        .build()
-      val settings = ScanSettings.Builder()
-        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-        .build()
-      bleScanner?.startScan(listOf(filter), settings, cb)
-    } catch (_: Exception) {
-      meshActive = false
-      result.success(false)
-      return
+      scanCallback = cb
+      try {
+        val filter = ScanFilter.Builder()
+          .setManufacturerData(BLE_MFG_ID, byteArrayOf())
+          .build()
+        val settings = ScanSettings.Builder()
+          .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+          .build()
+        bleScanner?.startScan(listOf(filter), settings, cb)
+        bleStarted = true
+      } catch (_: Exception) {
+        scanCallback = null
+      }
     }
 
     if (initialPayload.isNotEmpty()) {
-      advertiseChunkedMessage(initialPayload)
+      sendRfcommLine(initialPayload)
+      if (bleStarted) advertiseChunkedMessage(initialPayload)
     }
-    result.success(true)
+    result.success(bleStarted || rfcommServerRunning || rfcommPeerSocket?.isConnected == true)
   }
 
   private fun broadcastBluetoothPayload(payload: String, result: MethodChannel.Result) {
-    if (!meshActive || payload.isEmpty()) {
+    if (payload.isEmpty()) {
       result.success(false)
       return
     }
-    advertiseChunkedMessage(payload)
-    result.success(true)
+    val rfcommSent = sendRfcommLine(payload)
+    if (meshActive && bleAdvertiser != null) {
+      advertiseChunkedMessage(payload)
+    }
+    result.success(rfcommSent || meshActive)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startRfcommServer(adapter: BluetoothAdapter) {
+    if (rfcommServerRunning) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    ) {
+      return
+    }
+    rfcommServerRunning = true
+    thread(isDaemon = true, name = "RfcommServer") {
+      try {
+        val srv = adapter.listenUsingInsecureRfcommWithServiceRecord(
+          RFCOMM_SERVICE_NAME,
+          RFCOMM_UUID,
+        )
+        rfcommServerSocket = srv
+        while (rfcommServerRunning) {
+          val client = try {
+            srv.accept()
+          } catch (_: Exception) {
+            break
+          } ?: continue
+          attachRfcommSocket(client)
+        }
+      } catch (_: Exception) {
+      } finally {
+        rfcommServerRunning = false
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun attachRfcommSocket(socket: BluetoothSocket) {
+    disconnectRfcommPeer()
+    rfcommPeerSocket = socket
+    rfcommWriter = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
+    val peerName = try {
+      socket.remoteDevice?.name?.takeIf { it.isNotBlank() } ?: socket.remoteDevice?.address ?: "Bluetooth"
+    } catch (_: Exception) {
+      "Bluetooth"
+    }
+    val peerAddr = try { socket.remoteDevice?.address ?: "" } catch (_: Exception) { "" }
+    emitSosEvent(
+      hashMapOf(
+        "event" to "bt_connected",
+        "name" to peerName,
+        "address" to peerAddr,
+      )
+    )
+
+    thread(isDaemon = true, name = "RfcommReader") {
+      try {
+        val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+        while (socket.isConnected) {
+          val line = reader.readLine() ?: break
+          val trimmed = line.trim()
+          if (trimmed.isNotEmpty()) {
+            emitSosEvent(
+              hashMapOf(
+                "event" to "bt_msg",
+                "raw" to trimmed,
+                "rssi" to -40,
+                "receivedAt" to System.currentTimeMillis(),
+              )
+            )
+          }
+        }
+      } catch (_: Exception) {
+      } finally {
+        if (rfcommPeerSocket === socket) {
+          disconnectRfcommPeer()
+        }
+      }
+    }
+  }
+
+  private fun sendRfcommLine(payload: String): Boolean {
+    val writer = rfcommWriter ?: return false
+    val socket = rfcommPeerSocket ?: return false
+    if (!socket.isConnected) return false
+    return try {
+      synchronized(writer) {
+        writer.write(payload.replace("\n", " ") + "\n")
+        writer.flush()
+      }
+      true
+    } catch (_: Exception) {
+      disconnectRfcommPeer()
+      false
+    }
+  }
+
+  private fun disconnectRfcommPeer() {
+    val hadPeer = rfcommPeerSocket != null
+    try { rfcommWriter?.close() } catch (_: Exception) {}
+    try { rfcommPeerSocket?.close() } catch (_: Exception) {}
+    rfcommWriter = null
+    rfcommPeerSocket = null
+    if (hadPeer) {
+      emitSosEvent(hashMapOf("event" to "bt_disconnected"))
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun scanBluetoothDevices(result: MethodChannel.Result) {
+    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter
+    if (adapter == null || !adapter.isEnabled) {
+      result.success(false)
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      (!hasPermission(Manifest.permission.BLUETOOTH_SCAN) ||
+        !hasPermission(Manifest.permission.BLUETOOTH_CONNECT))
+    ) {
+      result.success(false)
+      return
+    }
+
+    stopBluetoothDiscovery()
+    try {
+      for (dev in adapter.bondedDevices.orEmpty()) {
+        emitSosEvent(
+          hashMapOf(
+            "event" to "bt_device",
+            "name" to (dev.name?.takeIf { it.isNotBlank() } ?: dev.address),
+            "address" to dev.address,
+            "bonded" to true,
+          )
+        )
+      }
+    } catch (_: Exception) {}
+
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        when (intent?.action) {
+          BluetoothDevice.ACTION_FOUND -> {
+            val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+              intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+              @Suppress("DEPRECATION")
+              intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            }
+            if (device != null) {
+              val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
+              emitSosEvent(
+                hashMapOf(
+                  "event" to "bt_device",
+                  "name" to (device.name?.takeIf { it.isNotBlank() } ?: device.address),
+                  "address" to device.address,
+                  "bonded" to (device.bondState == BluetoothDevice.BOND_BONDED),
+                  if (rssi != Short.MIN_VALUE.toInt()) "rssi" to rssi else "rssi" to null,
+                )
+              )
+            }
+          }
+          BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+            emitSosEvent(hashMapOf("event" to "bt_scan_done"))
+          }
+        }
+      }
+    }
+    discoveryReceiver = receiver
+    val filter = IntentFilter().apply {
+      addAction(BluetoothDevice.ACTION_FOUND)
+      addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+    } else {
+      registerReceiver(receiver, filter)
+    }
+
+    val started = try {
+      adapter.startDiscovery()
+    } catch (_: Exception) {
+      false
+    }
+    result.success(started)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun stopBluetoothDiscovery() {
+    try {
+      val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+      if (bm?.adapter?.isDiscovering == true) {
+        bm.adapter.cancelDiscovery()
+      }
+    } catch (_: Exception) {}
+    discoveryReceiver?.let {
+      try { unregisterReceiver(it) } catch (_: Exception) {}
+    }
+    discoveryReceiver = null
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun connectBluetoothDevice(address: String, result: MethodChannel.Result) {
+    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter
+    if (adapter == null || !adapter.isEnabled || address.isEmpty()) {
+      result.success(false)
+      return
+    }
+    stopBluetoothDiscovery()
+    thread(isDaemon = true, name = "RfcommConnect") {
+      try {
+        val device = adapter.getRemoteDevice(address)
+        val socket = try {
+          val s = device.createInsecureRfcommSocketToServiceRecord(RFCOMM_UUID)
+          s.connect()
+          s
+        } catch (_: Exception) {
+          val fallback = device.createRfcommSocketToServiceRecord(RFCOMM_UUID)
+          fallback.connect()
+          fallback
+        }
+        if (!meshActive) meshActive = true
+        startRfcommServer(adapter)
+        attachRfcommSocket(socket)
+        mainHandler.post { result.success(true) }
+      } catch (_: Exception) {
+        mainHandler.post { result.success(false) }
+      }
+    }
+  }
+
+  private fun emitSosEvent(payload: Map<String, Any?>) {
+    mainHandler.post {
+      sosEventSink?.success(payload)
+    }
   }
 
   @SuppressLint("MissingPermission")
@@ -613,6 +883,11 @@ class MainActivity : FlutterActivity() {
   @SuppressLint("MissingPermission")
   private fun stopBluetoothMesh() {
     meshActive = false
+    rfcommServerRunning = false
+    stopBluetoothDiscovery()
+    disconnectRfcommPeer()
+    try { rfcommServerSocket?.close() } catch (_: Exception) {}
+    rfcommServerSocket = null
     try {
       scanCallback?.let { bleScanner?.stopScan(it) }
     } catch (_: Exception) {}

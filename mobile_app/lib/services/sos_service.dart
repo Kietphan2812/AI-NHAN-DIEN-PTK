@@ -192,6 +192,20 @@ class SosTriggerReport {
   final String? errorNote;
 }
 
+class BluetoothPeerDevice {
+  const BluetoothPeerDevice({
+    required this.name,
+    required this.address,
+    this.bonded = false,
+    this.rssi,
+  });
+
+  final String name;
+  final String address;
+  final bool bonded;
+  final int? rssi;
+}
+
 class SosService extends ChangeNotifier {
   static const MethodChannel _channel =
       MethodChannel('com.kietphan.aiomniscanner/sos');
@@ -237,6 +251,22 @@ class SosService extends ChangeNotifier {
 
   final List<BleMeshMessage> _bleMessages = [];
   List<BleMeshMessage> get bleMessages => List.unmodifiable(_bleMessages);
+
+  final List<BluetoothPeerDevice> _discoveredDevices = [];
+  List<BluetoothPeerDevice> get discoveredDevices =>
+      List.unmodifiable(_discoveredDevices);
+
+  bool _scanningDevices = false;
+  bool get scanningDevices => _scanningDevices;
+
+  String? _connectedDeviceName;
+  String? get connectedDeviceName => _connectedDeviceName;
+
+  String? _connectedDeviceAddress;
+  String? get connectedDeviceAddress => _connectedDeviceAddress;
+
+  bool _connectingDevice = false;
+  bool get connectingDevice => _connectingDevice;
 
   final Set<String> _seenBlePackets = {};
   StreamSubscription<dynamic>? _bleSubscription;
@@ -663,15 +693,116 @@ class SosService extends ChangeNotifier {
     return ok;
   }
 
+  Future<bool> scanBluetoothDevices() async {
+    await requestPermissions();
+    _discoveredDevices.clear();
+    _scanningDevices = true;
+    notifyListeners();
+    try {
+      final ok = await _channel.invokeMethod<bool>('scanBluetoothDevices');
+      if (ok != true) {
+        _scanningDevices = false;
+        notifyListeners();
+      }
+      return ok == true;
+    } catch (e) {
+      _scanningDevices = false;
+      notifyListeners();
+      debugPrint('BT scan error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> connectBluetoothDevice(BluetoothPeerDevice peer) async {
+    if (_connectingDevice) return false;
+    _connectingDevice = true;
+    notifyListeners();
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'connectBluetoothDevice',
+        {'address': peer.address},
+      );
+      if (ok == true) {
+        _bleMeshActive = true;
+        _connectedDeviceName = peer.name;
+        _connectedDeviceAddress = peer.address;
+      }
+      return ok == true;
+    } catch (e) {
+      debugPrint('BT connect error: $e');
+      return false;
+    } finally {
+      _connectingDevice = false;
+      _scanningDevices = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnectBluetoothDevice() async {
+    try {
+      await _channel.invokeMethod('disconnectBluetoothDevice');
+    } catch (_) {}
+    _connectedDeviceName = null;
+    _connectedDeviceAddress = null;
+    notifyListeners();
+  }
+
   void _handleIncomingBleEvent(dynamic event) {
     if (event is! Map) return;
+    final kind = event['event']?.toString() ?? '';
+
+    if (kind == 'bt_device') {
+      final address = event['address']?.toString() ?? '';
+      if (address.isEmpty) return;
+      final name = event['name']?.toString() ?? address;
+      final bonded = event['bonded'] == true;
+      final rssi = (event['rssi'] as num?)?.toInt();
+      final idx = _discoveredDevices.indexWhere((d) => d.address == address);
+      final dev = BluetoothPeerDevice(
+        name: name,
+        address: address,
+        bonded: bonded,
+        rssi: rssi,
+      );
+      if (idx >= 0) {
+        _discoveredDevices[idx] = dev;
+      } else {
+        _discoveredDevices.add(dev);
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (kind == 'bt_scan_done') {
+      _scanningDevices = false;
+      notifyListeners();
+      return;
+    }
+
+    if (kind == 'bt_connected') {
+      _bleMeshActive = true;
+      _connectedDeviceName = event['name']?.toString() ?? 'Bluetooth';
+      _connectedDeviceAddress = event['address']?.toString();
+      notifyListeners();
+      return;
+    }
+
+    if (kind == 'bt_disconnected') {
+      _connectedDeviceName = null;
+      _connectedDeviceAddress = null;
+      notifyListeners();
+      return;
+    }
+
     final raw = event['raw']?.toString() ?? '';
     final rssi = (event['rssi'] as num?)?.toInt();
     if (raw.isEmpty) return;
-    if (_seenBlePackets.contains(raw)) return;
-    _seenBlePackets.add(raw);
-    if (_seenBlePackets.length > 200) {
-      _seenBlePackets.remove(_seenBlePackets.first);
+    if (kind != 'bt_msg') {
+      if (_seenBlePackets.contains(raw)) return;
+      _seenBlePackets.add(raw);
+      if (_seenBlePackets.length > 200) {
+        _seenBlePackets.remove(_seenBlePackets.first);
+      }
     }
 
     try {
