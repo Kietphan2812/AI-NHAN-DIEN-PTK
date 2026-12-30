@@ -810,7 +810,7 @@ class MainActivity : FlutterActivity() {
             }
           }
           BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-            scheduleNextLiveSignalProbe(adapter, 2600L)
+            scheduleNextLiveSignalProbe(adapter, 6500L)
           }
         }
       }
@@ -826,7 +826,7 @@ class MainActivity : FlutterActivity() {
       registerReceiver(receiver, filter)
     }
 
-    scheduleNextLiveSignalProbe(adapter, 400L)
+    scheduleNextLiveSignalProbe(adapter, 4500L)
   }
 
   @SuppressLint("MissingPermission")
@@ -892,9 +892,11 @@ class MainActivity : FlutterActivity() {
       result.success(false)
       return
     }
+    stopLiveSignalMonitor()
     stopBluetoothDiscovery()
     thread(isDaemon = true, name = "RfcommConnect") {
       try {
+        Thread.sleep(250)
         val device = adapter.getRemoteDevice(address)
         val socket = try {
           val s = device.createInsecureRfcommSocketToServiceRecord(RFCOMM_UUID)

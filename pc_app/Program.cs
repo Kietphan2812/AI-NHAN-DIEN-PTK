@@ -1,19 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Media;
-using System.Net;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.Rfcomm;
+using Windows.Devices.Enumeration;
+using Windows.Foundation;
+using Windows.Networking.Sockets;
+using Windows.Storage.Streams;
 
 namespace AiOmniSosPc
 {
@@ -34,11 +35,14 @@ namespace AiOmniSosPc
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool BluetoothEnableDiscovery(IntPtr hRadio, [MarshalAs(UnmanagedType.Bool)] bool fEnabled);
 
-        private readonly string _workerPath;
-        private TcpListener _ipcListener;
-        private TcpClient _ipcClient;
-        private StreamWriter _ipcWriter;
-        private Process _workerProc;
+        private static readonly Guid RfcommUuid = new Guid("8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f");
+
+        private RfcommServiceProvider _provider;
+        private StreamSocketListener _listener;
+        private StreamSocket _peerSocket;
+        private DataWriter _peerWriter;
+        private readonly object _sockLock = new object();
+        private volatile bool _peerConnected = false;
         private volatile bool _closing = false;
 
         private TextBlock _statusBadgeText;
@@ -60,13 +64,11 @@ namespace AiOmniSosPc
         private Button _btnSos;
 
         private readonly List<BtDeviceItem> _devices = new List<BtDeviceItem>();
-        private string _connectedPeerName = null;
         private string _lastLat = null;
         private string _lastLng = null;
 
         public MainWindow()
         {
-            _workerPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ble_worker.ps1");
             Title = "AI Omni SOS • Bluetooth Rescue PC";
             Width = 980;
             Height = 650;
@@ -76,8 +78,40 @@ namespace AiOmniSosPc
             Background = HexBrush("#090E17");
 
             BuildUi();
-            Loaded += delegate { StartBackend(); };
-            Closed += delegate { ShutdownBackend(); };
+            Loaded += delegate { StartBluetoothAsync(); };
+            Closed += delegate { ShutdownBluetooth(); };
+        }
+
+        private static T AwaitOp<T>(IAsyncOperation<T> op)
+        {
+            var ev = new ManualResetEventSlim(false);
+            op.Completed = delegate { ev.Set(); };
+            ev.Wait();
+            return op.GetResults();
+        }
+
+        private static IBuffer AwaitReadOp(IAsyncOperationWithProgress<IBuffer, uint> op)
+        {
+            var ev = new ManualResetEventSlim(false);
+            op.Completed = delegate { ev.Set(); };
+            ev.Wait();
+            return op.GetResults();
+        }
+
+        private static uint AwaitStoreOp(IAsyncOperation<uint> op)
+        {
+            var ev = new ManualResetEventSlim(false);
+            op.Completed = delegate { ev.Set(); };
+            ev.Wait();
+            return op.GetResults();
+        }
+
+        private static void AwaitAction(IAsyncAction act)
+        {
+            var ev = new ManualResetEventSlim(false);
+            act.Completed = delegate { ev.Set(); };
+            ev.Wait();
+            act.GetResults();
         }
 
         private static SolidColorBrush HexBrush(string hex)
@@ -91,7 +125,6 @@ namespace AiOmniSosPc
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(60) });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            // Top Header
             var header = new Border
             {
                 Background = HexBrush("#11192B"),
@@ -130,7 +163,7 @@ namespace AiOmniSosPc
             });
             _pcNameText = new TextBlock
             {
-                Text = "Tên máy PC: " + Environment.MachineName + " • Đang khởi tạo...",
+                Text = "Tên máy PC: " + Environment.MachineName + " • Đang bật RFCOMM...",
                 Foreground = HexBrush("#94A3B8"),
                 FontSize = 11.5
             };
@@ -182,13 +215,11 @@ namespace AiOmniSosPc
             header.Child = headerGrid;
             root.Children.Add(header);
 
-            // Body Split
             var body = new Grid();
             Grid.SetRow(body, 1);
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(290) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            // Left Sidebar
             var sidebar = new Border
             {
                 Background = HexBrush("#0E1525"),
@@ -242,12 +273,11 @@ namespace AiOmniSosPc
 
             _btnDisconnect = MakeButton("Ngắt", "#334155", "#FCA5A5", 84, 36);
             _btnDisconnect.IsEnabled = false;
-            _btnDisconnect.Click += delegate { SendWorker("DISCONNECT"); };
+            _btnDisconnect.Click += delegate { DisconnectPeer("Đã ngắt kết nối Bluetooth."); };
             Grid.SetColumn(_btnDisconnect, 2);
             connRow.Children.Add(_btnDisconnect);
             bottomSide.Children.Add(connRow);
 
-            // GPS Peer Card
             var gpsCard = new Border
             {
                 Background = HexBrush("#131C31"),
@@ -292,7 +322,6 @@ namespace AiOmniSosPc
             sidebar.Child = sideGrid;
             body.Children.Add(sidebar);
 
-            // Right Chat Area
             var chatGrid = new Grid { Margin = new Thickness(16, 12, 16, 14) };
             Grid.SetColumn(chatGrid, 1);
             chatGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -306,10 +335,7 @@ namespace AiOmniSosPc
                 CornerRadius = new CornerRadius(14),
                 Padding = new Thickness(12)
             };
-            _chatScroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-            };
+            _chatScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _chatStack = new StackPanel();
             _chatScroll.Content = _chatStack;
             chatBoxBorder.Child = _chatScroll;
@@ -362,7 +388,7 @@ namespace AiOmniSosPc
             root.Children.Add(body);
             Content = root;
 
-            AddSystemMessage("Sẵn sàng! Bấm 'Quét thiết bị Bluetooth', chọn điện thoại (VD: AIPHOME50) rồi bấm 'Kết nối' để chat 2 chiều.");
+            AddSystemMessage("Đang khởi động máy chủ Bluetooth RFCOMM trên " + Environment.MachineName + "...");
         }
 
         private Button MakeButton(string text, string bgHex, string fgHex, double width, double height)
@@ -382,94 +408,202 @@ namespace AiOmniSosPc
             return btn;
         }
 
-        private void StartBackend()
+        private void StartBluetoothAsync()
         {
-            try { BluetoothEnableDiscovery(IntPtr.Zero, true); } catch { }
-            try
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                _ipcListener = new TcpListener(IPAddress.Loopback, 0);
-                _ipcListener.Start();
-                int port = ((IPEndPoint)_ipcListener.LocalEndpoint).Port;
-
-                var t = new Thread(delegate()
+                try { BluetoothEnableDiscovery(IntPtr.Zero, true); } catch { }
+                try
                 {
-                    try
+                    var adapter = AwaitOp(BluetoothAdapter.GetDefaultAsync());
+                    bool hasBle = adapter != null && adapter.IsLowEnergySupported;
+
+                    var svcId = RfcommServiceId.FromUuid(RfcommUuid);
+                    _provider = AwaitOp(RfcommServiceProvider.CreateAsync(svcId));
+                    _listener = new StreamSocketListener();
+                    _listener.ConnectionReceived += delegate(StreamSocketListener s, StreamSocketListenerConnectionReceivedEventArgs args)
                     {
-                        _ipcClient = _ipcListener.AcceptTcpClient();
-                        var ns = _ipcClient.GetStream();
-                        var utf8 = new UTF8Encoding(false);
-                        _ipcWriter = new StreamWriter(ns, utf8) { AutoFlush = true };
-                        var reader = new StreamReader(ns, utf8);
-                        while (!_closing)
+                        if (_closing) return;
+                        AttachPeerSocket(args.Socket, "Điện thoại");
+                        SendBtJson("May tinh PC da san sang!", false, false);
+                    };
+                    AwaitAction(_listener.BindServiceNameAsync(_provider.ServiceId.AsString(), SocketProtectionLevel.PlainSocket));
+                    _provider.StartAdvertising(_listener, true);
+
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _pcNameText.Text = "Tên máy PC: " + Environment.MachineName + (hasBle ? " • BLE + Classic RFCOMM" : " • Classic RFCOMM (Cả 2 chiều)");
+                        AddSystemMessage("Sẵn sàng! Bạn có thể bấm 'Kết nối' từ ĐIỆN THOẠI vào " + Environment.MachineName + ", HOẶC bấm 'Quét thiết bị Bluetooth' ở đây rồi nối tới điện thoại.");
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AddSystemMessage("Lỗi khởi tạo Bluetooth PC: " + ex.Message + " (Hãy bật Bluetooth trong Windows Settings).");
+                    }));
+                }
+            });
+        }
+
+        private void AttachPeerSocket(StreamSocket socket, string label)
+        {
+            DisconnectPeer(null);
+            lock (_sockLock)
+            {
+                _peerSocket = socket;
+                _peerWriter = new DataWriter(socket.OutputStream);
+                _peerWriter.UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8;
+                _peerConnected = true;
+            }
+
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                _btnConnect.IsEnabled = true;
+                _btnConnect.Content = "Kết nối máy đã chọn";
+                _btnDisconnect.IsEnabled = true;
+                _statusBadge.Background = HexBrush("#064E3B");
+                _statusBadge.BorderBrush = HexBrush("#10B981");
+                _statusBadgeText.Text = "Đã nối: " + label;
+                _statusBadgeText.Foreground = HexBrush("#6EE7B7");
+                AddSystemMessage("Đã kết nối 2 chiều với " + label + "!");
+            }));
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string pending = "";
+                try
+                {
+                    var input = socket.InputStream;
+                    while (!_closing && _peerConnected)
+                    {
+                        var buf = new Windows.Storage.Streams.Buffer(1024);
+                        var res = AwaitReadOp(input.ReadAsync(buf, 1024, InputStreamOptions.Partial));
+                        if (res == null || res.Length == 0) break;
+
+                        byte[] rawBytes;
+                        using (var dr = DataReader.FromBuffer(res))
                         {
-                            string line = reader.ReadLine();
-                            if (line == null) break;
-                            HandleWorkerLine(line);
+                            rawBytes = new byte[res.Length];
+                            dr.ReadBytes(rawBytes);
+                        }
+                        pending += System.Text.Encoding.UTF8.GetString(rawBytes);
+                        while (pending.Contains("\n"))
+                        {
+                            int nl = pending.IndexOf('\n');
+                            string line = pending.Substring(0, nl).Trim();
+                            pending = pending.Substring(nl + 1);
+                            if (line.Length > 0)
+                            {
+                                string captured = line;
+                                Dispatcher.BeginInvoke(new Action(delegate { HandleIncomingBtJson(captured); }));
+                            }
                         }
                     }
-                    catch { }
-                });
-                t.IsBackground = true;
-                t.Start();
-
-                var psi = new ProcessStartInfo
+                }
+                catch { }
+                finally
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + _workerPath + "\" -Port " + port,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                _workerProc = Process.Start(psi);
-            }
-            catch (Exception ex)
+                    if (!_closing && _peerConnected)
+                    {
+                        DisconnectPeer("Thiết bị bên kia đã ngắt kết nối.");
+                    }
+                }
+            });
+        }
+
+        private void DisconnectPeer(string reason)
+        {
+            bool wasConnected;
+            lock (_sockLock)
             {
-                AddSystemMessage("Lỗi khởi động dịch vụ Bluetooth: " + ex.Message);
+                wasConnected = _peerConnected || _peerSocket != null;
+                _peerConnected = false;
+                try { if (_peerWriter != null) { _peerWriter.DetachStream(); _peerWriter.Dispose(); } } catch { }
+                try { if (_peerSocket != null) _peerSocket.Dispose(); } catch { }
+                _peerWriter = null;
+                _peerSocket = null;
+            }
+            if (wasConnected && !_closing)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _btnConnect.IsEnabled = true;
+                    _btnConnect.Content = "Kết nối máy đã chọn";
+                    _btnDisconnect.IsEnabled = false;
+                    _statusBadge.Background = HexBrush("#1E293B");
+                    _statusBadge.BorderBrush = HexBrush("#38BDF8");
+                    _statusBadgeText.Text = "Chờ kết nối Bluetooth";
+                    _statusBadgeText.Foreground = HexBrush("#7DD3FC");
+                    if (!string.IsNullOrEmpty(reason)) AddSystemMessage(reason);
+                }));
             }
         }
 
-        private void ShutdownBackend()
+        private void ShutdownBluetooth()
         {
             _closing = true;
             try { BluetoothEnableDiscovery(IntPtr.Zero, false); } catch { }
-            try { SendWorker("QUIT"); } catch { }
-            try { if (_ipcClient != null) _ipcClient.Close(); } catch { }
-            try { if (_ipcListener != null) _ipcListener.Stop(); } catch { }
-            try
-            {
-                if (_workerProc != null && !_workerProc.HasExited)
-                {
-                    _workerProc.Kill();
-                }
-            }
-            catch { }
-        }
-
-        private void SendWorker(string cmd)
-        {
-            try
-            {
-                if (_ipcWriter != null) _ipcWriter.WriteLine(cmd);
-            }
-            catch { }
-        }
-
-        private static string EncodeB64(string text)
-        {
-            return Convert.ToBase64String(Encoding.UTF8.GetBytes(text ?? ""));
-        }
-
-        private static string DecodeB64(string b64)
-        {
-            if (string.IsNullOrEmpty(b64)) return "";
-            return Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            DisconnectPeer(null);
+            try { if (_provider != null) _provider.StopAdvertising(); } catch { }
+            try { if (_listener != null) _listener.Dispose(); } catch { }
         }
 
         private void TriggerScan()
         {
             _btnScan.IsEnabled = false;
             _btnScan.Content = "Đang quét (~10s)...";
-            AddSystemMessage("Đang quét thiết bị Bluetooth xung quanh và đã ghép đôi...");
-            SendWorker("SCAN");
+            AddSystemMessage("Đang quét thiết bị Bluetooth xung quanh & đã ghép đôi...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var found = new List<BtDeviceItem>();
+                var seen = new HashSet<string>();
+                try
+                {
+                    bool[] modes = new bool[] { true, false };
+                    foreach (bool paired in modes)
+                    {
+                        string sel = BluetoothDevice.GetDeviceSelectorFromPairingState(paired);
+                        var devs = AwaitOp(DeviceInformation.FindAllAsync(sel));
+                        foreach (var d in devs)
+                        {
+                            if (!seen.Add(d.Id)) continue;
+                            string nm = string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name;
+                            found.Add(new BtDeviceItem { Id = d.Id, Name = nm, Paired = paired });
+                        }
+                    }
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _devices.Clear();
+                        _deviceList.Items.Clear();
+                        foreach (var item in found)
+                        {
+                            _devices.Add(item);
+                            _deviceList.Items.Add(item.DisplayLabel);
+                        }
+                        if (_devices.Count > 0)
+                        {
+                            _deviceList.SelectedIndex = 0;
+                            AddSystemMessage("Tìm thấy " + _devices.Count + " thiết bị Bluetooth.");
+                        }
+                        else
+                        {
+                            AddSystemMessage("Chưa thấy thiết bị nào. Hãy mở Bluetooth trên điện thoại hoặc bấm 'Cài đặt BT' để ghép đôi.");
+                        }
+                        _btnScan.IsEnabled = true;
+                        _btnScan.Content = "Quét thiết bị Bluetooth";
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AddSystemMessage("Lỗi quét Bluetooth: " + ex.Message);
+                        _btnScan.IsEnabled = true;
+                        _btnScan.Content = "Quét thiết bị Bluetooth";
+                    }));
+                }
+            });
         }
 
         private void TriggerConnect()
@@ -484,7 +618,41 @@ namespace AiOmniSosPc
             _btnConnect.IsEnabled = false;
             _btnConnect.Content = "Đang nối...";
             AddSystemMessage("Đang kết nối tới " + dev.Name + "...");
-            SendWorker("CONNECT|" + EncodeB64(dev.Id));
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var btDev = AwaitOp(BluetoothDevice.FromIdAsync(dev.Id));
+                    var svcId = RfcommServiceId.FromUuid(RfcommUuid);
+                    var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
+                    if (res.Services.Count == 0)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _btnConnect.IsEnabled = true;
+                            _btnConnect.Content = "Kết nối máy đã chọn";
+                            AddSystemMessage("Không tìm thấy dịch vụ AI Omni SOS trên " + dev.Name + ". Hãy bật 'Bluetooth Mesh' trong app điện thoại trước!");
+                        }));
+                        return;
+                    }
+                    var service = res.Services[0];
+                    var sock = new StreamSocket();
+                    AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
+                    string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? dev.Name : btDev.Name;
+                    AttachPeerSocket(sock, peerName);
+                    SendBtJson("May tinh PC da ket noi voi ban!", false, false);
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _btnConnect.IsEnabled = true;
+                        _btnConnect.Content = "Kết nối máy đã chọn";
+                        AddSystemMessage("Không kết nối được: " + ex.Message);
+                    }));
+                }
+            });
         }
 
         private void SendCurrentInput(bool isSos)
@@ -496,100 +664,47 @@ namespace AiOmniSosPc
             }
             if (string.IsNullOrEmpty(text)) return;
             if (!isSos) _inputBox.Clear();
-            SendWorker("SEND|" + EncodeB64(text) + "|" + (isSos ? "1" : "0"));
+            SendBtJson(text, isSos, true);
         }
 
-        private void HandleWorkerLine(string line)
+        private void SendBtJson(string text, bool isSos, bool showBubble)
         {
-            string[] parts = line.Split(new char[] { '|' }, 4);
-            string kind = parts[0];
-
-            Dispatcher.BeginInvoke(new Action(delegate()
+            if (!_peerConnected || _peerWriter == null)
             {
-                if (kind == "READY")
+                if (showBubble) AddSystemMessage("Chưa kết nối với điện thoại! Hãy chọn điện thoại bấm 'Kết nối', hoặc bấm 'Kết nối' từ điện thoại vào " + Environment.MachineName + ".");
+                return;
+            }
+            var ser = new JavaScriptSerializer();
+            var payload = new Dictionary<string, object>
+            {
+                { "n", "May tinh PC" },
+                { "s", isSos ? 1 : 0 },
+                { "m", text },
+                { "t", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds }
+            };
+            string json = ser.Serialize(payload) + "\n";
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
                 {
-                    string name = parts.Length > 1 ? parts[1] : Environment.MachineName;
-                    bool hasBle = parts.Length > 2 && parts[2] == "1";
-                    _pcNameText.Text = "Tên máy PC: " + name + (hasBle ? " • Bluetooth BLE + Classic" : " • Bluetooth Classic RFCOMM");
-                }
-                else if (kind == "SCAN_DONE" && parts.Length > 1)
-                {
-                    _btnScan.IsEnabled = true;
-                    _btnScan.Content = "Quét thiết bị Bluetooth";
-                    _devices.Clear();
-                    _deviceList.Items.Clear();
-                    string json = DecodeB64(parts[1]);
-                    var ser = new JavaScriptSerializer();
-                    var arr = ser.Deserialize<List<Dictionary<string, object>>>(json);
-                    if (arr != null)
+                    lock (_sockLock)
                     {
-                        foreach (var item in arr)
-                        {
-                            var dev = new BtDeviceItem
-                            {
-                                Id = Convert.ToString(item["id"]),
-                                Name = Convert.ToString(item["name"]),
-                                Paired = item.ContainsKey("paired") && Convert.ToBoolean(item["paired"])
-                            };
-                            _devices.Add(dev);
-                            _deviceList.Items.Add(dev.DisplayLabel);
-                        }
+                        if (_peerWriter == null) throw new Exception("Chưa kết nối");
+                        _peerWriter.WriteString(json);
+                        AwaitStoreOp(_peerWriter.StoreAsync());
                     }
-                    if (_devices.Count > 0)
+                    if (showBubble)
                     {
-                        _deviceList.SelectedIndex = 0;
-                        AddSystemMessage("Tìm thấy " + _devices.Count + " thiết bị Bluetooth.");
-                    }
-                    else
-                    {
-                        AddSystemMessage("Chưa thấy thiết bị nào. Hãy mở Bluetooth trên điện thoại hoặc bấm 'Cài đặt BT' để ghép đôi.");
+                        Dispatcher.BeginInvoke(new Action(delegate { AddBubble("Tôi (PC)", text, true, isSos, null, null); }));
                     }
                 }
-                else if (kind == "CONNECTED" && parts.Length > 1)
+                catch (Exception ex)
                 {
-                    _connectedPeerName = DecodeB64(parts[1]);
-                    _btnConnect.IsEnabled = true;
-                    _btnConnect.Content = "Kết nối máy đã chọn";
-                    _btnDisconnect.IsEnabled = true;
-                    _statusBadge.Background = HexBrush("#064E3B");
-                    _statusBadge.BorderBrush = HexBrush("#10B981");
-                    _statusBadgeText.Text = "Đã nối: " + _connectedPeerName;
-                    _statusBadgeText.Foreground = HexBrush("#6EE7B7");
-                    AddSystemMessage("Đã kết nối 2 chiều với " + _connectedPeerName + "!");
+                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi gửi tin: " + ex.Message); }));
+                    DisconnectPeer("Mất kết nối khi gửi tin.");
                 }
-                else if (kind == "DISCONNECTED")
-                {
-                    _connectedPeerName = null;
-                    _btnConnect.IsEnabled = true;
-                    _btnConnect.Content = "Kết nối máy đã chọn";
-                    _btnDisconnect.IsEnabled = false;
-                    _statusBadge.Background = HexBrush("#1E293B");
-                    _statusBadge.BorderBrush = HexBrush("#38BDF8");
-                    _statusBadgeText.Text = "Chưa kết nối";
-                    _statusBadgeText.Foreground = HexBrush("#7DD3FC");
-                    string reason = parts.Length > 1 ? DecodeB64(parts[1]) : "Đã ngắt kết nối";
-                    if (!string.IsNullOrEmpty(reason)) AddSystemMessage(reason);
-                }
-                else if (kind == "SENT" && parts.Length > 2)
-                {
-                    string txt = DecodeB64(parts[1]);
-                    bool isSos = parts[2] == "1";
-                    AddBubble("Tôi (PC)", txt, true, isSos, null, null);
-                }
-                else if (kind == "MSG" && parts.Length > 1)
-                {
-                    string raw = DecodeB64(parts[1]);
-                    HandleIncomingBtJson(raw);
-                }
-                else if (kind == "ERR" && parts.Length > 1)
-                {
-                    _btnConnect.IsEnabled = true;
-                    _btnConnect.Content = "Kết nối máy đã chọn";
-                    _btnScan.IsEnabled = true;
-                    _btnScan.Content = "Quét thiết bị Bluetooth";
-                    AddSystemMessage("Thông báo: " + DecodeB64(parts[1]));
-                }
-            }));
+            });
         }
 
         private void HandleIncomingBtJson(string raw)
@@ -603,10 +718,8 @@ namespace AiOmniSosPc
                     AddBubble("Điện thoại", raw, false, false, null, null);
                     return;
                 }
-                if (data.ContainsKey("p") && Convert.ToInt32(data["p"]) == 1)
-                {
-                    return; // ignore silent keepalive ping
-                }
+                if (data.ContainsKey("p") && Convert.ToInt32(data["p"]) == 1) return;
+
                 string sender = data.ContainsKey("n") ? Convert.ToString(data["n"]) : "Đồng đội";
                 bool isSos = data.ContainsKey("s") && Convert.ToInt32(data["s"]) == 1;
                 string msg = data.ContainsKey("m") ? Convert.ToString(data["m"]) : "";
