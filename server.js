@@ -1836,26 +1836,48 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         let usedModel;
         let usedMode = 'gemini';
 
-        // BOTH modes (Chụp & Quét AND Live scan): ALWAYS use Gemini only (no Groq fallback)
-        // Reason: Groq has 1000 token limit that causes errors with high-res images (1600px)
-        if (!apiKey) {
-          throw Object.assign(
-            new Error('Yêu cầu Gemini API Key. Groq không hỗ trợ do giới hạn token output (1000).'),
-            { statusCode: 400, code: 'GEMINI_REQUIRED' }
-          );
+        if (apiKey) {
+          try {
+            ({ data: result, usedModel } = await callGeminiVision({
+              apiKey,
+              model,
+              imageBase64,
+              mimeType: safeMimeType,
+              customPrompt,
+              fastMode: useFastMode,
+              domainMode: safeDomainMode,
+              liveMode: isLive,
+              fetchImpl,
+            }));
+          } catch (geminiErr) {
+            if (!groqApiKey || !shouldFallbackToGroq(geminiErr)) {
+              throw geminiErr;
+            }
+            usedMode = 'groq';
+            ({ data: result, usedModel } = await callGroqVision({
+              groqApiKey,
+              imageBase64,
+              mimeType: safeMimeType,
+              customPrompt,
+              fastMode: useFastMode,
+              domainMode: safeDomainMode,
+              liveMode: isLive,
+              fetchImpl,
+            }));
+          }
+        } else {
+          usedMode = 'groq';
+          ({ data: result, usedModel } = await callGroqVision({
+            groqApiKey,
+            imageBase64,
+            mimeType: safeMimeType,
+            customPrompt,
+            fastMode: useFastMode,
+            domainMode: safeDomainMode,
+            liveMode: isLive,
+            fetchImpl,
+          }));
         }
-        
-        ({ data: result, usedModel } = await callGeminiVision({
-          apiKey,
-          model,
-          imageBase64,
-          mimeType: safeMimeType,
-          customPrompt,
-          fastMode: useFastMode,
-          domainMode: safeDomainMode,
-          liveMode: isLive,
-          fetchImpl,
-        }));
 
         sendJson(res, 200, {
           ok: true,

@@ -643,8 +643,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           height: camImage.height,
           rotationDegrees: rotDeg,
           mirrorHorizontal: camDesc.lensDirection == CameraLensDirection.front,
-          maxDim: 1600,
-          quality: 90,
+          maxDim: isStudy ? 1080 : 760,
+          quality: isStudy ? 82 : 72,
         ),
       );
       if (!_liveRunning || !mounted) return;
