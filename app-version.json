@@ -1,8 +1,8 @@
 {
-  "versionCode": 21,
-  "versionName": "1.0.20",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.20/app-release.apk",
-  "releaseNotes": "Sửa lỗi xung đột kết nối Bluetooth trên Android (trễ 4.5s mới dò RSSI liên tục, tắt dò trước khi connect) + App PC C# WinRT hỗ trợ nối từ cả Điện thoại lẫn Máy tính.",
+  "versionCode": 22,
+  "versionName": "1.0.21",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.21/app-release.apk",
+  "releaseNotes": "Trang SOS riêng toàn màn hình (tự tắt Camera sau khi vào SOS), tích hợp điều khiển giọng nói Kêu PTK/Kiệt ngay trong SOS, và tăng tốc đo khoảng cách Bluetooth (~1s BLE Mesh / ~1.5-2s Classic).",
   "forceUpdate": false,
   "features": {
     "natureMode": {
