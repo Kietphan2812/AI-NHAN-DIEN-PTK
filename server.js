@@ -14,8 +14,8 @@ const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
 const DEFAULT_GROQ_STT_MODEL = 'whisper-large-v3-turbo';
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_AUDIO_TRANSCRIPTIONS_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
-const GEMINI_TIMEOUT_MS = 22000;
-const GEMINI_LIVE_TIMEOUT_MS = 18000;
+const GEMINI_TIMEOUT_MS = 12000;
+const GEMINI_LIVE_TIMEOUT_MS = 10000;
 const GROQ_TIMEOUT_MS = 20000;
 const GROQ_STT_TIMEOUT_MS = 20000;
 const FALLBACK_MODELS = [
@@ -53,7 +53,9 @@ const STUDY_FALLBACK_MODELS = [
 const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
 const QUOTA_COOLDOWN_MS = 90 * 1000;
 const TRANSIENT_COOLDOWN_MS = 25 * 1000;
+const KEY_AUTH_COOLDOWN_MS = 30 * 60 * 1000;
 const modelCooldowns = new Map();
+const keyAuthCooldowns = new Map();
 const searchUnsupportedModels = new Set();
 let geminiKeyCursor = 0;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -1215,6 +1217,7 @@ function isTransientModelError(err) {
 
 function resetModelCooldowns(cooldownMap = modelCooldowns) {
   cooldownMap.clear();
+  keyAuthCooldowns.clear();
   searchUnsupportedModels.clear();
   geminiKeyCursor = 0;
 }
@@ -1300,6 +1303,11 @@ async function runWithModelFallback({
   const cooledPairs = [];
   for (const candidateModel of rawCandidates) {
     for (const entry of rotatedKeys) {
+      const keyDeadUntil = keyAuthCooldowns.get(entry.key) || 0;
+      if (keyDeadUntil > now) {
+        continue;
+      }
+      if (keyDeadUntil) keyAuthCooldowns.delete(entry.key);
       const ck = cooldownKeyFor(candidateModel, entry.key, keyList.length);
       const until = cooldownMap.get(ck) || 0;
       const pair = { model: candidateModel, key: entry.key, keyIndex: entry.keyIndex, ck };
@@ -1323,7 +1331,8 @@ async function runWithModelFallback({
       return { data, usedModel: pair.model, usedKeyIndex: pair.keyIndex };
     } catch (err) {
       if (err && (err.statusCode === 401 || err.upstreamStatus === 401 || err.upstreamStatus === 403)) {
-        cooldownMap.set(pair.ck, nowFn() + QUOTA_COOLDOWN_MS);
+        keyAuthCooldowns.set(pair.key, nowFn() + KEY_AUTH_COOLDOWN_MS);
+        cooldownMap.set(pair.ck, nowFn() + KEY_AUTH_COOLDOWN_MS);
         lastAuthErr = err;
         continue;
       }
@@ -1417,7 +1426,7 @@ async function postGroqChatCompletion({
 }) {
   let response;
   const effectiveMaxTokens = /qwen/i.test(model)
-    ? Math.min(maxTokens, 880)
+    ? Math.min(maxTokens, 480)
     : maxTokens;
   const body = {
     model,
