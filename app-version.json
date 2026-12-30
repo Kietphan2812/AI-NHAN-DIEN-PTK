@@ -1,8 +1,8 @@
 {
-  "versionCode": 17,
-  "versionName": "1.0.16",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.16/app-release.apk",
-  "releaseNotes": "Sửa lỗi loạn khung khi chụp ảnh, thêm 4 ô Gemini Key xoay vòng, và ra mắt SOS Sinh tồn & Cứu hộ 2 lớp (Gmail/SMS/Gọi + Còi hú/Đèn Morse/Bluetooth Mesh offline).",
+  "versionCode": 18,
+  "versionName": "1.0.17",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.17/app-release.apk",
+  "releaseNotes": "Thêm nút Quét Bluetooth & Kết nối thiết bị Bluetooth xung quanh (Bluetooth Classic RFCOMM + BLE Mesh) để nhắn tin 2 chiều Điện thoại <-> Máy tính / Điện thoại <-> Điện thoại, cùng bản sửa Gemini không bị rớt sang Groq.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
