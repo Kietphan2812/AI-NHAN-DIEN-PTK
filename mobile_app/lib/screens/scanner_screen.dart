@@ -79,6 +79,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   bool _cloudInFlight = false;
   bool _analyzingSnapshot = false;
   bool _sheetOpen = false;
+  bool _sosPageOpen = false;
   bool _regionSelectMode = false;
   bool _searchingGoogle = false;
   DateTime _lastMlKitAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -114,6 +115,27 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   Completer<void>? _ttsCompleter;
   String _voiceQuestion = '';
   String _voiceAnswer = '';
+  final ValueNotifier<SosVoiceState> _sosVoiceNotifier =
+      ValueNotifier<SosVoiceState>(const SosVoiceState());
+
+  void _syncSosVoiceState() {
+    _sosVoiceNotifier.value = SosVoiceState(
+      ptkWakeEnabled: _ptkWakeEnabled,
+      wakeListening: _speechMode == _SpeechMode.wakePassive && _offlineWake.isListening,
+      activeListening: _voiceListening,
+      answering: _voiceAnswering,
+      speaking: _voiceSpeaking,
+      audioLevel: _wakeAudioLevel,
+      question: _voiceQuestion,
+      answer: _voiceAnswer,
+    );
+  }
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _syncSosVoiceState();
+  }
 
   @override
   void initState() {
@@ -241,7 +263,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       _controller = null;
       ctrl?.dispose();
     } else if (state == AppLifecycleState.resumed && mounted) {
-      if (_capturedPhoto == null && _cameras.isNotEmpty) {
+      if (!_sosPageOpen && _capturedPhoto == null && _cameras.isNotEmpty) {
         _startCamera(_cameras[_cameraIdx]);
       }
       if (_ptkWakeEnabled) {
@@ -261,6 +283,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     _visionService.dispose();
     unawaited(_offlineWake.dispose());
     _sosService.dispose();
+    _sosVoiceNotifier.dispose();
     _speech.cancel();
     _tts.stop();
     super.dispose();
@@ -1441,7 +1464,10 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _executeVoiceAction(VoiceActionType type) async {
+  Future<void> _executeVoiceAction(
+    VoiceActionType type, {
+    String argument = '',
+  }) async {
     switch (type) {
       case VoiceActionType.startLiveScan:
         if (_capturedPhoto != null) _retakeCamera();
@@ -1495,14 +1521,61 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         _voiceIdleStreak = 0;
       case VoiceActionType.triggerSos:
         await _triggerSosEmergency();
+      case VoiceActionType.sosEnableSiren:
+        await _sosService.setSiren(true);
+      case VoiceActionType.sosDisableSiren:
+        await _sosService.setSiren(false);
+      case VoiceActionType.sosEnableMorse:
+        if (_torchOn) await _setTorch(false);
+        await _sosService.setMorseFlash(true);
+      case VoiceActionType.sosDisableMorse:
+        await _sosService.setMorseFlash(false);
+      case VoiceActionType.sosStopAlarms:
+        await _sosService.stopAllAlarms();
+      case VoiceActionType.sosEnableBluetooth:
+        await _sosService.startBleMesh();
+      case VoiceActionType.sosDisableBluetooth:
+        await _sosService.stopBleMesh();
+      case VoiceActionType.sosScanBluetooth:
+        await _sosService.scanBluetoothDevices();
+      case VoiceActionType.sosRefreshGps:
+        await _sosService.refreshLocation();
+      case VoiceActionType.sosSendChat:
+        if (argument.trim().isNotEmpty) {
+          await _sosService.sendBleChat(argument.trim());
+        }
+      case VoiceActionType.sosExitScreen:
+        if (_sosPageOpen && mounted) {
+          Navigator.of(context).maybePop();
+        }
     }
+  }
+
+  Future<void> _disposeCameraForSos() async {
+    await _stopLiveScan(silent: true);
+    if (_torchOn) {
+      await _setTorch(false);
+    }
+    final old = _controller;
+    _controller = null;
+    if (mounted) {
+      setState(() {
+        _cameraInitializing = false;
+      });
+    }
+    try {
+      await old?.dispose();
+    } catch (_) {}
   }
 
   Future<SosTriggerReport> _runSosWithPhoto() async {
     String? imgB64;
     try {
       final ctrl = _controller;
-      if (ctrl != null && ctrl.value.isInitialized && !ctrl.value.isTakingPicture) {
+      if (!_sosPageOpen &&
+          ctrl != null &&
+          ctrl.value.isInitialized &&
+          !ctrl.value.isTakingPicture) {
         final photo = await ctrl.takePicture().timeout(const Duration(seconds: 4));
         final bytes = await photo.readAsBytes();
         final encoded = await compressAndEncodeImage(
@@ -1533,22 +1606,38 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           ? 'SOS đã gửi cảnh báo & bật còi/đèn Morse/Bluetooth!'
           : 'Mất mạng: Đã bật còi hú, đèn Morse, Bluetooth & lưu chờ có sóng!';
     });
-    await _openSosSheet();
+    if (!_sosPageOpen) {
+      await _openSosSheet();
+    }
   }
 
   Future<void> _openSosSheet() async {
+    if (!mounted || _sosPageOpen) return;
+    _sosPageOpen = true;
+    await _disposeCameraForSos();
     if (!mounted) return;
-    await showSosSheet(
-      context: context,
-      sosService: _sosService,
-      serverUrl: _settings.serverUrl,
-      onTriggerSos: _runSosWithPhoto,
-      onBeforeMorseTorch: () {
-        if (_torchOn) {
-          unawaited(_setTorch(false));
-        }
-      },
-    );
+    try {
+      _syncSosVoiceState();
+      await openSosPage(
+        context: context,
+        sosService: _sosService,
+        serverUrl: _settings.serverUrl,
+        onTriggerSos: _runSosWithPhoto,
+        onBeforeMorseTorch: () {
+          if (_torchOn) {
+            unawaited(_setTorch(false));
+          }
+        },
+        voiceState: _sosVoiceNotifier,
+        onTogglePtkWake: () => unawaited(_togglePtkWakeMode()),
+        onToggleMic: () => unawaited(_toggleVoiceMic()),
+      );
+    } finally {
+      _sosPageOpen = false;
+      if (mounted && _capturedPhoto == null && _cameras.isNotEmpty) {
+        unawaited(_startCamera(_cameras[_cameraIdx]));
+      }
+    }
   }
 
   Future<void> _submitVoiceQuestion(String question) async {
@@ -1584,7 +1673,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       if (!mounted) return;
       _voiceSubmittedForTurn = false;
       for (final cmd in commands) {
-        await _executeVoiceAction(cmd.type);
+        await _executeVoiceAction(cmd.type, argument: cmd.argument);
         if (!mounted) return;
       }
       if (endsSession) {
@@ -1596,6 +1685,27 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
         _scheduleWakeWordRestart(delayMs: 350);
       } else if (_voiceSessionActive) {
         await _continueVoiceSessionTurn('Đã xong! Bạn nói lệnh hoặc câu hỏi tiếp theo nhé...');
+      } else {
+        _scheduleWakeWordRestart(delayMs: 450);
+      }
+      return;
+    }
+
+    if (_sosPageOpen) {
+      const sosHelp =
+          'Tôi đang ở trang SOS tắt camera. Bạn có thể nói: bật còi, tắt còi, bật morse, quét bluetooth, cập nhật GPS, nhắn tin..., hoặc thoát SOS.';
+      setState(() {
+        _voiceListening = false;
+        _voiceAnswering = false;
+        _voiceQuestion = trimmed;
+        _voiceAnswer = sosHelp;
+        _errorBanner = null;
+      });
+      await _speakAndWait(sosHelp);
+      if (!mounted) return;
+      _voiceSubmittedForTurn = false;
+      if (_voiceSessionActive) {
+        await _continueVoiceSessionTurn('Bạn muốn ra lệnh gì tiếp trong trang SOS không?');
       } else {
         _scheduleWakeWordRestart(delayMs: 450);
       }

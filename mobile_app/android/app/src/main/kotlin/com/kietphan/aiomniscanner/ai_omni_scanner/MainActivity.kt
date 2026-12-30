@@ -810,7 +810,7 @@ class MainActivity : FlutterActivity() {
             }
           }
           BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-            scheduleNextLiveSignalProbe(adapter, 6500L)
+            scheduleNextLiveSignalProbe(adapter, 450L)
           }
         }
       }
@@ -826,7 +826,7 @@ class MainActivity : FlutterActivity() {
       registerReceiver(receiver, filter)
     }
 
-    scheduleNextLiveSignalProbe(adapter, 4500L)
+    scheduleNextLiveSignalProbe(adapter, 1200L)
   }
 
   @SuppressLint("MissingPermission")
@@ -836,8 +836,8 @@ class MainActivity : FlutterActivity() {
     val r = Runnable {
       if (!liveMonitorRunning || !adapter.isEnabled) return@Runnable
       val sinceWrite = System.currentTimeMillis() - lastRfcommWriteAtMs
-      if (sinceWrite < 1500L) {
-        scheduleNextLiveSignalProbe(adapter, 1600L - sinceWrite)
+      if (sinceWrite < 800L) {
+        scheduleNextLiveSignalProbe(adapter, 900L - sinceWrite)
         return@Runnable
       }
       if (discoveryReceiver == null) {
@@ -983,7 +983,7 @@ class MainActivity : FlutterActivity() {
     val now = System.currentTimeMillis()
     val dedupKey = "$msgId:$total"
     val lastSeen = seenPackets[dedupKey]
-    if (lastSeen != null && now - lastSeen < 4500L) return
+    if (lastSeen != null && now - lastSeen < 900L) return
 
     val partStr = String(data.copyOfRange(3, data.size), Charsets.UTF_8)
     val slots = chunkBuffers.getOrPut(msgId) { arrayOfNulls(total) }
@@ -993,7 +993,9 @@ class MainActivity : FlutterActivity() {
     if (slots.all { it != null }) {
       val full = slots.joinToString("")
       chunkBuffers.remove(msgId)
-      seenPackets[dedupKey] = now
+      if (!full.contains("\"p\":1")) {
+        seenPackets[dedupKey] = now
+      }
       if (seenPackets.size > 40) {
         val oldest = seenPackets.keys.firstOrNull()
         if (oldest != null) seenPackets.remove(oldest)

@@ -452,6 +452,16 @@ void main() {
     final sos = SosService();
     expect(sos.liveSignalMonitoring, isFalse);
     expect(sos.peerDistanceMeters, isNull);
+
+    final sirenOn = parseVoiceActionCommands('bật còi báo động');
+    expect(sirenOn.single.type, equals(VoiceActionType.sosEnableSiren));
+    final sirenOff = parseVoiceActionCommands('tắt còi');
+    expect(sirenOff.single.type, equals(VoiceActionType.sosDisableSiren));
+    final chatCmd = parseVoiceActionCommands('nhắn tin đang ở bờ suối');
+    expect(chatCmd.single.type, equals(VoiceActionType.sosSendChat));
+    expect(chatCmd.single.argument, equals('đang ở bờ suối'));
+    final exitSos = parseVoiceActionCommands('thoát sos');
+    expect(exitSos.single.type, equals(VoiceActionType.sosExitScreen));
   });
 
   testWidgets('SettingsDialog displays 4 separate Gemini API Key fields', (tester) async {

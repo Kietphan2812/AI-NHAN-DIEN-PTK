@@ -1,25 +1,53 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/sos_service.dart';
 
-Future<void> showSosSheet({
+class SosVoiceState {
+  const SosVoiceState({
+    this.ptkWakeEnabled = false,
+    this.wakeListening = false,
+    this.activeListening = false,
+    this.answering = false,
+    this.speaking = false,
+    this.audioLevel = 0.0,
+    this.question = '',
+    this.answer = '',
+  });
+
+  final bool ptkWakeEnabled;
+  final bool wakeListening;
+  final bool activeListening;
+  final bool answering;
+  final bool speaking;
+  final double audioLevel;
+  final String question;
+  final String answer;
+}
+
+Future<void> openSosPage({
   required BuildContext context,
   required SosService sosService,
   required String serverUrl,
   required Future<SosTriggerReport> Function() onTriggerSos,
   required VoidCallback onBeforeMorseTorch,
+  required ValueListenable<SosVoiceState> voiceState,
+  required VoidCallback onTogglePtkWake,
+  required VoidCallback onToggleMic,
 }) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (ctx) => _SosSheetBody(
-      sosService: sosService,
-      serverUrl: serverUrl,
-      onTriggerSos: onTriggerSos,
-      onBeforeMorseTorch: onBeforeMorseTorch,
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (ctx) => _SosSheetBody(
+        sosService: sosService,
+        serverUrl: serverUrl,
+        onTriggerSos: onTriggerSos,
+        onBeforeMorseTorch: onBeforeMorseTorch,
+        voiceState: voiceState,
+        onTogglePtkWake: onTogglePtkWake,
+        onToggleMic: onToggleMic,
+      ),
     ),
   );
 }
@@ -30,12 +58,18 @@ class _SosSheetBody extends StatefulWidget {
     required this.serverUrl,
     required this.onTriggerSos,
     required this.onBeforeMorseTorch,
+    required this.voiceState,
+    required this.onTogglePtkWake,
+    required this.onToggleMic,
   });
 
   final SosService sosService;
   final String serverUrl;
   final Future<SosTriggerReport> Function() onTriggerSos;
   final VoidCallback onBeforeMorseTorch;
+  final ValueListenable<SosVoiceState> voiceState;
+  final VoidCallback onTogglePtkWake;
+  final VoidCallback onToggleMic;
 
   @override
   State<_SosSheetBody> createState() => _SosSheetBodyState();
@@ -144,75 +178,211 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
   @override
   Widget build(BuildContext context) {
     final sos = widget.sosService;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.9,
-      ),
-      padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
-      decoration: const BoxDecoration(
-        color: Color(0xFF0E131D),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(top: BorderSide(color: Color(0xFFEF4444), width: 1.5)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 42,
-            height: 4,
-            margin: const EdgeInsets.only(bottom: 12),
-            decoration: BoxDecoration(
-              color: Colors.white24,
-              borderRadius: BorderRadius.circular(2),
+    return Scaffold(
+      backgroundColor: const Color(0xFF090E17),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF0E131D),
+        foregroundColor: Colors.white,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+          tooltip: 'Quay lại Camera',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        titleSpacing: 0,
+        title: const Row(
+          children: [
+            Icon(Icons.sos_rounded, color: Color(0xFFEF4444), size: 24),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'SOS Sinh Tồn & Cứu Hộ',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w700,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          Center(
+            child: Container(
+              margin: const EdgeInsets.only(right: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: sos.hasNetwork
+                    ? const Color(0xFF10B981).withValues(alpha: 0.18)
+                    : const Color(0xFFF59E0B).withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                sos.hasNetwork ? 'Có mạng' : 'Offline • Tắt Cam',
+                style: TextStyle(
+                  color: sos.hasNetwork
+                      ? const Color(0xFF34D399)
+                      : const Color(0xFFFBBF24),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ),
-          Row(
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Icon(Icons.sos_rounded, color: Color(0xFFEF4444), size: 28),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'SOS Sinh Tồn & Cứu Hộ 2 Lớp',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+              ValueListenableBuilder<SosVoiceState>(
+                valueListenable: widget.voiceState,
+                builder: (context, vs, _) {
+                  final isWake = vs.ptkWakeEnabled && vs.wakeListening;
+                  final wakeLabel = vs.ptkWakeEnabled
+                      ? (isWake ? 'PTK / Kiệt: Sẵn sàng' : 'Kêu PTK/Kiệt: Bật')
+                      : 'Kêu PTK/Kiệt: Tắt';
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF131B2E),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: vs.activeListening
+                            ? const Color(0xFF10B981)
+                            : (vs.ptkWakeEnabled
+                                ? const Color(0xFF38BDF8).withValues(alpha: 0.5)
+                                : Colors.white12),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: widget.onTogglePtkWake,
+                                borderRadius: BorderRadius.circular(20),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: vs.ptkWakeEnabled
+                                        ? (isWake
+                                            ? const Color(0xFF0284C7)
+                                            : const Color(0xFF0F766E))
+                                        : const Color(0xFF1E293B),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        vs.ptkWakeEnabled
+                                            ? Icons.hearing_rounded
+                                            : Icons.hearing_disabled_rounded,
+                                        color: isWake && vs.audioLevel > 0.04
+                                            ? const Color(0xFF4ADE80)
+                                            : Colors.white,
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          wakeLabel,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            InkWell(
+                              onTap: widget.onToggleMic,
+                              borderRadius: BorderRadius.circular(20),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: vs.activeListening
+                                      ? const Color(0xFFDC2626)
+                                      : const Color(0xFF10B981),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      vs.activeListening
+                                          ? Icons.stop_rounded
+                                          : Icons.mic_rounded,
+                                      color: Colors.white,
+                                      size: 16,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      vs.activeListening ? 'Đang nghe...' : 'Mic AI',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (vs.question.isNotEmpty || vs.answer.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            vs.question.isNotEmpty ? 'Bạn: ${vs.question}' : '',
+                            style: const TextStyle(
+                              color: Color(0xFF7DD3FC),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (vs.answer.isNotEmpty)
+                            Text(
+                              vs.answer,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ] else if (vs.ptkWakeEnabled) ...[
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Gợi ý lệnh: "PTK bật còi", "Kiệt tắt còi", "bật morse", "quét bluetooth", "nhắn tin ...", "thoát sos"',
+                            style: TextStyle(color: Colors.white54, fontSize: 11),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: sos.hasNetwork
-                      ? const Color(0xFF10B981).withValues(alpha: 0.18)
-                      : const Color(0xFFF59E0B).withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  sos.hasNetwork ? 'Có mạng' : 'Mất mạng (Offline)',
-                  style: TextStyle(
-                    color: sos.hasNetwork
-                        ? const Color(0xFF34D399)
-                        : const Color(0xFFFBBF24),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close, color: Colors.white70),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-          Flexible(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_statusBanner != null)
+              if (_statusBanner != null)
                     Container(
                       margin: const EdgeInsets.only(bottom: 10),
                       padding: const EdgeInsets.all(10),
@@ -867,10 +1037,8 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                       );
                     }),
                 ],
-              ),
-            ),
           ),
-        ],
+        ),
       ),
     );
   }

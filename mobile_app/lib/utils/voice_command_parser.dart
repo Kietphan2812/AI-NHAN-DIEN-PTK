@@ -24,16 +24,29 @@ enum VoiceActionType {
   disablePtkWake,
   endVoiceSession,
   triggerSos,
+  sosEnableSiren,
+  sosDisableSiren,
+  sosEnableMorse,
+  sosDisableMorse,
+  sosStopAlarms,
+  sosEnableBluetooth,
+  sosDisableBluetooth,
+  sosScanBluetooth,
+  sosRefreshGps,
+  sosSendChat,
+  sosExitScreen,
 }
 
 class VoiceActionCommand {
   const VoiceActionCommand({
     required this.type,
     required this.confirmSpeech,
+    this.argument = '',
   });
 
   final VoiceActionType type;
   final String confirmSpeech;
+  final String argument;
 }
 
 /// Extracts the spoken command/question after the wake phrase "PTK" or "Kiệt"
@@ -97,16 +110,93 @@ VoiceActionCommand? _parseSingleClause(String input) {
 
   bool hasAny(List<String> phrases) => phrases.any(q.contains);
 
+  final wantsStop = hasAny(['tắt', 'dừng', 'ngừng', 'ngưng', 'đóng', 'ẩn', 'hủy', 'thôi']);
+  final wantsTurnOn = hasAny(['bật', 'mở', 'chạy', 'vào', 'chuyển', 'qua', 'sang', 'đi']);
+
+  if (hasAny(['thoát sos', 'đóng sos', 'mở camera', 'về camera'])) {
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosExitScreen,
+      confirmSpeech: 'Ok, tôi sẽ thoát trang SOS và bật lại camera.',
+    );
+  }
+
   if (RegExp(r'\b(?:s\s*o\s*s|sos)\b', caseSensitive: false).hasMatch(q) ||
-      hasAny(['cứu tôi', 'cấp cứu', 'cứu hộ', 'báo động khẩn'])) {
+      hasAny(['cứu tôi', 'cấp cứu', 'cứu hộ', 'báo động khẩn', 'kích hoạt sos', 'gửi sos'])) {
     return const VoiceActionCommand(
       type: VoiceActionType.triggerSos,
       confirmSpeech: 'Khẩn cấp! Đang kích hoạt SOS cứu hộ 2 lớp ngay lập tức.',
     );
   }
 
-  final wantsStop = hasAny(['tắt', 'dừng', 'ngừng', 'ngưng', 'đóng', 'ẩn', 'hủy', 'thôi']);
-  final wantsTurnOn = hasAny(['bật', 'mở', 'chạy', 'vào', 'chuyển', 'qua', 'sang', 'đi']);
+  // SOS screen voice controls
+  if (hasAny(['tắt báo động', 'tắt tất cả', 'dừng báo động', 'tắt còi và đèn'])) {
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosStopAlarms,
+      confirmSpeech: 'Ok, tôi sẽ tắt còi và đèn Morse ngay.',
+    );
+  }
+  if (hasAny(['còi hú', 'còi báo động', 'hú còi', 'bật còi', 'tắt còi', 'dừng còi'])) {
+    if (wantsStop) {
+      return const VoiceActionCommand(
+        type: VoiceActionType.sosDisableSiren,
+        confirmSpeech: 'Ok, tôi sẽ tắt còi báo động ngay.',
+      );
+    }
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosEnableSiren,
+      confirmSpeech: 'Ok, tôi sẽ bật còi báo động ngay.',
+    );
+  }
+  if (hasAny(['đèn morse', 'mã morse', 'morse', 'nháy đèn', 'chớp đèn'])) {
+    if (wantsStop) {
+      return const VoiceActionCommand(
+        type: VoiceActionType.sosDisableMorse,
+        confirmSpeech: 'Ok, tôi sẽ tắt đèn Morse ngay.',
+      );
+    }
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosEnableMorse,
+      confirmSpeech: 'Ok, tôi sẽ bật đèn Morse cầu cứu ngay.',
+    );
+  }
+  if (hasAny(['quét bluetooth', 'tìm bluetooth', 'dò bluetooth', 'đo khoảng cách', 'đo lại'])) {
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosScanBluetooth,
+      confirmSpeech: 'Ok, tôi sẽ quét thiết bị Bluetooth xung quanh ngay.',
+    );
+  }
+  if (hasAny(['bluetooth', 'blutut', 'bluetooth mesh'])) {
+    if (wantsStop) {
+      return const VoiceActionCommand(
+        type: VoiceActionType.sosDisableBluetooth,
+        confirmSpeech: 'Ok, tôi sẽ tắt Bluetooth Mesh ngay.',
+      );
+    }
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosEnableBluetooth,
+      confirmSpeech: 'Ok, tôi sẽ bật Bluetooth Mesh ngay.',
+    );
+  }
+  if (hasAny(['cập nhật gps', 'cập nhật vị trí', 'lấy gps', 'tọa độ', 'vị trí của tôi'])) {
+    return const VoiceActionCommand(
+      type: VoiceActionType.sosRefreshGps,
+      confirmSpeech: 'Ok, tôi đang cập nhật vị trí GPS và khoảng cách cho bạn.',
+    );
+  }
+  final chatMatch = RegExp(
+    r'^(?:gửi\s+tin\s*(?:nhắn)?|nhắn\s+tin|nhắn\s+bluetooth|báo\s+đồng\s+đội)\s+(.+)$',
+    caseSensitive: false,
+  ).firstMatch(input.trim());
+  if (chatMatch != null) {
+    final msgText = chatMatch.group(1)?.trim() ?? '';
+    if (msgText.isNotEmpty) {
+      return VoiceActionCommand(
+        type: VoiceActionType.sosSendChat,
+        confirmSpeech: 'Ok, tôi sẽ gửi tin nhắn Bluetooth: $msgText',
+        argument: msgText,
+      );
+    }
+  }
 
   // 1. PTK wake mode toggles
   if (hasAny(['chế độ ptk', 'gọi ptk', 'kêu ptk', 'chờ ptk'])) {

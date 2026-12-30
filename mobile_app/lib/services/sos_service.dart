@@ -697,7 +697,7 @@ class SosService extends ChangeNotifier {
 
   void _startBlePingTimer() {
     _blePingTimer?.cancel();
-    _blePingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    _blePingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_bleMeshActive) return;
       final ping = jsonEncode(<String, dynamic>{
         'n': _config.senderName.length > 14
@@ -1017,7 +1017,7 @@ class SosService extends ChangeNotifier {
     if (rssi != null && isRssiEstimate) {
       final prev = _peerSignalRssi;
       _peerSignalRssi = (prev != null && (rssi - prev).abs() <= 25)
-          ? (0.45 * prev + 0.55 * rssi).round()
+          ? (0.25 * prev + 0.75 * rssi).round()
           : rssi;
     } else if (rssi != null && _peerSignalRssi == null) {
       _peerSignalRssi = rssi;
