@@ -1,8 +1,8 @@
 {
-  "versionCode": 18,
-  "versionName": "1.0.17",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.17/app-release.apk",
-  "releaseNotes": "Thêm nút Quét Bluetooth & Kết nối thiết bị Bluetooth xung quanh (Bluetooth Classic RFCOMM + BLE Mesh) để nhắn tin 2 chiều Điện thoại <-> Máy tính / Điện thoại <-> Điện thoại, cùng bản sửa Gemini không bị rớt sang Groq.",
+  "versionCode": 19,
+  "versionName": "1.0.18",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.18/app-release.apk",
+  "releaseNotes": "Hiển thị số mét khoảng cách giữa 2 máy và thanh cường độ sóng % giảm dần theo khoảng cách (cập nhật liên tục qua BLE Mesh + GPS hoặc bấm Đo lại).",
   "forceUpdate": false,
   "features": {
     "natureMode": {
