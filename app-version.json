@@ -1,8 +1,8 @@
 {
-  "versionCode": 25,
-  "versionName": "1.0.24",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.24/app-release.apk",
-  "releaseNotes": "Sửa lỗi bấm nút Kêu PTK/Kiệt bị đơ, lag hoặc văng app (chuyển Sherpa-ONNX sang Isolate nền + khóa chống bấm trùng) và nâng cấp thu mic gọi thoại qua Windows WASAPI trên app PC.",
+  "versionCode": 26,
+  "versionName": "1.0.25",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.25/app-release.apk",
+  "releaseNotes": "Phát loa ngoài Android to rõ khi gọi Bluetooth / Bộ đàm (USAGE_MEDIA), khuếch đại mic WASAPI 2.8x trên PC và giữ đầy đủ tính năng bản trước.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
