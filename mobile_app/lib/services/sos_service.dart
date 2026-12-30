@@ -136,6 +136,7 @@ class BleMeshMessage {
     this.lat,
     this.lng,
     this.rssi,
+    this.imageBytes,
     this.relayed = false,
   });
 
@@ -147,8 +148,11 @@ class BleMeshMessage {
   final double? lat;
   final double? lng;
   final int? rssi;
+  final Uint8List? imageBytes;
   bool relayed;
 }
+
+enum BtCallState { idle, outgoing, ringing, inCall }
 
 class PendingSosAlert {
   const PendingSosAlert({
@@ -328,6 +332,23 @@ class SosService extends ChangeNotifier {
   bool _liveSignalMonitoring = false;
   bool get liveSignalMonitoring => _liveSignalMonitoring;
 
+  BtCallState _btCallState = BtCallState.idle;
+  BtCallState get btCallState => _btCallState;
+
+  String? _btCallPeerName;
+  String? get btCallPeerName => _btCallPeerName;
+
+  bool _pttSpeaking = false;
+  bool get pttSpeaking => _pttSpeaking;
+
+  bool _sendingPhoto = false;
+  bool get sendingPhoto => _sendingPhoto;
+
+  Future<void> Function()? onBeforeBtMicStart;
+  VoidCallback? onAfterBtMicStop;
+
+  final Map<String, List<String?>> _incomingImgChunks = {};
+  final Map<String, int> _incomingImgTotal = {};
   final Set<String> _seenBlePackets = {};
   StreamSubscription<dynamic>? _bleSubscription;
   Timer? _flushTimer;
@@ -787,6 +808,164 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  Future<bool> sendBlePhoto(Uint8List jpegBytes) async {
+    if (jpegBytes.isEmpty) return false;
+    if (_connectedDeviceName == null) return false;
+    _sendingPhoto = true;
+    notifyListeners();
+    try {
+      const chunkBytes = 5400; // ~7.2 KB base64 per line
+      final total = (jpegBytes.length + chunkBytes - 1) ~/ chunkBytes;
+      final imgId = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+      final sender = _config.senderName.length > 16
+          ? _config.senderName.substring(0, 16)
+          : _config.senderName;
+
+      for (var idx = 0; idx < total; idx++) {
+        final start = idx * chunkBytes;
+        final end = math.min(jpegBytes.length, start + chunkBytes);
+        final chunkB64 = base64Encode(jpegBytes.sublist(start, end));
+        final pkt = jsonEncode(<String, dynamic>{
+          'n': sender,
+          'tp': 'img',
+          'id': imgId,
+          'idx': idx,
+          'tot': total,
+          if (idx == 0 && _lastLat != null)
+            'la': double.parse(_lastLat!.toStringAsFixed(5)),
+          if (idx == 0 && _lastLng != null)
+            'ln': double.parse(_lastLng!.toStringAsFixed(5)),
+          'd': chunkB64,
+        });
+        final ok =
+            await _channel.invokeMethod<bool>('sendBluetoothRaw', {'payload': pkt});
+        if (ok != true) return false;
+        if (idx + 1 < total) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      }
+
+      _bleMessages.insert(
+        0,
+        BleMeshMessage(
+          sender: _config.senderName,
+          text: 'Ảnh (${(jpegBytes.length / 1024).round()} KB)',
+          isSos: false,
+          isMine: true,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          lat: _lastLat,
+          lng: _lastLng,
+          imageBytes: jpegBytes,
+        ),
+      );
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('Send BT photo error: $e');
+      return false;
+    } finally {
+      _sendingPhoto = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> startBtVoiceCall() async {
+    if (_connectedDeviceName == null) return false;
+    await requestPermissions();
+    final pkt = jsonEncode(<String, dynamic>{
+      'n': _config.senderName,
+      'tp': 'call_req',
+    });
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('sendBluetoothRaw', {'payload': pkt});
+      if (ok == true) {
+        _btCallState = BtCallState.outgoing;
+        _btCallPeerName = _connectedDeviceName;
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<bool> acceptBtVoiceCall() async {
+    await requestPermissions();
+    if (onBeforeBtMicStart != null) {
+      await onBeforeBtMicStart!.call();
+    }
+    final pkt = jsonEncode(<String, dynamic>{
+      'n': _config.senderName,
+      'tp': 'call_acc',
+    });
+    try {
+      await _channel.invokeMethod<bool>('sendBluetoothRaw', {'payload': pkt});
+      final started = await _channel.invokeMethod<bool>('startBtVoiceCapture', {
+        'sender': _config.senderName,
+      });
+      if (started == true) {
+        _btCallState = BtCallState.inCall;
+        _btCallPeerName ??= _connectedDeviceName ?? 'Bluetooth';
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    onAfterBtMicStop?.call();
+    return false;
+  }
+
+  Future<void> endBtVoiceCall({bool notifyPeer = true}) async {
+    if (notifyPeer && _connectedDeviceName != null) {
+      final pkt = jsonEncode(<String, dynamic>{
+        'n': _config.senderName,
+        'tp': 'call_end',
+      });
+      try {
+        await _channel.invokeMethod<bool>('sendBluetoothRaw', {'payload': pkt});
+      } catch (_) {}
+    }
+    try {
+      await _channel.invokeMethod('stopBtVoiceCapture');
+      await _channel.invokeMethod('stopBtAudioPlayer');
+    } catch (_) {}
+    _btCallState = BtCallState.idle;
+    _btCallPeerName = null;
+    _pttSpeaking = false;
+    notifyListeners();
+    onAfterBtMicStop?.call();
+  }
+
+  Future<bool> startPttSpeak() async {
+    if (_connectedDeviceName == null || _pttSpeaking) return false;
+    await requestPermissions();
+    if (onBeforeBtMicStart != null) {
+      await onBeforeBtMicStart!.call();
+    }
+    try {
+      final ok = await _channel.invokeMethod<bool>('startBtVoiceCapture', {
+        'sender': _config.senderName,
+      });
+      _pttSpeaking = ok == true;
+      notifyListeners();
+      return _pttSpeaking;
+    } catch (_) {
+      onAfterBtMicStop?.call();
+      return false;
+    }
+  }
+
+  Future<void> stopPttSpeak() async {
+    if (!_pttSpeaking) return;
+    _pttSpeaking = false;
+    if (_btCallState != BtCallState.inCall) {
+      try {
+        await _channel.invokeMethod('stopBtVoiceCapture');
+      } catch (_) {}
+      onAfterBtMicStop?.call();
+    }
+    notifyListeners();
+  }
+
   Future<bool> relayBleSosToServer(
     BleMeshMessage msg,
     String serverUrl,
@@ -931,6 +1110,10 @@ class SosService extends ChangeNotifier {
     if (kind == 'bt_disconnected') {
       _connectedDeviceName = null;
       _connectedDeviceAddress = null;
+      _btCallState = BtCallState.idle;
+      _btCallPeerName = null;
+      _pttSpeaking = false;
+      onAfterBtMicStop?.call();
       notifyListeners();
       return;
     }
@@ -950,6 +1133,77 @@ class SosService extends ChangeNotifier {
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final sender = (data['n'] ?? 'Đồng đội').toString();
+      final tp = (data['tp'] ?? '').toString();
+
+      if (tp == 'call_req') {
+        _btCallState = BtCallState.ringing;
+        _btCallPeerName = sender;
+        notifyListeners();
+        return;
+      }
+      if (tp == 'call_acc') {
+        unawaited(() async {
+          if (onBeforeBtMicStart != null) {
+            await onBeforeBtMicStart!.call();
+          }
+          final started = await _channel.invokeMethod<bool>('startBtVoiceCapture', {
+            'sender': _config.senderName,
+          });
+          _btCallState = started == true ? BtCallState.inCall : BtCallState.idle;
+          _btCallPeerName = sender;
+          notifyListeners();
+        }());
+        return;
+      }
+      if (tp == 'call_end') {
+        unawaited(endBtVoiceCall(notifyPeer: false));
+        return;
+      }
+      if (tp == 'img') {
+        final imgId = (data['id'] ?? '').toString();
+        final idx = (data['idx'] as num?)?.toInt() ?? -1;
+        final tot = (data['tot'] as num?)?.toInt() ?? 0;
+        final chunk = (data['d'] ?? '').toString();
+        if (imgId.isEmpty || idx < 0 || tot <= 0 || idx >= tot || chunk.isEmpty) {
+          return;
+        }
+        final slots = _incomingImgChunks.putIfAbsent(
+          imgId,
+          () => List<String?>.filled(tot, null),
+        );
+        _incomingImgTotal[imgId] = tot;
+        if (slots.length == tot) {
+          slots[idx] = chunk;
+          if (!slots.contains(null)) {
+            _incomingImgChunks.remove(imgId);
+            _incomingImgTotal.remove(imgId);
+            final allBytes = <int>[];
+            for (final part in slots) {
+              allBytes.addAll(base64Decode(part!));
+            }
+            final bytes = Uint8List.fromList(allBytes);
+            final lat = (data['la'] as num?)?.toDouble();
+            final lng = (data['ln'] as num?)?.toDouble();
+            _bleMessages.insert(
+              0,
+              BleMeshMessage(
+                sender: sender,
+                text: 'Đã gửi ảnh (${(bytes.length / 1024).round()} KB)',
+                isSos: false,
+                isMine: false,
+                timestampMs: DateTime.now().millisecondsSinceEpoch,
+                lat: lat,
+                lng: lng,
+                rssi: rssi,
+                imageBytes: bytes,
+              ),
+            );
+            notifyListeners();
+          }
+        }
+        return;
+      }
+
       final isPing = data['p'] == 1;
       final isSos = data['s'] == 1;
       final lat = (data['la'] as num?)?.toDouble();

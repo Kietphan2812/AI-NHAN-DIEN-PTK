@@ -29,7 +29,9 @@ import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -38,12 +40,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.telephony.SmsManager
+import android.util.Base64
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -88,6 +92,11 @@ class MainActivity : FlutterActivity() {
   private var liveMonitorReceiver: BroadcastReceiver? = null
   private var liveMonitorPending: Runnable? = null
   private var lastRfcommWriteAtMs = 0L
+
+  @Volatile private var btVoiceCaptureRunning = false
+  private var btVoiceCaptureThread: Thread? = null
+  private var btVoicePlayer: AudioTrack? = null
+  private val btVoicePlayerLock = Any()
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
@@ -189,6 +198,22 @@ class MainActivity : FlutterActivity() {
             stopLiveSignalMonitor()
             result.success(true)
           }
+          "startBtVoiceCapture" -> {
+            val sender = call.argument<String>("sender")?.trim() ?: "Điện thoại"
+            result.success(startBtVoiceCapture(sender))
+          }
+          "stopBtVoiceCapture" -> {
+            stopBtVoiceCapture()
+            result.success(true)
+          }
+          "stopBtAudioPlayer" -> {
+            stopBtAudioPlayer()
+            result.success(true)
+          }
+          "sendBluetoothRaw" -> {
+            val payload = call.argument<String>("payload") ?: ""
+            result.success(sendRfcommLine(payload))
+          }
           else -> result.notImplemented()
         }
       }
@@ -200,6 +225,7 @@ class MainActivity : FlutterActivity() {
       Manifest.permission.ACCESS_COARSE_LOCATION,
       Manifest.permission.SEND_SMS,
       Manifest.permission.CALL_PHONE,
+      Manifest.permission.RECORD_AUDIO,
     )
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       perms.add(Manifest.permission.BLUETOOTH_SCAN)
@@ -632,6 +658,19 @@ class MainActivity : FlutterActivity() {
           val line = reader.readLine() ?: break
           val trimmed = line.trim()
           if (trimmed.isNotEmpty()) {
+            if (trimmed.contains("\"tp\":\"aud\"") || trimmed.contains("\"tp\": \"aud\"")) {
+              try {
+                val obj = JSONObject(trimmed)
+                if (obj.optString("tp") == "aud") {
+                  val b64 = obj.optString("d", "")
+                  if (b64.isNotEmpty()) {
+                    val pcm = Base64.decode(b64, Base64.DEFAULT)
+                    playBtVoiceFrame(pcm)
+                  }
+                  continue
+                }
+              } catch (_: Exception) {}
+            }
             emitSosEvent(
               hashMapOf(
                 "event" to "bt_msg",
@@ -671,6 +710,8 @@ class MainActivity : FlutterActivity() {
   private fun disconnectRfcommPeer() {
     val hadPeer = rfcommPeerSocket != null
     stopLiveSignalMonitor()
+    stopBtVoiceCapture()
+    stopBtAudioPlayer()
     try { rfcommWriter?.close() } catch (_: Exception) {}
     try { rfcommPeerSocket?.close() } catch (_: Exception) {}
     rfcommWriter = null
@@ -835,6 +876,10 @@ class MainActivity : FlutterActivity() {
     liveMonitorPending?.let { mainHandler.removeCallbacks(it) }
     val r = Runnable {
       if (!liveMonitorRunning || !adapter.isEnabled) return@Runnable
+      if (btVoiceCaptureRunning) {
+        scheduleNextLiveSignalProbe(adapter, 2500L)
+        return@Runnable
+      }
       val sinceWrite = System.currentTimeMillis() - lastRfcommWriteAtMs
       if (sinceWrite < 800L) {
         scheduleNextLiveSignalProbe(adapter, 900L - sinceWrite)
@@ -1013,9 +1058,130 @@ class MainActivity : FlutterActivity() {
   }
 
   @SuppressLint("MissingPermission")
+  private fun startBtVoiceCapture(senderName: String): Boolean {
+    if (btVoiceCaptureRunning) return true
+    if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return false
+    if (rfcommPeerSocket?.isConnected != true) return false
+
+    val sampleRate = 8000
+    val minBuf = AudioRecord.getMinBufferSize(
+      sampleRate,
+      AudioFormat.CHANNEL_IN_MONO,
+      AudioFormat.ENCODING_PCM_16BIT,
+    ).coerceAtLeast(3200)
+
+    val rec = try {
+      AudioRecord(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        sampleRate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        minBuf * 2,
+      )
+    } catch (_: Exception) {
+      try {
+        AudioRecord(
+          MediaRecorder.AudioSource.MIC,
+          sampleRate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          minBuf * 2,
+        )
+      } catch (_: Exception) {
+        null
+      }
+    } ?: return false
+
+    if (rec.state != AudioRecord.STATE_INITIALIZED) {
+      try { rec.release() } catch (_: Exception) {}
+      return false
+    }
+
+    btVoiceCaptureRunning = true
+    val safeSender = senderName.replace("\"", "").take(16)
+    btVoiceCaptureThread = thread(isDaemon = true, name = "BtVoiceCapture") {
+      val frameBuf = ByteArray(1600) // 100ms @ 8kHz mono PCM16
+      try {
+        rec.startRecording()
+        while (btVoiceCaptureRunning && rfcommPeerSocket?.isConnected == true) {
+          val n = rec.read(frameBuf, 0, frameBuf.size)
+          if (n > 0) {
+            val b64 = Base64.encodeToString(frameBuf, 0, n, Base64.NO_WRAP)
+            val pkt = JSONObject().apply {
+              put("n", safeSender)
+              put("tp", "aud")
+              put("d", b64)
+            }.toString()
+            if (!sendRfcommLine(pkt)) break
+          }
+        }
+      } catch (_: Exception) {
+      } finally {
+        btVoiceCaptureRunning = false
+        try { rec.stop() } catch (_: Exception) {}
+        try { rec.release() } catch (_: Exception) {}
+      }
+    }
+    return true
+  }
+
+  private fun stopBtVoiceCapture() {
+    btVoiceCaptureRunning = false
+    try { btVoiceCaptureThread?.join(250) } catch (_: Exception) {}
+    btVoiceCaptureThread = null
+  }
+
+  private fun playBtVoiceFrame(pcm: ByteArray) {
+    if (pcm.isEmpty()) return
+    synchronized(btVoicePlayerLock) {
+      var player = btVoicePlayer
+      if (player == null || player.state != AudioTrack.STATE_INITIALIZED) {
+        val sampleRate = 8000
+        val minBuf = AudioTrack.getMinBufferSize(
+          sampleRate,
+          AudioFormat.CHANNEL_OUT_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(3200)
+        player = AudioTrack.Builder()
+          .setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+              .build()
+          )
+          .setAudioFormat(
+            AudioFormat.Builder()
+              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+              .setSampleRate(sampleRate)
+              .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+              .build()
+          )
+          .setBufferSizeInBytes(minBuf * 2)
+          .setTransferMode(AudioTrack.MODE_STREAM)
+          .build()
+        player.play()
+        btVoicePlayer = player
+      }
+      try {
+        player.write(pcm, 0, pcm.size)
+      } catch (_: Exception) {}
+    }
+  }
+
+  private fun stopBtAudioPlayer() {
+    synchronized(btVoicePlayerLock) {
+      try { btVoicePlayer?.stop() } catch (_: Exception) {}
+      try { btVoicePlayer?.release() } catch (_: Exception) {}
+      btVoicePlayer = null
+    }
+  }
+
+  @SuppressLint("MissingPermission")
   private fun stopBluetoothMesh() {
     meshActive = false
     rfcommServerRunning = false
+    stopBtVoiceCapture()
+    stopBtAudioPlayer()
     stopLiveSignalMonitor()
     stopBluetoothDiscovery()
     disconnectRfcommPeer()

@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/sos_service.dart';
+import '../utils/image_utils.dart';
 
 class SosVoiceState {
   const SosVoiceState({
@@ -77,6 +79,7 @@ class _SosSheetBody extends StatefulWidget {
 
 class _SosSheetBodyState extends State<_SosSheetBody> {
   final _bleInputCtrl = TextEditingController();
+  final _picker = ImagePicker();
   late final TextEditingController _nameCtrl;
   late final TextEditingController _phonesCtrl;
   late final TextEditingController _emailsCtrl;
@@ -114,6 +117,62 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     _emailsCtrl.dispose();
     _msgCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickAndSendBtPhoto(ImageSource source) async {
+    final sos = widget.sosService;
+    if (sos.connectedDeviceName == null) {
+      setState(() {
+        _statusBanner = 'Hãy kết nối Bluetooth với máy kia trước khi gửi ảnh.';
+      });
+      return;
+    }
+    try {
+      final picked = await _picker.pickImage(source: source);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final encoded = await compressAndEncodeImage(bytes, maxDim: 640, quality: 62);
+      final ok = await sos.sendBlePhoto(encoded.jpegBytes);
+      if (!mounted) return;
+      setState(() {
+        _statusBanner = ok
+            ? 'Đã gửi ảnh (${(encoded.jpegBytes.length / 1024).round()} KB) qua Bluetooth!'
+            : 'Chưa gửi được ảnh — kiểm tra lại kết nối Bluetooth.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _statusBanner = 'Lỗi chọn/gửi ảnh: $e');
+    }
+  }
+
+  void _showPhotoSourcePicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF131B2E),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF38BDF8)),
+              title: const Text('Chọn ảnh từ Thư viện', style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(_pickAndSendBtPhoto(ImageSource.gallery));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF10B981)),
+              title: const Text('Chụp ảnh nhanh để gửi', style: TextStyle(color: Colors.white)),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(_pickAndSendBtPhoto(ImageSource.camera));
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _saveContacts() async {
@@ -893,7 +952,194 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                         ],
                       ),
                     ),
+                  if (sos.btCallState != BtCallState.idle) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: sos.btCallState == BtCallState.ringing
+                            ? const Color(0xFF065F46)
+                            : const Color(0xFF1E3A8A),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: sos.btCallState == BtCallState.ringing
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFF60A5FA),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            sos.btCallState == BtCallState.inCall
+                                ? Icons.phone_in_talk_rounded
+                                : Icons.ring_volume_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              sos.btCallState == BtCallState.ringing
+                                  ? '${sos.btCallPeerName ?? "Đồng đội"} đang gọi Bluetooth...'
+                                  : (sos.btCallState == BtCallState.outgoing
+                                      ? 'Đang đổ chuông tới ${sos.btCallPeerName ?? "máy kia"}...'
+                                      : 'Đang gọi thoại Bluetooth với ${sos.btCallPeerName ?? "đồng đội"}'),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (sos.btCallState == BtCallState.ringing) ...[
+                            ElevatedButton(
+                              onPressed: () => unawaited(sos.acceptBtVoiceCall()),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF10B981),
+                                foregroundColor: Colors.black,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                minimumSize: const Size(0, 30),
+                              ),
+                              child: const Text('Nghe', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          ElevatedButton(
+                            onPressed: () => unawaited(sos.endBtVoiceCall()),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFEF4444),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(0, 30),
+                            ),
+                            child: Text(
+                              sos.btCallState == BtCallState.ringing ? 'Từ chối' : 'Kết thúc',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: sos.connectedDeviceName == null
+                              ? null
+                              : () {
+                                  if (sos.btCallState == BtCallState.idle) {
+                                    unawaited(sos.startBtVoiceCall());
+                                  } else {
+                                    unawaited(sos.endBtVoiceCall());
+                                  }
+                                },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: sos.btCallState == BtCallState.idle
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFFFCA5A5),
+                            side: BorderSide(
+                              color: sos.connectedDeviceName == null
+                                  ? Colors.white12
+                                  : (sos.btCallState == BtCallState.idle
+                                      ? const Color(0xFF10B981)
+                                      : const Color(0xFFEF4444)),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                          ),
+                          icon: Icon(
+                            sos.btCallState == BtCallState.idle
+                                ? Icons.call_rounded
+                                : Icons.call_end_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            sos.btCallState == BtCallState.idle ? 'Gọi BT' : 'Tắt gọi',
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: GestureDetector(
+                          onLongPressStart: sos.connectedDeviceName == null
+                              ? null
+                              : (_) => unawaited(sos.startPttSpeak()),
+                          onLongPressEnd: (_) => unawaited(sos.stopPttSpeak()),
+                          onLongPressCancel: () => unawaited(sos.stopPttSpeak()),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 9),
+                            decoration: BoxDecoration(
+                              color: sos.pttSpeaking
+                                  ? const Color(0xFFDC2626)
+                                  : const Color(0xFF172030),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: sos.connectedDeviceName == null
+                                    ? Colors.white12
+                                    : (sos.pttSpeaking
+                                        ? const Color(0xFFFCA5A5)
+                                        : const Color(0xFF38BDF8)),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.settings_voice_rounded,
+                                  size: 15,
+                                  color: sos.connectedDeviceName == null
+                                      ? Colors.white30
+                                      : Colors.white,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  sos.pttSpeaking ? 'Đang nói...' : 'Giữ để nói',
+                                  style: TextStyle(
+                                    color: sos.connectedDeviceName == null
+                                        ? Colors.white30
+                                        : Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: (sos.connectedDeviceName == null || sos.sendingPhoto)
+                              ? null
+                              : _showPhotoSourcePicker,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF7DD3FC),
+                            side: BorderSide(
+                              color: sos.connectedDeviceName == null
+                                  ? Colors.white12
+                                  : const Color(0xFF0284C7),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                          ),
+                          icon: sos.sendingPhoto
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.image_rounded, size: 16),
+                          label: Text(
+                            sos.sendingPhoto ? 'Đang gửi' : 'Gửi ảnh',
+                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
@@ -1017,6 +1263,44 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                   ),
                               ],
                             ),
+                            if (m.imageBytes != null) ...[
+                              const SizedBox(height: 6),
+                              GestureDetector(
+                                onTap: () {
+                                  showDialog<void>(
+                                    context: context,
+                                    builder: (ctx) => Dialog(
+                                      backgroundColor: Colors.black,
+                                      insetPadding: const EdgeInsets.all(12),
+                                      child: Stack(
+                                        children: [
+                                          InteractiveViewer(
+                                            child: Image.memory(m.imageBytes!),
+                                          ),
+                                          Positioned(
+                                            top: 6,
+                                            right: 6,
+                                            child: IconButton(
+                                              icon: const Icon(Icons.close, color: Colors.white),
+                                              onPressed: () => Navigator.of(ctx).pop(),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Image.memory(
+                                    m.imageBytes!,
+                                    height: 170,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                            ],
                             Text(
                               m.text,
                               style: const TextStyle(

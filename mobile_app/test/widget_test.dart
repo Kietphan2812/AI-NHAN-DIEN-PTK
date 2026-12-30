@@ -462,6 +462,8 @@ void main() {
     expect(chatCmd.single.argument, equals('đang ở bờ suối'));
     final exitSos = parseVoiceActionCommands('thoát sos');
     expect(exitSos.single.type, equals(VoiceActionType.sosExitScreen));
+    expect(sos.btCallState, equals(BtCallState.idle));
+    expect(sos.pttSpeaking, isFalse);
   });
 
   testWidgets('SettingsDialog displays 4 separate Gemini API Key fields', (tester) async {

@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -9,12 +13,17 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Rfcomm;
 using Windows.Devices.Enumeration;
 using Windows.Foundation;
 using Windows.Networking.Sockets;
 using Windows.Storage.Streams;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Image = System.Windows.Controls.Image;
 
 namespace AiOmniSosPc
 {
@@ -26,6 +35,258 @@ namespace AiOmniSosPc
         public string DisplayLabel
         {
             get { return Name + (Paired ? "  [Đã ghép]" : "  [Chưa ghép]"); }
+        }
+    }
+
+    public class WinMmVoiceEngine : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEFORMATEX
+        {
+            public ushort wFormatTag;
+            public ushort nChannels;
+            public uint nSamplesPerSec;
+            public uint nAvgBytesPerSec;
+            public ushort nBlockAlign;
+            public ushort wBitsPerSample;
+            public ushort cbSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEHDR
+        {
+            public IntPtr lpData;
+            public uint dwBufferLength;
+            public uint dwBytesRecorded;
+            public IntPtr dwUser;
+            public uint dwFlags;
+            public uint dwLoops;
+            public IntPtr lpNext;
+            public IntPtr reserved;
+        }
+
+        private delegate void WaveInProc(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2);
+
+        private const int CALLBACK_FUNCTION = 0x00030000;
+        private const int WIM_DATA = 0x03C0;
+        private const uint WHDR_DONE = 0x00000001;
+
+        [DllImport("winmm.dll")]
+        private static extern int waveOutOpen(out IntPtr phwo, int uDeviceID, ref WAVEFORMATEX lpFormat, IntPtr dwCallback, IntPtr dwInstance, int fdwOpen);
+        [DllImport("winmm.dll")]
+        private static extern int waveOutPrepareHeader(IntPtr hwo, IntPtr lpWaveOutHdr, int uSize);
+        [DllImport("winmm.dll")]
+        private static extern int waveOutUnprepareHeader(IntPtr hwo, IntPtr lpWaveOutHdr, int uSize);
+        [DllImport("winmm.dll")]
+        private static extern int waveOutWrite(IntPtr hwo, IntPtr lpWaveOutHdr, int uSize);
+        [DllImport("winmm.dll")]
+        private static extern int waveOutReset(IntPtr hwo);
+        [DllImport("winmm.dll")]
+        private static extern int waveOutClose(IntPtr hwo);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInOpen(out IntPtr phwi, int uDeviceID, ref WAVEFORMATEX lpFormat, WaveInProc dwCallback, IntPtr dwInstance, int fdwOpen);
+        [DllImport("winmm.dll")]
+        private static extern int waveInPrepareHeader(IntPtr hwi, IntPtr lpWaveInHdr, int uSize);
+        [DllImport("winmm.dll")]
+        private static extern int waveInUnprepareHeader(IntPtr hwi, IntPtr lpWaveInHdr, int uSize);
+        [DllImport("winmm.dll")]
+        private static extern int waveInAddBuffer(IntPtr hwi, IntPtr lpWaveInHdr, int uSize);
+        [DllImport("winmm.dll")]
+        private static extern int waveInStart(IntPtr hwi);
+        [DllImport("winmm.dll")]
+        private static extern int waveInStop(IntPtr hwi);
+        [DllImport("winmm.dll")]
+        private static extern int waveInReset(IntPtr hwi);
+        [DllImport("winmm.dll")]
+        private static extern int waveInClose(IntPtr hwi);
+
+        private IntPtr _hWaveOut = IntPtr.Zero;
+        private readonly object _outLock = new object();
+        private readonly List<IntPtr> _activeOutHdrs = new List<IntPtr>();
+
+        private IntPtr _hWaveIn = IntPtr.Zero;
+        private WaveInProc _waveInDelegate;
+        private readonly List<IntPtr> _inHdrs = new List<IntPtr>();
+        private readonly List<GCHandle> _inPins = new List<GCHandle>();
+        private volatile bool _capturing = false;
+        private Action<byte[]> _onCapturedFrame;
+
+        private static WAVEFORMATEX Create8kMonoFormat()
+        {
+            return new WAVEFORMATEX
+            {
+                wFormatTag = 1,
+                nChannels = 1,
+                nSamplesPerSec = 8000,
+                wBitsPerSample = 16,
+                nBlockAlign = 2,
+                nAvgBytesPerSec = 16000,
+                cbSize = 0
+            };
+        }
+
+        public void PlayPcm(byte[] pcm)
+        {
+            if (pcm == null || pcm.Length == 0) return;
+            lock (_outLock)
+            {
+                if (_hWaveOut == IntPtr.Zero)
+                {
+                    WAVEFORMATEX fmt = Create8kMonoFormat();
+                    int res = waveOutOpen(out _hWaveOut, -1, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
+                    if (res != 0)
+                    {
+                        _hWaveOut = IntPtr.Zero;
+                        return;
+                    }
+                }
+                CleanupFinishedOutHeaders();
+
+                IntPtr bufPtr = Marshal.AllocHGlobal(pcm.Length);
+                Marshal.Copy(pcm, 0, bufPtr, pcm.Length);
+                var hdr = new WAVEHDR
+                {
+                    lpData = bufPtr,
+                    dwBufferLength = (uint)pcm.Length,
+                    dwFlags = 0
+                };
+                IntPtr hdrPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
+                Marshal.StructureToPtr(hdr, hdrPtr, false);
+
+                if (waveOutPrepareHeader(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR))) == 0)
+                {
+                    waveOutWrite(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
+                    _activeOutHdrs.Add(hdrPtr);
+                }
+                else
+                {
+                    Marshal.FreeHGlobal(bufPtr);
+                    Marshal.FreeHGlobal(hdrPtr);
+                }
+            }
+        }
+
+        private void CleanupFinishedOutHeaders()
+        {
+            for (int i = _activeOutHdrs.Count - 1; i >= 0; i--)
+            {
+                IntPtr hdrPtr = _activeOutHdrs[i];
+                var hdr = (WAVEHDR)Marshal.PtrToStructure(hdrPtr, typeof(WAVEHDR));
+                if ((hdr.dwFlags & WHDR_DONE) != 0)
+                {
+                    waveOutUnprepareHeader(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
+                    if (hdr.lpData != IntPtr.Zero) Marshal.FreeHGlobal(hdr.lpData);
+                    Marshal.FreeHGlobal(hdrPtr);
+                    _activeOutHdrs.RemoveAt(i);
+                }
+            }
+        }
+
+        public void StopPlayback()
+        {
+            lock (_outLock)
+            {
+                if (_hWaveOut != IntPtr.Zero)
+                {
+                    try { waveOutReset(_hWaveOut); } catch { }
+                    CleanupFinishedOutHeaders();
+                    foreach (IntPtr hdrPtr in _activeOutHdrs)
+                    {
+                        var hdr = (WAVEHDR)Marshal.PtrToStructure(hdrPtr, typeof(WAVEHDR));
+                        try { waveOutUnprepareHeader(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR))); } catch { }
+                        if (hdr.lpData != IntPtr.Zero) Marshal.FreeHGlobal(hdr.lpData);
+                        Marshal.FreeHGlobal(hdrPtr);
+                    }
+                    _activeOutHdrs.Clear();
+                    try { waveOutClose(_hWaveOut); } catch { }
+                    _hWaveOut = IntPtr.Zero;
+                }
+            }
+        }
+
+        public bool StartCapture(Action<byte[]> onFrame)
+        {
+            if (_capturing) return true;
+            _onCapturedFrame = onFrame;
+            WAVEFORMATEX fmt = Create8kMonoFormat();
+            _waveInDelegate = OnWaveInCallback;
+
+            if (waveInOpen(out _hWaveIn, -1, ref fmt, _waveInDelegate, IntPtr.Zero, CALLBACK_FUNCTION) != 0)
+            {
+                _hWaveIn = IntPtr.Zero;
+                return false;
+            }
+
+            _capturing = true;
+            for (int i = 0; i < 4; i++)
+            {
+                byte[] buf = new byte[1600]; // 100ms @ 8kHz mono PCM16
+                GCHandle pin = GCHandle.Alloc(buf, GCHandleType.Pinned);
+                var hdr = new WAVEHDR
+                {
+                    lpData = pin.AddrOfPinnedObject(),
+                    dwBufferLength = (uint)buf.Length
+                };
+                IntPtr hdrPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
+                Marshal.StructureToPtr(hdr, hdrPtr, false);
+                waveInPrepareHeader(_hWaveIn, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
+                waveInAddBuffer(_hWaveIn, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
+                _inPins.Add(pin);
+                _inHdrs.Add(hdrPtr);
+            }
+            waveInStart(_hWaveIn);
+            return true;
+        }
+
+        private void OnWaveInCallback(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
+        {
+            if (uMsg != WIM_DATA || !_capturing || dwParam1 == IntPtr.Zero) return;
+            try
+            {
+                var hdr = (WAVEHDR)Marshal.PtrToStructure(dwParam1, typeof(WAVEHDR));
+                if (hdr.dwBytesRecorded > 0 && hdr.lpData != IntPtr.Zero)
+                {
+                    byte[] pcm = new byte[hdr.dwBytesRecorded];
+                    Marshal.Copy(hdr.lpData, pcm, 0, pcm.Length);
+                    Action<byte[]> cb = _onCapturedFrame;
+                    if (cb != null) cb(pcm);
+                }
+                if (_capturing && _hWaveIn != IntPtr.Zero)
+                {
+                    waveInAddBuffer(_hWaveIn, dwParam1, Marshal.SizeOf(typeof(WAVEHDR)));
+                }
+            }
+            catch { }
+        }
+
+        public void StopCapture()
+        {
+            _capturing = false;
+            if (_hWaveIn != IntPtr.Zero)
+            {
+                try { waveInStop(_hWaveIn); } catch { }
+                try { waveInReset(_hWaveIn); } catch { }
+                foreach (IntPtr hdrPtr in _inHdrs)
+                {
+                    try { waveInUnprepareHeader(_hWaveIn, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR))); } catch { }
+                    Marshal.FreeHGlobal(hdrPtr);
+                }
+                _inHdrs.Clear();
+                foreach (GCHandle pin in _inPins)
+                {
+                    if (pin.IsAllocated) pin.Free();
+                }
+                _inPins.Clear();
+                try { waveInClose(_hWaveIn); } catch { }
+                _hWaveIn = IntPtr.Zero;
+            }
+        }
+
+        public void Dispose()
+        {
+            StopCapture();
+            StopPlayback();
         }
     }
 
@@ -45,6 +306,13 @@ namespace AiOmniSosPc
         private volatile bool _peerConnected = false;
         private volatile bool _closing = false;
 
+        private readonly WinMmVoiceEngine _voice = new WinMmVoiceEngine();
+        private volatile int _callState = 0; // 0=idle, 1=outgoing, 2=ringing, 3=inCall
+        private volatile bool _pttSpeaking = false;
+        private string _callPeerName = "Điện thoại";
+
+        private readonly Dictionary<string, string[]> _imgChunks = new Dictionary<string, string[]>();
+
         private TextBlock _statusBadgeText;
         private Border _statusBadge;
         private TextBlock _pcNameText;
@@ -57,9 +325,17 @@ namespace AiOmniSosPc
         private Button _btnOpenMap;
         private CheckBox _chkSound;
 
+        private Border _callBanner;
+        private TextBlock _callBannerText;
+        private Button _btnCallAccept;
+        private Button _btnCallEnd;
+
         private ScrollViewer _chatScroll;
         private StackPanel _chatStack;
         private TextBox _inputBox;
+        private Button _btnCallToggle;
+        private Button _btnPtt;
+        private Button _btnPhoto;
         private Button _btnSend;
         private Button _btnSos;
 
@@ -70,10 +346,10 @@ namespace AiOmniSosPc
         public MainWindow()
         {
             Title = "AI Omni SOS • Bluetooth Rescue PC";
-            Width = 980;
-            Height = 650;
-            MinWidth = 780;
-            MinHeight = 520;
+            Width = 1000;
+            Height = 680;
+            MinWidth = 800;
+            MinHeight = 540;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = HexBrush("#090E17");
 
@@ -156,7 +432,7 @@ namespace AiOmniSosPc
             var titleCol = new StackPanel();
             titleCol.Children.Add(new TextBlock
             {
-                Text = "AI Omni • Trạm Cứu Hộ & Chat Bluetooth PC",
+                Text = "AI Omni • Trạm Cứu Hộ, Gọi Thoại & Ảnh Bluetooth PC",
                 Foreground = Brushes.White,
                 FontWeight = FontWeights.Bold,
                 FontSize = 15
@@ -322,10 +598,51 @@ namespace AiOmniSosPc
             sidebar.Child = sideGrid;
             body.Children.Add(sidebar);
 
+            // Right Chat + Call + Photo Panel
             var chatGrid = new Grid { Margin = new Thickness(16, 12, 16, 14) };
             Grid.SetColumn(chatGrid, 1);
+            chatGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             chatGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             chatGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            chatGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            // Incoming / Active Call Banner
+            _callBanner = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = HexBrush("#1E3A8A"),
+                BorderBrush = HexBrush("#60A5FA"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var callGrid = new Grid();
+            callGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            callGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            callGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _callBannerText = new TextBlock
+            {
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.Bold,
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            callGrid.Children.Add(_callBannerText);
+            _btnCallAccept = MakeButton("Nghe máy", "#10B981", "#052E16", 92, 30);
+            _btnCallAccept.FontWeight = FontWeights.Bold;
+            _btnCallAccept.Margin = new Thickness(8, 0, 6, 0);
+            _btnCallAccept.Click += delegate { AcceptVoiceCall(); };
+            Grid.SetColumn(_btnCallAccept, 1);
+            callGrid.Children.Add(_btnCallAccept);
+
+            _btnCallEnd = MakeButton("Kết thúc", "#EF4444", "#FFFFFF", 90, 30);
+            _btnCallEnd.FontWeight = FontWeights.Bold;
+            _btnCallEnd.Click += delegate { EndVoiceCall(true); };
+            Grid.SetColumn(_btnCallEnd, 2);
+            callGrid.Children.Add(_btnCallEnd);
+            _callBanner.Child = callGrid;
+            chatGrid.Children.Add(_callBanner);
 
             var chatBoxBorder = new Border
             {
@@ -335,14 +652,50 @@ namespace AiOmniSosPc
                 CornerRadius = new CornerRadius(14),
                 Padding = new Thickness(12)
             };
+            Grid.SetRow(chatBoxBorder, 1);
             _chatScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _chatStack = new StackPanel();
             _chatScroll.Content = _chatStack;
             chatBoxBorder.Child = _chatScroll;
             chatGrid.Children.Add(chatBoxBorder);
 
-            var composerGrid = new Grid { Margin = new Thickness(0, 12, 0, 0) };
-            Grid.SetRow(composerGrid, 1);
+            // Row 2: Voice Call + Walkie-Talkie PTT + Photo buttons
+            var mediaRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 10, 0, 0)
+            };
+            Grid.SetRow(mediaRow, 2);
+
+            _btnCallToggle = MakeButton("Gọi thoại BT", "#0F766E", "#FFFFFF", 125, 34);
+            _btnCallToggle.FontWeight = FontWeights.Bold;
+            _btnCallToggle.IsEnabled = false;
+            _btnCallToggle.Click += delegate
+            {
+                if (_callState == 0) StartVoiceCall();
+                else EndVoiceCall(true);
+            };
+            mediaRow.Children.Add(_btnCallToggle);
+
+            _btnPtt = MakeButton("Giữ để nói (Bộ đàm)", "#1E293B", "#7DD3FC", 170, 34);
+            _btnPtt.FontWeight = FontWeights.Bold;
+            _btnPtt.Margin = new Thickness(8, 0, 8, 0);
+            _btnPtt.IsEnabled = false;
+            _btnPtt.PreviewMouseLeftButtonDown += delegate { StartPtt(); };
+            _btnPtt.PreviewMouseLeftButtonUp += delegate { StopPtt(); };
+            _btnPtt.MouseLeave += delegate { if (_pttSpeaking) StopPtt(); };
+            mediaRow.Children.Add(_btnPtt);
+
+            _btnPhoto = MakeButton("Gửi ảnh qua BT", "#1D4ED8", "#FFFFFF", 136, 34);
+            _btnPhoto.FontWeight = FontWeights.Bold;
+            _btnPhoto.IsEnabled = false;
+            _btnPhoto.Click += delegate { PickAndSendPhoto(); };
+            mediaRow.Children.Add(_btnPhoto);
+            chatGrid.Children.Add(mediaRow);
+
+            // Row 3: Text Composer + SOS
+            var composerGrid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            Grid.SetRow(composerGrid, 3);
             composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
             composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(98) });
@@ -425,15 +778,15 @@ namespace AiOmniSosPc
                     {
                         if (_closing) return;
                         AttachPeerSocket(args.Socket, "Điện thoại");
-                        SendBtJson("May tinh PC da san sang!", false, false);
+                        SendBtText("May tinh PC da san sang!", false, false);
                     };
                     AwaitAction(_listener.BindServiceNameAsync(_provider.ServiceId.AsString(), SocketProtectionLevel.PlainSocket));
                     _provider.StartAdvertising(_listener, true);
 
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        _pcNameText.Text = "Tên máy PC: " + Environment.MachineName + (hasBle ? " • BLE + Classic RFCOMM" : " • Classic RFCOMM (Cả 2 chiều)");
-                        AddSystemMessage("Sẵn sàng! Bạn có thể bấm 'Kết nối' từ ĐIỆN THOẠI vào " + Environment.MachineName + ", HOẶC bấm 'Quét thiết bị Bluetooth' ở đây rồi nối tới điện thoại.");
+                        _pcNameText.Text = "Tên máy PC: " + Environment.MachineName + (hasBle ? " • BLE + Classic RFCOMM" : " • Classic RFCOMM (Gọi thoại + Ảnh)");
+                        AddSystemMessage("Sẵn sàng! Có thể nhắn tin, gọi thoại Bluetooth, bộ đàm & gửi ảnh sau khi kết nối với điện thoại.");
                     }));
                 }
                 catch (Exception ex)
@@ -462,6 +815,9 @@ namespace AiOmniSosPc
                 _btnConnect.IsEnabled = true;
                 _btnConnect.Content = "Kết nối máy đã chọn";
                 _btnDisconnect.IsEnabled = true;
+                _btnCallToggle.IsEnabled = true;
+                _btnPtt.IsEnabled = true;
+                _btnPhoto.IsEnabled = true;
                 _statusBadge.Background = HexBrush("#064E3B");
                 _statusBadge.BorderBrush = HexBrush("#10B981");
                 _statusBadgeText.Text = "Đã nối: " + label;
@@ -477,8 +833,8 @@ namespace AiOmniSosPc
                     var input = socket.InputStream;
                     while (!_closing && _peerConnected)
                     {
-                        var buf = new Windows.Storage.Streams.Buffer(1024);
-                        var res = AwaitReadOp(input.ReadAsync(buf, 1024, InputStreamOptions.Partial));
+                        var buf = new Windows.Storage.Streams.Buffer(4096);
+                        var res = AwaitReadOp(input.ReadAsync(buf, 4096, InputStreamOptions.Partial));
                         if (res == null || res.Length == 0) break;
 
                         byte[] rawBytes;
@@ -495,8 +851,7 @@ namespace AiOmniSosPc
                             pending = pending.Substring(nl + 1);
                             if (line.Length > 0)
                             {
-                                string captured = line;
-                                Dispatcher.BeginInvoke(new Action(delegate { HandleIncomingBtJson(captured); }));
+                                ProcessRawLineFast(line);
                             }
                         }
                     }
@@ -512,8 +867,31 @@ namespace AiOmniSosPc
             });
         }
 
+        private void ProcessRawLineFast(string line)
+        {
+            // Fast path: audio PCM frames play directly on worker thread without UI Dispatcher lag
+            if (line.Contains("\"tp\":\"aud\"") || line.Contains("\"tp\": \"aud\""))
+            {
+                try
+                {
+                    var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                    var obj = ser.Deserialize<Dictionary<string, object>>(line);
+                    if (obj != null && obj.ContainsKey("tp") && Convert.ToString(obj["tp"]) == "aud" && obj.ContainsKey("d"))
+                    {
+                        byte[] pcm = Convert.FromBase64String(Convert.ToString(obj["d"]));
+                        _voice.PlayPcm(pcm);
+                        return;
+                    }
+                }
+                catch { }
+            }
+            string captured = line;
+            Dispatcher.BeginInvoke(new Action(delegate { HandleIncomingBtJson(captured); }));
+        }
+
         private void DisconnectPeer(string reason)
         {
+            EndVoiceCall(false);
             bool wasConnected;
             lock (_sockLock)
             {
@@ -531,6 +909,9 @@ namespace AiOmniSosPc
                     _btnConnect.IsEnabled = true;
                     _btnConnect.Content = "Kết nối máy đã chọn";
                     _btnDisconnect.IsEnabled = false;
+                    _btnCallToggle.IsEnabled = false;
+                    _btnPtt.IsEnabled = false;
+                    _btnPhoto.IsEnabled = false;
                     _statusBadge.Background = HexBrush("#1E293B");
                     _statusBadge.BorderBrush = HexBrush("#38BDF8");
                     _statusBadgeText.Text = "Chờ kết nối Bluetooth";
@@ -543,6 +924,7 @@ namespace AiOmniSosPc
         private void ShutdownBluetooth()
         {
             _closing = true;
+            try { _voice.Dispose(); } catch { }
             try { BluetoothEnableDiscovery(IntPtr.Zero, false); } catch { }
             DisconnectPeer(null);
             try { if (_provider != null) _provider.StopAdvertising(); } catch { }
@@ -641,7 +1023,7 @@ namespace AiOmniSosPc
                     AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
                     string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? dev.Name : btDev.Name;
                     AttachPeerSocket(sock, peerName);
-                    SendBtJson("May tinh PC da ket noi voi ban!", false, false);
+                    SendBtText("May tinh PC da ket noi voi ban!", false, false);
                 }
                 catch (Exception ex)
                 {
@@ -655,6 +1037,35 @@ namespace AiOmniSosPc
             });
         }
 
+        private void WriteRawLineSync(string jsonLine)
+        {
+            lock (_sockLock)
+            {
+                if (!_peerConnected || _peerWriter == null) return;
+                _peerWriter.WriteString(jsonLine + "\n");
+                AwaitStoreOp(_peerWriter.StoreAsync());
+            }
+        }
+
+        private void SendPacketAsync(Dictionary<string, object> payload, Action onSuccess)
+        {
+            var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+            string json = ser.Serialize(payload);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    WriteRawLineSync(json);
+                    if (onSuccess != null) Dispatcher.BeginInvoke(onSuccess);
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi gửi Bluetooth: " + ex.Message); }));
+                    DisconnectPeer("Mất kết nối khi gửi dữ liệu.");
+                }
+            });
+        }
+
         private void SendCurrentInput(bool isSos)
         {
             string text = (_inputBox.Text ?? "").Trim();
@@ -664,17 +1075,16 @@ namespace AiOmniSosPc
             }
             if (string.IsNullOrEmpty(text)) return;
             if (!isSos) _inputBox.Clear();
-            SendBtJson(text, isSos, true);
+            SendBtText(text, isSos, true);
         }
 
-        private void SendBtJson(string text, bool isSos, bool showBubble)
+        private void SendBtText(string text, bool isSos, bool showBubble)
         {
             if (!_peerConnected || _peerWriter == null)
             {
-                if (showBubble) AddSystemMessage("Chưa kết nối với điện thoại! Hãy chọn điện thoại bấm 'Kết nối', hoặc bấm 'Kết nối' từ điện thoại vào " + Environment.MachineName + ".");
+                if (showBubble) AddSystemMessage("Chưa kết nối với điện thoại!");
                 return;
             }
-            var ser = new JavaScriptSerializer();
             var payload = new Dictionary<string, object>
             {
                 { "n", "May tinh PC" },
@@ -682,45 +1092,344 @@ namespace AiOmniSosPc
                 { "m", text },
                 { "t", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds }
             };
-            string json = ser.Serialize(payload) + "\n";
+            SendPacketAsync(payload, showBubble ? new Action(delegate
+            {
+                AddBubble("Tôi (PC)", text, true, isSos, null, null, null);
+            }) : null);
+        }
+
+        private void StartVoiceCall()
+        {
+            if (!_peerConnected) return;
+            _callState = 1;
+            _callPeerName = "Điện thoại";
+            UpdateCallUi();
+            var pkt = new Dictionary<string, object>
+            {
+                { "n", "May tinh PC" },
+                { "tp", "call_req" }
+            };
+            SendPacketAsync(pkt, null);
+        }
+
+        private void AcceptVoiceCall()
+        {
+            if (!_peerConnected) return;
+            var pkt = new Dictionary<string, object>
+            {
+                { "n", "May tinh PC" },
+                { "tp", "call_acc" }
+            };
+            SendPacketAsync(pkt, delegate
+            {
+                BeginVoiceStream();
+            });
+        }
+
+        private void BeginVoiceStream()
+        {
+            bool ok = _voice.StartCapture(SendCapturedAudioFrame);
+            if (!ok)
+            {
+                AddSystemMessage("Không mở được micro máy tính để gọi thoại.");
+                EndVoiceCall(true);
+                return;
+            }
+            _callState = 3;
+            UpdateCallUi();
+            AddSystemMessage("Đang gọi thoại Bluetooth 2 chiều với " + _callPeerName + ".");
+        }
+
+        private void EndVoiceCall(bool notifyPeer)
+        {
+            int prev = _callState;
+            _callState = 0;
+            _pttSpeaking = false;
+            try { _voice.StopCapture(); } catch { }
+            try { _voice.StopPlayback(); } catch { }
+
+            if (notifyPeer && _peerConnected && prev != 0)
+            {
+                var pkt = new Dictionary<string, object>
+                {
+                    { "n", "May tinh PC" },
+                    { "tp", "call_end" }
+                };
+                SendPacketAsync(pkt, null);
+            }
+            if (!_closing)
+            {
+                Dispatcher.BeginInvoke(new Action(UpdateCallUi));
+            }
+        }
+
+        private void StartPtt()
+        {
+            if (!_peerConnected || _pttSpeaking) return;
+            _pttSpeaking = _voice.StartCapture(SendCapturedAudioFrame);
+            if (_pttSpeaking)
+            {
+                _btnPtt.Background = HexBrush("#DC2626");
+                _btnPtt.Foreground = Brushes.White;
+                _btnPtt.Content = "Đang nói... (Thả để dừng)";
+            }
+            else
+            {
+                AddSystemMessage("Không mở được micro máy tính.");
+            }
+        }
+
+        private void StopPtt()
+        {
+            if (!_pttSpeaking) return;
+            _pttSpeaking = false;
+            if (_callState != 3)
+            {
+                try { _voice.StopCapture(); } catch { }
+            }
+            _btnPtt.Background = HexBrush("#1E293B");
+            _btnPtt.Foreground = HexBrush("#7DD3FC");
+            _btnPtt.Content = "Giữ để nói (Bộ đàm)";
+        }
+
+        private void SendCapturedAudioFrame(byte[] pcm)
+        {
+            if (!_peerConnected) return;
+            try
+            {
+                var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                var pkt = new Dictionary<string, object>
+                {
+                    { "n", "May tinh PC" },
+                    { "tp", "aud" },
+                    { "d", Convert.ToBase64String(pcm) }
+                };
+                WriteRawLineSync(ser.Serialize(pkt));
+            }
+            catch { }
+        }
+
+        private void UpdateCallUi()
+        {
+            if (_callState == 0)
+            {
+                _callBanner.Visibility = Visibility.Collapsed;
+                _btnCallToggle.Content = "Gọi thoại BT";
+                _btnCallToggle.Background = HexBrush("#0F766E");
+            }
+            else
+            {
+                _callBanner.Visibility = Visibility.Visible;
+                _btnCallToggle.Content = "Tắt cuộc gọi";
+                _btnCallToggle.Background = HexBrush("#DC2626");
+
+                if (_callState == 2)
+                {
+                    _callBanner.Background = HexBrush("#065F46");
+                    _callBanner.BorderBrush = HexBrush("#34D399");
+                    _callBannerText.Text = _callPeerName + " đang gọi thoại Bluetooth tới...";
+                    _btnCallAccept.Visibility = Visibility.Visible;
+                    _btnCallEnd.Content = "Từ chối";
+                }
+                else if (_callState == 1)
+                {
+                    _callBanner.Background = HexBrush("#1E3A8A");
+                    _callBanner.BorderBrush = HexBrush("#60A5FA");
+                    _callBannerText.Text = "Đang đổ chuông tới " + _callPeerName + "...";
+                    _btnCallAccept.Visibility = Visibility.Collapsed;
+                    _btnCallEnd.Content = "Hủy gọi";
+                }
+                else
+                {
+                    _callBanner.Background = HexBrush("#1E3A8A");
+                    _callBanner.BorderBrush = HexBrush("#34D399");
+                    _callBannerText.Text = "Đang gọi thoại Bluetooth trực tiếp với " + _callPeerName;
+                    _btnCallAccept.Visibility = Visibility.Collapsed;
+                    _btnCallEnd.Content = "Kết thúc";
+                }
+            }
+        }
+
+        private void PickAndSendPhoto()
+        {
+            if (!_peerConnected) return;
+            var dlg = new OpenFileDialog
+            {
+                Title = "Chọn ảnh gửi qua Bluetooth",
+                Filter = "Ảnh (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp"
+            };
+            if (dlg.ShowDialog() != true) return;
+
+            _btnPhoto.IsEnabled = false;
+            _btnPhoto.Content = "Đang gửi...";
+            string filePath = dlg.FileName;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    lock (_sockLock)
+                    byte[] jpegBytes = CompressImageToJpeg(filePath, 640, 65L);
+                    const int chunkSize = 5400;
+                    int total = (jpegBytes.Length + chunkSize - 1) / chunkSize;
+                    string imgId = DateTime.UtcNow.Ticks.ToString("x");
+                    var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+
+                    for (int idx = 0; idx < total; idx++)
                     {
-                        if (_peerWriter == null) throw new Exception("Chưa kết nối");
-                        _peerWriter.WriteString(json);
-                        AwaitStoreOp(_peerWriter.StoreAsync());
+                        int start = idx * chunkSize;
+                        int len = Math.Min(chunkSize, jpegBytes.Length - start);
+                        byte[] slice = new byte[len];
+                        Array.Copy(jpegBytes, start, slice, 0, len);
+                        var pkt = new Dictionary<string, object>
+                        {
+                            { "n", "May tinh PC" },
+                            { "tp", "img" },
+                            { "id", imgId },
+                            { "idx", idx },
+                            { "tot", total },
+                            { "d", Convert.ToBase64String(slice) }
+                        };
+                        WriteRawLineSync(ser.Serialize(pkt));
+                        if (idx + 1 < total) Thread.Sleep(25);
                     }
-                    if (showBubble)
+
+                    Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        Dispatcher.BeginInvoke(new Action(delegate { AddBubble("Tôi (PC)", text, true, isSos, null, null); }));
-                    }
+                        AddBubble("Tôi (PC)", "Đã gửi ảnh (" + (jpegBytes.Length / 1024) + " KB)", true, false, null, null, jpegBytes);
+                        _btnPhoto.IsEnabled = _peerConnected;
+                        _btnPhoto.Content = "Gửi ảnh qua BT";
+                    }));
                 }
                 catch (Exception ex)
                 {
-                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi gửi tin: " + ex.Message); }));
-                    DisconnectPeer("Mất kết nối khi gửi tin.");
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        AddSystemMessage("Lỗi gửi ảnh: " + ex.Message);
+                        _btnPhoto.IsEnabled = _peerConnected;
+                        _btnPhoto.Content = "Gửi ảnh qua BT";
+                    }));
                 }
             });
+        }
+
+        private static byte[] CompressImageToJpeg(string path, int maxDim, long quality)
+        {
+            using (var src = System.Drawing.Image.FromFile(path))
+            {
+                double scale = Math.Min(1.0, (double)maxDim / Math.Max(src.Width, src.Height));
+                int w = Math.Max(1, (int)Math.Round(src.Width * scale));
+                int h = Math.Max(1, (int)Math.Round(src.Height * scale));
+                using (var bmp = new Bitmap(w, h))
+                using (var g = Graphics.FromImage(bmp))
+                using (var ms = new MemoryStream())
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(src, 0, 0, w, h);
+
+                    ImageCodecInfo jpgEncoder = null;
+                    foreach (ImageCodecInfo codec in ImageCodecInfo.GetImageDecoders())
+                    {
+                        if (codec.FormatID == ImageFormat.Jpeg.Guid)
+                        {
+                            jpgEncoder = codec;
+                            break;
+                        }
+                    }
+                    if (jpgEncoder != null)
+                    {
+                        var ep = new EncoderParameters(1);
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                        bmp.Save(ms, jpgEncoder, ep);
+                    }
+                    else
+                    {
+                        bmp.Save(ms, ImageFormat.Jpeg);
+                    }
+                    return ms.ToArray();
+                }
+            }
         }
 
         private void HandleIncomingBtJson(string raw)
         {
             try
             {
-                var ser = new JavaScriptSerializer();
+                var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
                 var data = ser.Deserialize<Dictionary<string, object>>(raw);
                 if (data == null)
                 {
-                    AddBubble("Điện thoại", raw, false, false, null, null);
+                    AddBubble("Điện thoại", raw, false, false, null, null, null);
                     return;
                 }
                 if (data.ContainsKey("p") && Convert.ToInt32(data["p"]) == 1) return;
 
                 string sender = data.ContainsKey("n") ? Convert.ToString(data["n"]) : "Đồng đội";
+                string tp = data.ContainsKey("tp") ? Convert.ToString(data["tp"]) : "";
+
+                if (tp == "call_req")
+                {
+                    _callPeerName = sender;
+                    _callState = 2;
+                    UpdateCallUi();
+                    if (_chkSound.IsChecked == true)
+                    {
+                        try { SystemSounds.Exclamation.Play(); } catch { }
+                    }
+                    return;
+                }
+                if (tp == "call_acc")
+                {
+                    _callPeerName = sender;
+                    BeginVoiceStream();
+                    return;
+                }
+                if (tp == "call_end")
+                {
+                    AddSystemMessage(sender + " đã kết thúc cuộc gọi Bluetooth.");
+                    EndVoiceCall(false);
+                    return;
+                }
+                if (tp == "img")
+                {
+                    string imgId = data.ContainsKey("id") ? Convert.ToString(data["id"]) : "";
+                    int idx = data.ContainsKey("idx") ? Convert.ToInt32(data["idx"]) : -1;
+                    int tot = data.ContainsKey("tot") ? Convert.ToInt32(data["tot"]) : 0;
+                    string chunk = data.ContainsKey("d") ? Convert.ToString(data["d"]) : "";
+                    if (string.IsNullOrEmpty(imgId) || idx < 0 || tot <= 0 || idx >= tot || string.IsNullOrEmpty(chunk)) return;
+
+                    string[] slots;
+                    if (!_imgChunks.TryGetValue(imgId, out slots) || slots.Length != tot)
+                    {
+                        slots = new string[tot];
+                        _imgChunks[imgId] = slots;
+                    }
+                    slots[idx] = chunk;
+                    bool complete = true;
+                    for (int i = 0; i < tot; i++)
+                    {
+                        if (slots[i] == null) { complete = false; break; }
+                    }
+                    if (complete)
+                    {
+                        _imgChunks.Remove(imgId);
+                        var ms = new MemoryStream();
+                        for (int i = 0; i < tot; i++)
+                        {
+                            byte[] part = Convert.FromBase64String(slots[i]);
+                            ms.Write(part, 0, part.Length);
+                        }
+                        byte[] imgBytes = ms.ToArray();
+                        string iLat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
+                        string iLng = data.ContainsKey("ln") ? Convert.ToString(data["ln"]) : null;
+                        if (_chkSound.IsChecked == true)
+                        {
+                            try { SystemSounds.Asterisk.Play(); } catch { }
+                        }
+                        AddBubble(sender, "Đã gửi ảnh (" + (imgBytes.Length / 1024) + " KB)", false, false, iLat, iLng, imgBytes);
+                    }
+                    return;
+                }
+
                 bool isSos = data.ContainsKey("s") && Convert.ToInt32(data["s"]) == 1;
                 string msg = data.ContainsKey("m") ? Convert.ToString(data["m"]) : "";
                 string lat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
@@ -746,11 +1455,11 @@ namespace AiOmniSosPc
                 }
 
                 if (isSos && string.IsNullOrEmpty(msg)) msg = "TÍN HIỆU SOS KHẨN CẤP!";
-                AddBubble(sender, msg, false, isSos, lat, lng);
+                AddBubble(sender, msg, false, isSos, lat, lng, null);
             }
             catch
             {
-                AddBubble("Điện thoại", raw, false, false, null, null);
+                AddBubble("Điện thoại", raw, false, false, null, null, null);
             }
         }
 
@@ -770,7 +1479,7 @@ namespace AiOmniSosPc
             _chatScroll.ScrollToEnd();
         }
 
-        private void AddBubble(string sender, string text, bool isMine, bool isSos, string lat, string lng)
+        private void AddBubble(string sender, string text, bool isMine, bool isSos, string lat, string lng, byte[] imgBytes)
         {
             string bgHex = isSos ? "#7F1D1D" : (isMine ? "#0369A1" : "#1E293B");
             string borderHex = isSos ? "#EF4444" : (isMine ? "#38BDF8" : "#334155");
@@ -796,6 +1505,45 @@ namespace AiOmniSosPc
                 FontWeight = FontWeights.Bold,
                 Margin = new Thickness(0, 0, 0, 3)
             });
+
+            if (imgBytes != null && imgBytes.Length > 0)
+            {
+                try
+                {
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = new MemoryStream(imgBytes);
+                    bmp.EndInit();
+                    bmp.Freeze();
+
+                    var imgCtrl = new Image
+                    {
+                        Source = bmp,
+                        MaxHeight = 200,
+                        Stretch = Stretch.Uniform,
+                        Margin = new Thickness(0, 4, 0, 6),
+                        Cursor = Cursors.Hand
+                    };
+                    imgCtrl.MouseLeftButtonUp += delegate
+                    {
+                        var win = new Window
+                        {
+                            Title = "Xem ảnh Bluetooth",
+                            Width = 720,
+                            Height = 560,
+                            Background = Brushes.Black,
+                            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                            Owner = this,
+                            Content = new Image { Source = bmp, Stretch = Stretch.Uniform }
+                        };
+                        win.ShowDialog();
+                    };
+                    col.Children.Add(imgCtrl);
+                }
+                catch { }
+            }
+
             col.Children.Add(new TextBlock
             {
                 Text = text,

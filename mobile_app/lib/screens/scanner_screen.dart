@@ -199,6 +199,23 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
 
   Future<void> _initAll() async {
     await _loadPreferences();
+    _sosService.onBeforeBtMicStart = () async {
+      _wakeListenGeneration += 1;
+      _wakeDebounceTimer?.cancel();
+      _wakeRestartTimer?.cancel();
+      if (_speechMode == _SpeechMode.wakePassive) {
+        _speechMode = _SpeechMode.idle;
+      }
+      await _offlineWake.stopListening();
+      try {
+        await _speech.stop();
+      } catch (_) {}
+    };
+    _sosService.onAfterBtMicStop = () {
+      if (mounted && _ptkWakeEnabled) {
+        _scheduleWakeWordRestart(delayMs: 500);
+      }
+    };
     unawaited(_sosService.init(serverUrl: _settings.serverUrl));
     _checkHealth();
     _checkAppUpdate(silent: true);
