@@ -1,8 +1,8 @@
 {
-  "versionCode": 26,
-  "versionName": "1.0.25",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.25/app-release.apk",
-  "releaseNotes": "Phát loa ngoài Android to rõ khi gọi Bluetooth / Bộ đàm (USAGE_MEDIA), khuếch đại mic WASAPI 2.8x trên PC và giữ đầy đủ tính năng bản trước.",
+  "versionCode": 27,
+  "versionName": "1.0.26",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.26/app-release.apk",
+  "releaseNotes": "Sửa lỗi mic Kêu PTK/Kiệt & Mic AI (tạo AudioRecorder mới sạch mỗi lần), đổi nhãn ADMIN-PC thành SOS màu đỏ và tự động quét ghép nhóm SOS 4+ máy không cần bấm tay.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
