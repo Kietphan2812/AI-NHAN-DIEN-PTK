@@ -1,8 +1,8 @@
 {
-  "versionCode": 22,
-  "versionName": "1.0.21",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.21/app-release.apk",
-  "releaseNotes": "Trang SOS riêng toàn màn hình (tự tắt Camera sau khi vào SOS), tích hợp điều khiển giọng nói Kêu PTK/Kiệt ngay trong SOS, và tăng tốc đo khoảng cách Bluetooth (~1s BLE Mesh / ~1.5-2s Classic).",
+  "versionCode": 23,
+  "versionName": "1.0.22",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.22/app-release.apk",
+  "releaseNotes": "Thêm Gọi thoại 2 chiều qua Bluetooth, Bộ đàm (Giữ để nói) và Gửi ảnh qua Bluetooth cho cả Điện thoại lẫn app PC AI Omni SOS PC.exe.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
