@@ -214,7 +214,7 @@ $script:PollTimer.Add_Tick({
     if (-not $script:PeerConnected -or $null -eq $script:PeerSocket) { return }
     try {
         if ($null -eq $script:ReadTask) {
-            $inBuf = New-Object Windows.Storage.Streams.Buffer(1024)
+            $inBuf = (New-Object Windows.Storage.Streams.Buffer(1024)).psobject.BaseObject
             $rOp = $script:ReadMethod.Invoke(
                 $script:PeerSocket.InputStream,
                 @($inBuf, [uint32]1024, [Windows.Storage.Streams.InputStreamOptions]::Partial)
@@ -259,7 +259,10 @@ $script:PollTimer.Add_Tick({
                 }
             }
         }
-    } catch {}
+    } catch {
+        $script:ReadTask = $null
+        Append-ChatLine "[Loi doc BT] $($_.Exception.Message)"
+    }
 })
 
 $btnWinBt.Add_Click({
