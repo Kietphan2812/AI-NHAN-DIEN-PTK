@@ -1,8 +1,8 @@
 {
-  "versionCode": 20,
-  "versionName": "1.0.19",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.19/app-release.apk",
-  "releaseNotes": "Đo khoảng cách (mét) & thanh cường độ sóng Bluetooth liên tục theo thời gian thực khi di chuyển (cả Điện thoại <-> Điện thoại và Điện thoại <-> Máy tính ADMIN-PC).",
+  "versionCode": 21,
+  "versionName": "1.0.20",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.20/app-release.apk",
+  "releaseNotes": "Sửa lỗi xung đột kết nối Bluetooth trên Android (trễ 4.5s mới dò RSSI liên tục, tắt dò trước khi connect) + App PC C# WinRT hỗ trợ nối từ cả Điện thoại lẫn Máy tính.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
