@@ -1,8 +1,8 @@
 {
-  "versionCode": 23,
-  "versionName": "1.0.22",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.22/app-release.apk",
-  "releaseNotes": "Thêm Gọi thoại 2 chiều qua Bluetooth, Bộ đàm (Giữ để nói) và Gửi ảnh qua Bluetooth cho cả Điện thoại lẫn app PC AI Omni SOS PC.exe.",
+  "versionCode": 24,
+  "versionName": "1.0.23",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.23/app-release.apk",
+  "releaseNotes": "Bật BLE 5.0 Coded PHY tầm xa, thêm Bluetooth Mesh Relay 3 chặng (đạt 100m-200m+ nối đuôi nhau không cần mạng) và nâng cấp đo độ phủ sóng Bluetooth tức thì.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
