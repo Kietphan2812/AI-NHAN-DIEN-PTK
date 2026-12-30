@@ -629,4 +629,23 @@ void main() {
     expect(sos.connectedGroupNames.length, equals(3));
     expect(sos.connectedDeviceName, equals('ADMIN-PC'));
   });
+
+  test('OfflineWakeWordService never throws Stream already listened on retry', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final wake = OfflineWakeWordService();
+    final ok1 = await wake.ensureInitialized();
+    expect(ok1, isFalse);
+    expect(
+      wake.lastError ?? '',
+      isNot(contains('Stream has already been listened to')),
+    );
+
+    final ok2 = await wake.ensureInitialized();
+    expect(ok2, isFalse);
+    expect(
+      wake.lastError ?? '',
+      isNot(contains('Stream has already been listened to')),
+    );
+    await wake.dispose();
+  });
 }

@@ -223,31 +223,35 @@ void _wakeIsolateMain(SendPort replyPort) {
 
         spotter = sherpa_onnx.KeywordSpotter(config);
         stream = spotter!.createStream();
-
-        try {
-          final recModel = sherpa_onnx.OnlineModelConfig(
-            transducer: onlineModel.transducer,
-            tokens: rawMsg['tokens'] as String,
-            numThreads: 1,
-            provider: 'cpu',
-            debug: false,
-            modelType: '',
-          );
-          recognizer = sherpa_onnx.OnlineRecognizer(
-            sherpa_onnx.OnlineRecognizerConfig(
-              feat: const sherpa_onnx.FeatureConfig(sampleRate: sampleRate, featureDim: 80),
-              model: recModel,
-              decodingMethod: 'greedy_search',
-              enableEndpoint: false,
-            ),
-          );
-          recStream = recognizer!.createStream();
-        } catch (_) {
-          recognizer = null;
-          recStream = null;
-        }
-
         replyPort.send({'type': 'init', 'ok': true});
+
+        // Load secondary phoneme recognizer lazily after init ack so startup
+        // never stalls or hits init timeouts during cold camera launch.
+        Future<void>.delayed(const Duration(milliseconds: 50), () {
+          if (spotter == null) return;
+          try {
+            final recModel = sherpa_onnx.OnlineModelConfig(
+              transducer: onlineModel.transducer,
+              tokens: rawMsg['tokens'] as String,
+              numThreads: 1,
+              provider: 'cpu',
+              debug: false,
+              modelType: '',
+            );
+            recognizer = sherpa_onnx.OnlineRecognizer(
+              sherpa_onnx.OnlineRecognizerConfig(
+                feat: const sherpa_onnx.FeatureConfig(sampleRate: sampleRate, featureDim: 80),
+                model: recModel,
+                decodingMethod: 'greedy_search',
+                enableEndpoint: false,
+              ),
+            );
+            recStream = recognizer!.createStream();
+          } catch (_) {
+            recognizer = null;
+            recStream = null;
+          }
+        });
       } catch (e) {
         disposeNative();
         replyPort.send({'type': 'init', 'ok': false, 'error': e.toString()});
@@ -445,13 +449,15 @@ class OfflineWakeWordService {
 
       if (_disposed) return false;
 
-      _mainPort ??= ReceivePort();
+      await _workerSub?.cancel();
+      _workerSub = null;
+      _mainPort?.close();
+      final mainPort = _mainPort = ReceivePort();
       final portCompleter = Completer<SendPort>();
       final initCompleter = Completer<bool>();
       _initWorkerCompleter = initCompleter;
 
-      await _workerSub?.cancel();
-      _workerSub = _mainPort!.listen((dynamic msg) {
+      _workerSub = mainPort.listen((dynamic msg) {
         if (msg is SendPort) {
           if (!portCompleter.isCompleted) portCompleter.complete(msg);
           return;
@@ -479,8 +485,8 @@ class OfflineWakeWordService {
       });
 
       _workerIsolate?.kill(priority: Isolate.immediate);
-      _workerIsolate = await Isolate.spawn(_wakeIsolateMain, _mainPort!.sendPort);
-      final sendPort = await portCompleter.future.timeout(const Duration(seconds: 5));
+      _workerIsolate = await Isolate.spawn(_wakeIsolateMain, mainPort.sendPort);
+      final sendPort = await portCompleter.future.timeout(const Duration(seconds: 15));
       _workerPort = sendPort;
 
       sendPort.send({
@@ -492,15 +498,29 @@ class OfflineWakeWordService {
         'keywords': keywordsPath,
       });
 
-      final ok = await initCompleter.future.timeout(const Duration(seconds: 15));
+      final ok = await initCompleter.future.timeout(const Duration(seconds: 30));
       _initialized = ok;
       if (!ok) {
+        await _workerSub?.cancel();
+        _workerSub = null;
+        _mainPort?.close();
+        _mainPort = null;
+        _workerPort = null;
+        _workerIsolate?.kill(priority: Isolate.immediate);
+        _workerIsolate = null;
         _ensureInitFuture = null;
       }
       return ok;
     } catch (e) {
       _lastError = e.toString();
       _initialized = false;
+      await _workerSub?.cancel();
+      _workerSub = null;
+      _mainPort?.close();
+      _mainPort = null;
+      _workerPort = null;
+      _workerIsolate?.kill(priority: Isolate.immediate);
+      _workerIsolate = null;
       _ensureInitFuture = null;
       return false;
     }
@@ -533,6 +553,12 @@ class OfflineWakeWordService {
       final ready = await ensureInitialized();
       if (!ready || _disposed) return false;
 
+      if (_recorder != null) {
+        try {
+          await _recorder!.dispose().timeout(const Duration(seconds: 1));
+        } catch (_) {}
+        _recorder = null;
+      }
       final recorder = _recorder = AudioRecorder();
       final permitted = await recorder.hasPermission();
       if (!permitted || _disposed) {
