@@ -11,8 +11,8 @@ const STORAGE_KEYS = {
 const MAX_IMAGE_DIM = 1600;
 const FAST_IMAGE_DIM = 640;
 const MAX_HISTORY_ITEMS = 6;
-const LIVE_IMAGE_DIM = 1024;
-const STUDY_LIVE_IMAGE_DIM = 1024;
+const LIVE_IMAGE_DIM = 1600;
+const STUDY_LIVE_IMAGE_DIM = 1600;
 const LIVE_IDLE_DELAY_MS = 300;
 const LIVE_NO_CHANGE_DELAY_MS = 100;
 const LIVE_FORCE_REFRESH_MS = 15000;
@@ -1771,8 +1771,8 @@ async function startLiveScan() {
     try {
       const isStudy = state.domainMode === 'study';
       const captured = isStudy
-        ? captureLiveVideoFrame(true, STUDY_LIVE_IMAGE_DIM, 0.84)
-        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.8);
+        ? captureLiveVideoFrame(true, STUDY_LIVE_IMAGE_DIM, 0.86)
+        : captureLiveVideoFrame(true, LIVE_IMAGE_DIM, 0.82);
       state.lastSourceSize = {
         width: els.cameraVideo.videoWidth,
         height: els.cameraVideo.videoHeight,

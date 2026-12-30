@@ -75,7 +75,6 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   bool _mlKitInFlight = false;
   bool _cloudInFlight = false;
   bool _analyzingSnapshot = false;
-        _searchingGoogle = false;
   bool _sheetOpen = false;
   bool _regionSelectMode = false;
   bool _searchingGoogle = false;
@@ -643,8 +642,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           height: camImage.height,
           rotationDegrees: rotDeg,
           mirrorHorizontal: camDesc.lensDirection == CameraLensDirection.front,
-          maxDim: isStudy ? 1080 : 760,
-          quality: isStudy ? 82 : 72,
+          maxDim: 1600,
+          quality: isStudy ? 86 : 82,
         ),
       );
       if (!_liveRunning || !mounted) return;

@@ -5,6 +5,8 @@ const path = require('node:path');
 const http = require('node:http');
 const {
   createAppServer,
+  parseApiKeyList,
+  resolveGeminiApiKeys,
   runWithModelFallback,
   resetModelCooldowns,
   parseAnalysisJsonSafely,
@@ -739,6 +741,106 @@ test('POST /api/analyze supports domainMode=nature in live Gemini and Groq paths
     else delete process.env.GEMINI_API_KEY;
     if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq;
     else delete process.env.GROQ_API_KEY;
+    resetModelCooldowns();
+  }
+});
+
+test('Multi-key Gemini pool rotates keys, fails over on 429, and recovers from 400 search tool rejection', async () => {
+  resetModelCooldowns();
+  const prevKey1 = process.env.GEMINI_API_KEY;
+  const prevKey2 = process.env.GEMINI_API_KEY_2;
+  process.env.GEMINI_API_KEY = 'key-one-alpha';
+  process.env.GEMINI_API_KEY_2 = 'key-two-beta';
+
+  try {
+    assert.deepEqual(parseApiKeyList('k1, k2\nk3; k1'), ['k1', 'k2', 'k3']);
+    assert.deepEqual(resolveGeminiApiKeys(''), ['key-one-alpha', 'key-two-beta']);
+    assert.deepEqual(resolveGeminiApiKeys('override-a, override-b'), ['override-a', 'override-b']);
+
+    const seenCalls = [];
+    const mockFetch = async (_url, init) => {
+      const headers = init?.headers || {};
+      const usedKey = headers['x-goog-api-key'];
+      const payloadBody = JSON.parse(init?.body || '{}');
+      const hasSearchTool = Array.isArray(payloadBody.tools) && payloadBody.tools.length > 0;
+      seenCalls.push({ usedKey, hasSearchTool });
+
+      // Simulate key-one-alpha hitting 429 quota limit, and model rejecting googleSearchRetrieval with 400
+      if (usedKey === 'key-one-alpha') {
+        return new Response(JSON.stringify({ error: { message: 'Resource exhausted (429)' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (hasSearchTool) {
+        return new Response(
+          JSON.stringify({ error: { message: 'googleSearchRetrieval is not supported with JSON output' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      detectedDomain: 'Đồ vật',
+                      summary: 'Ảnh sắc nét được xử lý qua key thứ 2.',
+                      items: [
+                        {
+                          objectName: 'Sách bài tập',
+                          category: 'Giáo dục',
+                          confidenceScore: 96,
+                          box_2d: [100, 100, 800, 900],
+                          shortUse: 'Sách học tập rõ nét',
+                          uses: ['Học tập'],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    await withServer(
+      async (baseUrl) => {
+        const healthRes = await fetch(`${baseUrl}/api/health`);
+        const health = await healthRes.json();
+        assert.equal(health.geminiKeyCount, 2);
+
+        const res = await fetch(`${baseUrl}/api/analyze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: 'AAAA',
+            mimeType: 'image/jpeg',
+            domainMode: 'objects',
+            liveMode: false,
+          }),
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.ok, true);
+        assert.equal(body.mode, 'gemini');
+        assert.equal(body.result.items[0].objectName, 'Sách bài tập');
+        assert.ok(seenCalls.some((c) => c.usedKey === 'key-one-alpha'));
+        assert.ok(seenCalls.some((c) => c.usedKey === 'key-two-beta' && !c.hasSearchTool));
+      },
+      { fetchImpl: mockFetch }
+    );
+  } finally {
+    if (prevKey1 !== undefined) process.env.GEMINI_API_KEY = prevKey1;
+    else delete process.env.GEMINI_API_KEY;
+    if (prevKey2 !== undefined) process.env.GEMINI_API_KEY_2 = prevKey2;
+    else delete process.env.GEMINI_API_KEY_2;
     resetModelCooldowns();
   }
 });

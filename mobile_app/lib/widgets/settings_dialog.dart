@@ -21,6 +21,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
   late final TextEditingController _keyCtrl;
   late final TextEditingController _modelCtrl;
   late bool _demoMode;
+  bool _obscureKeys = true;
 
   @override
   void initState() {
@@ -68,15 +69,26 @@ class _SettingsDialogState extends State<SettingsDialog> {
             ),
             const SizedBox(height: 14),
             const Text(
-              'Gemini API Key (tùy chọn nếu server đã có .env)',
+              'Gemini API Key (dùng 1 hoặc nhiều key cách nhau dấu phẩy ,)',
               style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5),
             ),
             const SizedBox(height: 6),
             TextField(
               controller: _keyCtrl,
-              obscureText: true,
+              obscureText: _obscureKeys,
+              maxLines: _obscureKeys ? 1 : 3,
+              minLines: 1,
               style: const TextStyle(color: Colors.white, fontSize: 14),
-              decoration: _inputDeco('AIza...'),
+              decoration: _inputDeco('AIzaKey1, AIzaKey2...').copyWith(
+                suffixIcon: IconButton(
+                  onPressed: () => setState(() => _obscureKeys = !_obscureKeys),
+                  icon: Icon(
+                    _obscureKeys ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                    color: const Color(0xFF94A3B8),
+                    size: 18,
+                  ),
+                ),
+              ),
             ),
             const SizedBox(height: 14),
             const Text(

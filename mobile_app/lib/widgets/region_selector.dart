@@ -141,7 +141,7 @@ class _RegionPainter extends CustomPainter {
     if (startPoint == null || endPoint == null) {
       // Draw semi-transparent overlay
       final overlayPaint = Paint()
-        ..color = Colors.black.withOpacity(0.5);
+        ..color = Colors.black.withValues(alpha: 0.5);
       canvas.drawRect(Offset.zero & size, overlayPaint);
       return;
     }
@@ -156,7 +156,7 @@ class _RegionPainter extends CustomPainter {
 
     // Draw semi-transparent overlay everywhere
     final overlayPaint = Paint()
-      ..color = Colors.black.withOpacity(0.5);
+      ..color = Colors.black.withValues(alpha: 0.5);
     canvas.drawRect(Offset.zero & size, overlayPaint);
 
     // Clear the selected region

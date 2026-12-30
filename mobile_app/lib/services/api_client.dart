@@ -81,7 +81,7 @@ class ScannerApiClient {
             'liveMode': liveMode,
           }),
         )
-        .timeout(Duration(seconds: liveMode ? 20 : 28));
+        .timeout(Duration(seconds: liveMode ? 26 : 34));
 
     final Map<String, dynamic> data;
     try {

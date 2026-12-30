@@ -13,9 +13,9 @@ const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
 const DEFAULT_GROQ_STT_MODEL = 'whisper-large-v3-turbo';
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_AUDIO_TRANSCRIPTIONS_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
-const GEMINI_TIMEOUT_MS = 16000;
-const GEMINI_LIVE_TIMEOUT_MS = 12000;
-const GROQ_TIMEOUT_MS = 16000;
+const GEMINI_TIMEOUT_MS = 22000;
+const GEMINI_LIVE_TIMEOUT_MS = 18000;
+const GROQ_TIMEOUT_MS = 20000;
 const GROQ_STT_TIMEOUT_MS = 20000;
 const FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
@@ -53,7 +53,48 @@ const TRANSIENT_STATUS_CODES = new Set([404, 429, 500, 502, 503, 504]);
 const QUOTA_COOLDOWN_MS = 90 * 1000;
 const TRANSIENT_COOLDOWN_MS = 25 * 1000;
 const modelCooldowns = new Map();
+const searchUnsupportedModels = new Set();
+let geminiKeyCursor = 0;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function parseApiKeyList(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const seen = new Set();
+  const keys = [];
+  for (const part of raw.split(/[\s,;]+/)) {
+    const clean = part.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      keys.push(clean);
+    }
+  }
+  return keys;
+}
+
+function resolveGeminiApiKeys(apiKeyOverride = '') {
+  const overrideKeys = parseApiKeyList(apiKeyOverride);
+  if (overrideKeys.length > 0) return overrideKeys;
+
+  const envSources = [
+    process.env.GEMINI_API_KEY || '',
+    process.env.GEMINI_API_KEYS || '',
+    process.env.GEMINI_API_KEY_2 || '',
+    process.env.GEMINI_API_KEY_3 || '',
+    process.env.GEMINI_API_KEY_4 || '',
+    process.env.GEMINI_API_KEY_5 || '',
+  ];
+  const seen = new Set();
+  const keys = [];
+  for (const src of envSources) {
+    for (const k of parseApiKeyList(src)) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        keys.push(k);
+      }
+    }
+  }
+  return keys;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -1173,6 +1214,14 @@ function isTransientModelError(err) {
 
 function resetModelCooldowns(cooldownMap = modelCooldowns) {
   cooldownMap.clear();
+  searchUnsupportedModels.clear();
+  geminiKeyCursor = 0;
+}
+
+function cooldownKeyFor(modelName, apiKey, totalKeys) {
+  if (!apiKey || totalKeys <= 1) return modelName;
+  const tag = apiKey.length > 10 ? `${apiKey.slice(0, 6)}..${apiKey.slice(-4)}` : apiKey;
+  return `${tag}::${modelName}`;
 }
 
 function isQuotaExhaustedError(err) {
@@ -1198,35 +1247,103 @@ function orderCandidatesByCooldown(candidates, cooldownMap = modelCooldowns, now
 
 async function runWithModelFallback({
   primaryModel,
+  apiKeys = null,
   run,
   cooldownMap = modelCooldowns,
   nowFn = Date.now,
   fallbackModels = FALLBACK_MODELS,
 }) {
   const rawCandidates = buildModelCandidates(primaryModel, fallbackModels);
-  const candidates = orderCandidatesByCooldown(rawCandidates, cooldownMap, nowFn());
-  let lastTransientErr = null;
+  const keyList = Array.isArray(apiKeys) && apiKeys.length > 0 ? apiKeys : [null];
 
-  for (const candidateModel of candidates) {
+  if (keyList.length <= 1) {
+    const singleKey = keyList[0];
+    const candidates = orderCandidatesByCooldown(rawCandidates, cooldownMap, nowFn());
+    let lastTransientErr = null;
+
+    for (const candidateModel of candidates) {
+      try {
+        const data = await run(candidateModel, singleKey);
+        cooldownMap.delete(candidateModel);
+        return { data, usedModel: candidateModel, usedKeyIndex: 0 };
+      } catch (err) {
+        if (!isTransientModelError(err)) {
+          throw err;
+        }
+        const duration = isQuotaExhaustedError(err) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS;
+        cooldownMap.set(candidateModel, nowFn() + duration);
+        lastTransientErr = err;
+      }
+    }
+
+    throw Object.assign(
+      new Error(
+        'Hệ thống AI Google đang quá tải tạm thời trên các model dự phòng. Bạn vui lòng đợi vài giây rồi thử lại nhé.'
+      ),
+      { statusCode: 503, cause: lastTransientErr }
+    );
+  }
+
+  // Multi-key pool: round-robin start key across requests and try all healthy keys on
+  // the strongest model before downgrading to fallback models.
+  const startIdx = geminiKeyCursor % keyList.length;
+  geminiKeyCursor = (geminiKeyCursor + 1) % keyList.length;
+  const rotatedKeys = [];
+  for (let i = 0; i < keyList.length; i += 1) {
+    const idx = (startIdx + i) % keyList.length;
+    rotatedKeys.push({ key: keyList[idx], keyIndex: idx });
+  }
+
+  const now = nowFn();
+  const freshPairs = [];
+  const cooledPairs = [];
+  for (const candidateModel of rawCandidates) {
+    for (const entry of rotatedKeys) {
+      const ck = cooldownKeyFor(candidateModel, entry.key, keyList.length);
+      const until = cooldownMap.get(ck) || 0;
+      const pair = { model: candidateModel, key: entry.key, keyIndex: entry.keyIndex, ck };
+      if (until > now) {
+        cooledPairs.push(pair);
+      } else {
+        if (until) cooldownMap.delete(ck);
+        freshPairs.push(pair);
+      }
+    }
+  }
+
+  const pairs = freshPairs.length > 0 ? freshPairs : cooledPairs;
+  let lastTransientErr = null;
+  let lastAuthErr = null;
+
+  for (const pair of pairs) {
     try {
-      const data = await run(candidateModel);
-      cooldownMap.delete(candidateModel);
-      return { data, usedModel: candidateModel };
+      const data = await run(pair.model, pair.key);
+      cooldownMap.delete(pair.ck);
+      return { data, usedModel: pair.model, usedKeyIndex: pair.keyIndex };
     } catch (err) {
+      if (err && (err.statusCode === 401 || err.upstreamStatus === 401 || err.upstreamStatus === 403)) {
+        cooldownMap.set(pair.ck, nowFn() + QUOTA_COOLDOWN_MS);
+        lastAuthErr = err;
+        continue;
+      }
       if (!isTransientModelError(err)) {
         throw err;
       }
       const duration = isQuotaExhaustedError(err) ? QUOTA_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS;
-      cooldownMap.set(candidateModel, nowFn() + duration);
+      cooldownMap.set(pair.ck, nowFn() + duration);
       lastTransientErr = err;
     }
   }
 
+  if (lastAuthErr && !lastTransientErr) {
+    throw lastAuthErr;
+  }
+
   throw Object.assign(
     new Error(
-      'Hệ thống AI Google đang quá tải tạm thời trên các model dự phòng. Bạn vui lòng đợi vài giây rồi thử lại nhé.'
+      'Tất cả các Gemini API Key và model dự phòng đều đang quá tải hoặc hết hạn mức tạm thời. Vui lòng thử lại sau vài giây.'
     ),
-    { statusCode: 503, cause: lastTransientErr }
+    { statusCode: 503, cause: lastTransientErr || lastAuthErr }
   );
 }
 
@@ -1556,6 +1673,7 @@ function shouldFallbackToGroq(err) {
 
 async function callGeminiVision({
   apiKey,
+  apiKeys,
   model,
   imageBase64,
   mimeType,
@@ -1571,11 +1689,15 @@ async function callGeminiVision({
       ? STUDY_FAST_FALLBACK_MODELS
       : STUDY_FALLBACK_MODELS
     : FALLBACK_MODELS;
+  const resolvedKeys =
+    Array.isArray(apiKeys) && apiKeys.length > 0 ? apiKeys : parseApiKeyList(apiKey || '');
 
   return runWithModelFallback({
     primaryModel: model,
+    apiKeys: resolvedKeys,
     fallbackModels,
-    run: async (candidateModel) => {
+    run: async (candidateModel, candidateKey) => {
+      const activeKey = candidateKey || apiKey;
       const generationConfig = {
         temperature: isStudy || fastMode || liveMode ? 0.1 : 0.2,
         maxOutputTokens: isStudy ? (liveMode ? 1600 : 4096) : liveMode ? 1600 : fastMode ? 3200 : 4096,
@@ -1589,39 +1711,61 @@ async function callGeminiVision({
         };
       }
 
-      const rawText = await postGeminiGenerateContent({
-        apiKey,
-        model: candidateModel,
-        timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GEMINI_TIMEOUT_MS,
-        fetchImpl,
-        requestBody: {
-          contents: [
+      const contents = [
+        {
+          parts: [
             {
-              parts: [
-                {
-                  inline_data: {
-                    mime_type: mimeType,
-                    data: imageBase64,
-                  },
-                },
-                { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode, liveMode) },
-              ],
+              inline_data: {
+                mime_type: mimeType,
+                data: imageBase64,
+              },
             },
+            { text: buildAnalysisPrompt(customPrompt, fastMode, domainMode, liveMode) },
           ],
-          generationConfig,
-          // Enable Google Search for ALL modes (not live) - ALWAYS search for most accurate info
-          ...(!liveMode ? {
-            tools: [{
-              googleSearchRetrieval: {
-                dynamicRetrievalConfig: {
-                  mode: 'MODE_UNSPECIFIED', // Always search Google
-                  dynamicThreshold: 0.0 // No threshold - always retrieve
-                }
-              }
-            }]
-          } : {}),
         },
-      });
+      ];
+
+      const useSearch = !liveMode && !searchUnsupportedModels.has(candidateModel);
+      let rawText;
+      try {
+        rawText = await postGeminiGenerateContent({
+          apiKey: activeKey,
+          model: candidateModel,
+          timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GEMINI_TIMEOUT_MS,
+          fetchImpl,
+          requestBody: {
+            contents,
+            generationConfig,
+            ...(useSearch
+              ? {
+                  tools: [
+                    {
+                      googleSearchRetrieval: {
+                        dynamicRetrievalConfig: {
+                          mode: 'MODE_UNSPECIFIED',
+                          dynamicThreshold: 0.0,
+                        },
+                      },
+                    },
+                  ],
+                }
+              : {}),
+          },
+        });
+      } catch (err) {
+        if (useSearch && err && err.upstreamStatus === 400) {
+          searchUnsupportedModels.add(candidateModel);
+          rawText = await postGeminiGenerateContent({
+            apiKey: activeKey,
+            model: candidateModel,
+            timeoutMs: liveMode ? GEMINI_LIVE_TIMEOUT_MS : GEMINI_TIMEOUT_MS,
+            fetchImpl,
+            requestBody: { contents, generationConfig },
+          });
+        } else {
+          throw err;
+        }
+      }
 
       return parseAnalysisJsonSafely(rawText);
     },
@@ -1630,6 +1774,7 @@ async function callGeminiVision({
 
 async function callGeminiFollowUp({
   apiKey,
+  apiKeys,
   model,
   imageBase64,
   mimeType,
@@ -1648,13 +1793,16 @@ async function callGeminiFollowUp({
   const prompt = `Bạn là trợ lý AI đa lĩnh vực am hiểu mọi ngành nghề. ${contextText}
 Câu hỏi của người dùng: "${question}"
 ${styleInstruction}`;
+  const resolvedKeys =
+    Array.isArray(apiKeys) && apiKeys.length > 0 ? apiKeys : parseApiKeyList(apiKey || '');
 
   return runWithModelFallback({
     primaryModel: model,
+    apiKeys: resolvedKeys,
     fallbackModels: domainMode === 'study' ? STUDY_FALLBACK_MODELS : FALLBACK_MODELS,
-    run: (candidateModel) =>
+    run: (candidateModel, candidateKey) =>
       postGeminiGenerateContent({
-        apiKey,
+        apiKey: candidateKey || apiKey,
         model: candidateModel,
         fetchImpl,
         requestBody: {
@@ -1747,9 +1895,11 @@ function createAppServer({ fetchImpl = fetch } = {}) {
     const urlPath = (req.url || '/').split('?')[0];
 
     if (req.method === 'GET' && urlPath === '/api/health') {
+      const serverKeys = resolveGeminiApiKeys('');
       sendJson(res, 200, {
         ok: true,
-        hasServerApiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+        hasServerApiKey: serverKeys.length > 0,
+        geminiKeyCount: serverKeys.length,
         hasGroqApiKey: Boolean((process.env.GROQ_API_KEY || '').trim()),
         hasGroqStt: Boolean((process.env.GROQ_API_KEY || '').trim()),
         model: process.env.GEMINI_MODEL || DEFAULT_MODEL,
@@ -1805,12 +1955,10 @@ function createAppServer({ fetchImpl = fetch } = {}) {
           return;
         }
 
-        const apiKey =
-          (typeof apiKeyOverride === 'string' && apiKeyOverride.trim()) ||
-          (process.env.GEMINI_API_KEY || '').trim();
+        const apiKeys = resolveGeminiApiKeys(apiKeyOverride);
         const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
 
-        if (!apiKey && !groqApiKey) {
+        if (apiKeys.length === 0 && !groqApiKey) {
           sendJson(res, 400, {
             ok: false,
             code: 'MISSING_API_KEY',
@@ -1836,10 +1984,11 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         let usedModel;
         let usedMode = 'gemini';
 
-        if (apiKey) {
+        if (apiKeys.length > 0) {
           try {
             ({ data: result, usedModel } = await callGeminiVision({
-              apiKey,
+              apiKey: apiKeys[0],
+              apiKeys,
               model,
               imageBase64,
               mimeType: safeMimeType,
@@ -2202,12 +2351,10 @@ function createAppServer({ fetchImpl = fetch } = {}) {
           return;
         }
 
-        const apiKey =
-          (typeof apiKeyOverride === 'string' && apiKeyOverride.trim()) ||
-          (process.env.GEMINI_API_KEY || '').trim();
+        const apiKeys = resolveGeminiApiKeys(apiKeyOverride);
         const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
 
-        if (!apiKey && !groqApiKey) {
+        if (apiKeys.length === 0 && !groqApiKey) {
           sendJson(res, 400, {
             ok: false,
             code: 'MISSING_API_KEY',
@@ -2235,10 +2382,11 @@ function createAppServer({ fetchImpl = fetch } = {}) {
         let usedModel;
         let usedMode = 'gemini';
 
-        if (apiKey) {
+        if (apiKeys.length > 0) {
           try {
             ({ data: answer, usedModel } = await callGeminiFollowUp({
-              apiKey,
+              apiKey: apiKeys[0],
+              apiKeys,
               model,
               imageBase64: cleanImageBase64,
               mimeType: safeMimeType,
@@ -2368,6 +2516,8 @@ if (require.main === module) {
 module.exports = {
   createAppServer,
   loadDotEnv,
+  parseApiKeyList,
+  resolveGeminiApiKeys,
   buildModelCandidates,
   isTransientModelError,
   runWithModelFallback,
