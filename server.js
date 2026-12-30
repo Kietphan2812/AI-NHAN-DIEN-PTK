@@ -1738,7 +1738,10 @@ async function callGeminiVision({
         },
       ];
 
-      const useSearch = !liveMode && !searchUnsupportedModels.has(candidateModel);
+      const useSearch =
+        process.env.ENABLE_GEMINI_SEARCH === 'true' &&
+        !liveMode &&
+        !searchUnsupportedModels.has(candidateModel);
       let rawText;
       try {
         rawText = await postGeminiGenerateContent({
@@ -1766,8 +1769,11 @@ async function callGeminiVision({
           },
         });
       } catch (err) {
-        if (useSearch && err && err.upstreamStatus === 400) {
-          searchUnsupportedModels.add(candidateModel);
+        if (
+          useSearch &&
+          err &&
+          (err.upstreamStatus === 400 || err.upstreamStatus === 403 || err.upstreamStatus === 429)
+        ) {
           rawText = await postGeminiGenerateContent({
             apiKey: activeKey,
             model: candidateModel,
@@ -1775,6 +1781,7 @@ async function callGeminiVision({
             fetchImpl,
             requestBody: { contents, generationConfig },
           });
+          searchUnsupportedModels.add(candidateModel);
         } else {
           throw err;
         }
