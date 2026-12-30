@@ -105,12 +105,59 @@ namespace AiOmniSosPc
         private readonly object _outLock = new object();
         private readonly List<IntPtr> _activeOutHdrs = new List<IntPtr>();
 
-        private IntPtr _hWaveIn = IntPtr.Zero;
-        private WaveInProc _waveInDelegate;
-        private readonly List<IntPtr> _inHdrs = new List<IntPtr>();
-        private readonly List<GCHandle> _inPins = new List<GCHandle>();
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumeratorCom { }
+
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+        }
+
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            int OpenPropertyStore(int stgmAccess, out IntPtr ppProperties);
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+            int GetState(out uint pdwState);
+        }
+
+        [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioClient
+        {
+            int Initialize(int ShareMode, int StreamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, ref Guid AudioSessionGuid);
+            int GetBufferSize(out uint pNumBufferFrames);
+            int GetStreamLatency(out long phnsLatency);
+            int GetCurrentPadding(out uint pNumPaddingFrames);
+            int IsFormatSupported(int ShareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+            int GetMixFormat(out IntPtr ppDeviceFormat);
+            int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+            int Start();
+            int Stop();
+            int Reset();
+            int SetEventHandle(IntPtr eventHandle);
+            int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+        }
+
+        [Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioCaptureClient
+        {
+            int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+            int ReleaseBuffer(uint NumFramesRead);
+            int GetNextPacketSize(out uint pNumFramesInNextPacket);
+        }
+
         private volatile bool _capturing = false;
+        private Thread _captureThread;
+        private Thread _senderThread;
+        private readonly object _queueLock = new object();
+        private readonly Queue<byte[]> _pendingFrames = new Queue<byte[]>();
+        private readonly AutoResetEvent _queueSignal = new AutoResetEvent(false);
         private Action<byte[]> _onCapturedFrame;
+        public string LastCaptureError { get; private set; }
+        public string LastCaptureInfo { get; private set; }
 
         private static WAVEFORMATEX Create8kMonoFormat()
         {
@@ -209,78 +256,236 @@ namespace AiOmniSosPc
         {
             if (_capturing) return true;
             _onCapturedFrame = onFrame;
-            WAVEFORMATEX fmt = Create8kMonoFormat();
-            _waveInDelegate = OnWaveInCallback;
+            LastCaptureError = null;
+            LastCaptureInfo = null;
+            lock (_queueLock) { _pendingFrames.Clear(); }
 
-            if (waveInOpen(out _hWaveIn, -1, ref fmt, _waveInDelegate, IntPtr.Zero, CALLBACK_FUNCTION) != 0)
+            var readyEvent = new ManualResetEventSlim(false);
+            bool initOk = false;
+            _capturing = true;
+
+            _senderThread = new Thread(delegate()
             {
-                _hWaveIn = IntPtr.Zero;
+                while (_capturing)
+                {
+                    _queueSignal.WaitOne(100);
+                    while (_capturing)
+                    {
+                        byte[] frame = null;
+                        lock (_queueLock)
+                        {
+                            if (_pendingFrames.Count > 0)
+                                frame = _pendingFrames.Dequeue();
+                        }
+                        if (frame == null) break;
+                        try
+                        {
+                            Action<byte[]> cb = _onCapturedFrame;
+                            if (cb != null) cb(frame);
+                        }
+                        catch { }
+                    }
+                }
+            }) { IsBackground = true, Name = "BtVoiceSender" };
+            _senderThread.Start();
+
+            _captureThread = new Thread(delegate()
+            {
+                IAudioClient ac = null;
+                IAudioCaptureClient cc = null;
+                IntPtr pFmt = IntPtr.Zero;
+                try
+                {
+                    var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                    IMMDevice dev;
+                    int rc = enumerator.GetDefaultAudioEndpoint(1, 0, out dev);
+                    if (rc != 0 || dev == null)
+                    {
+                        rc = enumerator.GetDefaultAudioEndpoint(1, 2, out dev);
+                    }
+                    if (rc != 0 || dev == null)
+                    {
+                        LastCaptureError = "Chưa có micro mặc định trên máy tính (rc=0x" + rc.ToString("X") + ").";
+                        readyEvent.Set();
+                        return;
+                    }
+
+                    Guid iidAC = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                    object oAC;
+                    rc = dev.Activate(ref iidAC, 23, IntPtr.Zero, out oAC);
+                    if (rc != 0 || oAC == null)
+                    {
+                        LastCaptureError = "Không kích hoạt được thiết bị micro (rc=0x" + rc.ToString("X") + ").";
+                        readyEvent.Set();
+                        return;
+                    }
+                    ac = (IAudioClient)oAC;
+
+                    rc = ac.GetMixFormat(out pFmt);
+                    if (rc != 0 || pFmt == IntPtr.Zero)
+                    {
+                        LastCaptureError = "Không đọc được định dạng micro (rc=0x" + rc.ToString("X") + ").";
+                        readyEvent.Set();
+                        return;
+                    }
+
+                    ushort fmtTag = (ushort)Marshal.ReadInt16(pFmt, 0);
+                    ushort channels = Math.Max((ushort)1, (ushort)Marshal.ReadInt16(pFmt, 2));
+                    int srcRate = Math.Max(8000, Marshal.ReadInt32(pFmt, 4));
+                    ushort blockAlign = Math.Max((ushort)2, (ushort)Marshal.ReadInt16(pFmt, 12));
+                    ushort bits = Math.Max((ushort)8, (ushort)Marshal.ReadInt16(pFmt, 14));
+                    bool isFloat = (fmtTag == 3) || (fmtTag == 0xFFFE && Marshal.ReadInt32(pFmt, 24) == 3);
+
+                    Guid sg = Guid.Empty;
+                    rc = ac.Initialize(0, 0, 1000000, 0, pFmt, ref sg);
+                    if (rc != 0)
+                    {
+                        LastCaptureError = "Micro đang bị chiếm hoặc không hỗ trợ WASAPI shared (rc=0x" + rc.ToString("X") + ").";
+                        readyEvent.Set();
+                        return;
+                    }
+
+                    Guid iidCC = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+                    object oCC;
+                    rc = ac.GetService(ref iidCC, out oCC);
+                    if (rc != 0 || oCC == null)
+                    {
+                        LastCaptureError = "Không tạo được luồng thu WASAPI (rc=0x" + rc.ToString("X") + ").";
+                        readyEvent.Set();
+                        return;
+                    }
+                    cc = (IAudioCaptureClient)oCC;
+
+                    rc = ac.Start();
+                    if (rc != 0)
+                    {
+                        LastCaptureError = "Không bắt đầu thu micro được (rc=0x" + rc.ToString("X") + ").";
+                        readyEvent.Set();
+                        return;
+                    }
+
+                    LastCaptureInfo = string.Format("WASAPI {0}Hz {1}ch {2}-bit", srcRate, channels, bits);
+                    initOk = true;
+                    readyEvent.Set();
+
+                    byte[] chunk = new byte[1600]; // 100ms @ 8kHz mono PCM16
+                    int chunkPos = 0;
+                    double ratio = 8000.0 / srcRate;
+                    double acc = 0.0;
+                    double bucketSum = 0.0;
+                    int bucketCount = 0;
+
+                    while (_capturing)
+                    {
+                        uint pkt = 0;
+                        if (cc.GetNextPacketSize(out pkt) != 0 || pkt == 0)
+                        {
+                            Thread.Sleep(15);
+                            continue;
+                        }
+                        while (_capturing && cc.GetNextPacketSize(out pkt) == 0 && pkt > 0)
+                        {
+                            IntPtr pData;
+                            uint nFrames, flags;
+                            ulong dp, qp;
+                            if (cc.GetBuffer(out pData, out nFrames, out flags, out dp, out qp) != 0)
+                                break;
+                            try
+                            {
+                                bool silent = (flags & 2) != 0 || pData == IntPtr.Zero;
+                                int byteCount = (int)nFrames * blockAlign;
+                                byte[] raw = silent ? null : new byte[byteCount];
+                                if (!silent) Marshal.Copy(pData, raw, 0, byteCount);
+
+                                for (int f = 0; f < (int)nFrames; f++)
+                                {
+                                    float mono = 0f;
+                                    if (!silent)
+                                    {
+                                        int fOff = f * blockAlign;
+                                        for (int c = 0; c < channels; c++)
+                                        {
+                                            int cOff = fOff + c * (bits / 8);
+                                            if (isFloat && bits == 32 && cOff + 4 <= raw.Length)
+                                                mono += BitConverter.ToSingle(raw, cOff);
+                                            else if (bits == 16 && cOff + 2 <= raw.Length)
+                                                mono += BitConverter.ToInt16(raw, cOff) / 32768f;
+                                            else if (bits == 32 && cOff + 4 <= raw.Length)
+                                                mono += BitConverter.ToInt32(raw, cOff) / 2147483648f;
+                                        }
+                                        mono /= channels;
+                                    }
+
+                                    bucketSum += mono;
+                                    bucketCount++;
+                                    acc += ratio;
+                                    while (acc >= 1.0)
+                                    {
+                                        acc -= 1.0;
+                                        double avg = bucketCount > 0 ? (bucketSum / bucketCount) : 0.0;
+                                        int sVal = (int)Math.Round(avg * 32767.0);
+                                        if (sVal > 32767) sVal = 32767;
+                                        if (sVal < -32768) sVal = -32768;
+                                        chunk[chunkPos++] = (byte)(sVal & 0xFF);
+                                        chunk[chunkPos++] = (byte)((sVal >> 8) & 0xFF);
+                                        if (chunkPos >= chunk.Length)
+                                        {
+                                            byte[] ready = new byte[chunk.Length];
+                                            Array.Copy(chunk, 0, ready, 0, chunk.Length);
+                                            lock (_queueLock)
+                                            {
+                                                while (_pendingFrames.Count >= 8) _pendingFrames.Dequeue();
+                                                _pendingFrames.Enqueue(ready);
+                                            }
+                                            _queueSignal.Set();
+                                            chunkPos = 0;
+                                        }
+                                        bucketSum = 0.0;
+                                        bucketCount = 0;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                try { cc.ReleaseBuffer(nFrames); } catch { }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!initOk) LastCaptureError = "Lỗi thu micro PC: " + ex.Message;
+                    readyEvent.Set();
+                }
+                finally
+                {
+                    try { if (ac != null) ac.Stop(); } catch { }
+                    if (pFmt != IntPtr.Zero) try { Marshal.FreeCoTaskMem(pFmt); } catch { }
+                    try { if (cc != null) Marshal.ReleaseComObject(cc); } catch { }
+                    try { if (ac != null) Marshal.ReleaseComObject(ac); } catch { }
+                }
+            }) { IsBackground = true, Name = "WasapiMicCapture" };
+            _captureThread.SetApartmentState(ApartmentState.MTA);
+            _captureThread.Start();
+
+            readyEvent.Wait(1200);
+            if (!initOk)
+            {
+                StopCapture();
                 return false;
             }
-
-            _capturing = true;
-            for (int i = 0; i < 4; i++)
-            {
-                byte[] buf = new byte[1600]; // 100ms @ 8kHz mono PCM16
-                GCHandle pin = GCHandle.Alloc(buf, GCHandleType.Pinned);
-                var hdr = new WAVEHDR
-                {
-                    lpData = pin.AddrOfPinnedObject(),
-                    dwBufferLength = (uint)buf.Length
-                };
-                IntPtr hdrPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
-                Marshal.StructureToPtr(hdr, hdrPtr, false);
-                waveInPrepareHeader(_hWaveIn, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
-                waveInAddBuffer(_hWaveIn, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
-                _inPins.Add(pin);
-                _inHdrs.Add(hdrPtr);
-            }
-            waveInStart(_hWaveIn);
             return true;
-        }
-
-        private void OnWaveInCallback(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
-        {
-            if (uMsg != WIM_DATA || !_capturing || dwParam1 == IntPtr.Zero) return;
-            try
-            {
-                var hdr = (WAVEHDR)Marshal.PtrToStructure(dwParam1, typeof(WAVEHDR));
-                if (hdr.dwBytesRecorded > 0 && hdr.lpData != IntPtr.Zero)
-                {
-                    byte[] pcm = new byte[hdr.dwBytesRecorded];
-                    Marshal.Copy(hdr.lpData, pcm, 0, pcm.Length);
-                    Action<byte[]> cb = _onCapturedFrame;
-                    if (cb != null) cb(pcm);
-                }
-                if (_capturing && _hWaveIn != IntPtr.Zero)
-                {
-                    waveInAddBuffer(_hWaveIn, dwParam1, Marshal.SizeOf(typeof(WAVEHDR)));
-                }
-            }
-            catch { }
         }
 
         public void StopCapture()
         {
             _capturing = false;
-            if (_hWaveIn != IntPtr.Zero)
-            {
-                try { waveInStop(_hWaveIn); } catch { }
-                try { waveInReset(_hWaveIn); } catch { }
-                foreach (IntPtr hdrPtr in _inHdrs)
-                {
-                    try { waveInUnprepareHeader(_hWaveIn, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR))); } catch { }
-                    Marshal.FreeHGlobal(hdrPtr);
-                }
-                _inHdrs.Clear();
-                foreach (GCHandle pin in _inPins)
-                {
-                    if (pin.IsAllocated) pin.Free();
-                }
-                _inPins.Clear();
-                try { waveInClose(_hWaveIn); } catch { }
-                _hWaveIn = IntPtr.Zero;
-            }
+            try { _queueSignal.Set(); } catch { }
+            try { if (_captureThread != null && _captureThread.IsAlive) _captureThread.Join(300); } catch { }
+            try { if (_senderThread != null && _senderThread.IsAlive) _senderThread.Join(300); } catch { }
+            _captureThread = null;
+            _senderThread = null;
+            lock (_queueLock) { _pendingFrames.Clear(); }
         }
 
         public void Dispose()
@@ -1131,13 +1336,13 @@ namespace AiOmniSosPc
             bool ok = _voice.StartCapture(SendCapturedAudioFrame);
             if (!ok)
             {
-                AddSystemMessage("Không mở được micro máy tính để gọi thoại.");
+                AddSystemMessage(_voice.LastCaptureError ?? "Không mở được micro máy tính để gọi thoại.");
                 EndVoiceCall(true);
                 return;
             }
             _callState = 3;
             UpdateCallUi();
-            AddSystemMessage("Đang gọi thoại Bluetooth 2 chiều với " + _callPeerName + ".");
+            AddSystemMessage("Đang gọi thoại Bluetooth 2 chiều với " + _callPeerName + " (Micro: " + (_voice.LastCaptureInfo ?? "OK") + ").");
         }
 
         private void EndVoiceCall(bool notifyPeer)
@@ -1175,7 +1380,7 @@ namespace AiOmniSosPc
             }
             else
             {
-                AddSystemMessage("Không mở được micro máy tính.");
+                AddSystemMessage(_voice.LastCaptureError ?? "Không mở được micro máy tính.");
             }
         }
 

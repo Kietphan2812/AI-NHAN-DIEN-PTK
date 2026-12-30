@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -138,33 +139,265 @@ class WakeAgcState {
   }
 }
 
-/// Offline on-device wake-word detector combining Sherpa-ONNX KWS + unboosted
-/// phoneme recognition over PCM16 audio stream without network calls or beeps.
+/// Background isolate worker entry that owns all Sherpa-ONNX native objects
+/// sequentially so UI frames and camera preview never block or double-free.
+void _wakeIsolateMain(SendPort replyPort) {
+  final cmdPort = ReceivePort();
+  replyPort.send(cmdPort.sendPort);
+
+  sherpa_onnx.KeywordSpotter? spotter;
+  sherpa_onnx.OnlineStream? stream;
+  sherpa_onnx.OnlineRecognizer? recognizer;
+  sherpa_onnx.OnlineStream? recStream;
+  final agc = WakeAgcState();
+  int? carryByte;
+  int recLastTokenCount = 0;
+  int recIdleChunks = 0;
+  int currentEpoch = 0;
+  var lastLevelAt = DateTime.fromMillisecondsSinceEpoch(0);
+  var lastTriggerAt = DateTime.fromMillisecondsSinceEpoch(0);
+  const sampleRate = 16000;
+  const cooldown = Duration(milliseconds: 1600);
+
+  void resetDecoders() {
+    carryByte = null;
+    agc.reset();
+    recLastTokenCount = 0;
+    recIdleChunks = 0;
+    final s = spotter;
+    final ks = stream;
+    if (s != null && ks != null) {
+      s.reset(ks);
+    }
+    final rec = recognizer;
+    final rs = recStream;
+    if (rec != null && rs != null) {
+      rec.reset(rs);
+    }
+  }
+
+  void disposeNative() {
+    try {
+      stream?.free();
+      spotter?.free();
+      recStream?.free();
+      recognizer?.free();
+    } catch (_) {}
+    stream = null;
+    spotter = null;
+    recStream = null;
+    recognizer = null;
+  }
+
+  cmdPort.listen((dynamic rawMsg) {
+    if (rawMsg is! Map) return;
+    final cmd = rawMsg['cmd']?.toString() ?? '';
+
+    if (cmd == 'init') {
+      try {
+        disposeNative();
+        sherpa_onnx.initBindings();
+
+        final onlineModel = sherpa_onnx.OnlineModelConfig(
+          transducer: sherpa_onnx.OnlineTransducerModelConfig(
+            encoder: rawMsg['encoder'] as String,
+            decoder: rawMsg['decoder'] as String,
+            joiner: rawMsg['joiner'] as String,
+          ),
+          tokens: rawMsg['tokens'] as String,
+          numThreads: 1,
+          provider: 'cpu',
+          debug: false,
+          modelType: '',
+        );
+
+        final config = sherpa_onnx.KeywordSpotterConfig(
+          feat: const sherpa_onnx.FeatureConfig(sampleRate: sampleRate, featureDim: 80),
+          model: onlineModel,
+          maxActivePaths: 10,
+          numTrailingBlanks: 1,
+          keywordsScore: 2.0,
+          keywordsThreshold: 0.08,
+          keywordsFile: rawMsg['keywords'] as String,
+        );
+
+        spotter = sherpa_onnx.KeywordSpotter(config);
+        stream = spotter!.createStream();
+
+        try {
+          final recModel = sherpa_onnx.OnlineModelConfig(
+            transducer: onlineModel.transducer,
+            tokens: rawMsg['tokens'] as String,
+            numThreads: 1,
+            provider: 'cpu',
+            debug: false,
+            modelType: '',
+          );
+          recognizer = sherpa_onnx.OnlineRecognizer(
+            sherpa_onnx.OnlineRecognizerConfig(
+              feat: const sherpa_onnx.FeatureConfig(sampleRate: sampleRate, featureDim: 80),
+              model: recModel,
+              decodingMethod: 'greedy_search',
+              enableEndpoint: false,
+            ),
+          );
+          recStream = recognizer!.createStream();
+        } catch (_) {
+          recognizer = null;
+          recStream = null;
+        }
+
+        replyPort.send({'type': 'init', 'ok': true});
+      } catch (e) {
+        disposeNative();
+        replyPort.send({'type': 'init', 'ok': false, 'error': e.toString()});
+      }
+      return;
+    }
+
+    if (cmd == 'reset') {
+      currentEpoch = (rawMsg['epoch'] as int?) ?? currentEpoch;
+      resetDecoders();
+      return;
+    }
+
+    if (cmd == 'dispose') {
+      disposeNative();
+      cmdPort.close();
+      return;
+    }
+
+    if (cmd == 'audio') {
+      final msgEpoch = (rawMsg['epoch'] as int?) ?? -1;
+      if (msgEpoch != currentEpoch) return;
+      final s = spotter;
+      final ks = stream;
+      if (s == null || ks == null) return;
+
+      final transfer = rawMsg['pcm'] as TransferableTypedData?;
+      if (transfer == null) return;
+      final chunk = transfer.materialize().asUint8List();
+      if (chunk.isEmpty) return;
+
+      final Uint8List aligned;
+      if (carryByte != null) {
+        aligned = Uint8List(chunk.length + 1);
+        aligned[0] = carryByte!;
+        aligned.setRange(1, aligned.length, chunk);
+        carryByte = null;
+      } else {
+        aligned = chunk;
+      }
+
+      final usableLen = aligned.length & ~1;
+      if (aligned.length > usableLen) {
+        carryByte = aligned[usableLen];
+      }
+      if (usableLen < 2) return;
+
+      final bd = ByteData.sublistView(aligned, 0, usableLen);
+      final count = usableLen ~/ 2;
+      final samples = Float32List(count);
+      var peak = 0.0;
+      for (var i = 0; i < count; i++) {
+        final v = bd.getInt16(i * 2, Endian.little) / 32768.0;
+        samples[i] = v;
+        final av = v.abs();
+        if (av > peak) peak = av;
+      }
+
+      agc.apply(samples, peak);
+      final now = DateTime.now();
+      if (now.difference(lastLevelAt).inMilliseconds >= 90) {
+        lastLevelAt = now;
+        replyPort.send({
+          'type': 'level',
+          'epoch': msgEpoch,
+          'v': (peak * 6.0).clamp(0.0, 1.0),
+        });
+      }
+
+      ks.acceptWaveform(samples: samples, sampleRate: sampleRate);
+      while (s.isReady(ks)) {
+        s.decode(ks);
+      }
+      var detected = s.getResult(ks).keyword.trim();
+
+      if (detected.isEmpty && recognizer != null && recStream != null) {
+        final rec = recognizer!;
+        final rs = recStream!;
+        rs.acceptWaveform(samples: samples, sampleRate: sampleRate);
+        while (rec.isReady(rs)) {
+          rec.decode(rs);
+        }
+        final tokens = rec.getResult(rs).tokens;
+        if (tokens.length == recLastTokenCount) {
+          recIdleChunks += 1;
+        } else {
+          recLastTokenCount = tokens.length;
+          recIdleChunks = 0;
+        }
+        final matched = matchWakeTokens(
+          tokens,
+          isPause: tokens.isNotEmpty && recIdleChunks >= 4,
+        );
+        if (matched != null) {
+          detected = '@$matched';
+        } else if ((recIdleChunks >= 12 && tokens.isNotEmpty) || tokens.length > 24) {
+          rec.reset(rs);
+          recLastTokenCount = 0;
+          recIdleChunks = 0;
+        }
+      }
+
+      if (detected.isEmpty) return;
+
+      resetDecoders();
+      if (now.difference(lastTriggerAt) < cooldown) return;
+      lastTriggerAt = now;
+      replyPort.send({
+        'type': 'keyword',
+        'epoch': msgEpoch,
+        'kw': detected,
+      });
+    }
+  });
+}
+
+/// Offline on-device wake-word detector running Sherpa-ONNX in a dedicated
+/// background Isolate so tapping PTK/Kiet never lags or freezes the UI thread.
 class OfflineWakeWordService {
   static const int _sampleRate = 16000;
-  static const Duration _cooldown = Duration(milliseconds: 1600);
   static const String _modelRevision = 'kws_zh_en_2025_12_20_v5';
 
-  sherpa_onnx.KeywordSpotter? _spotter;
-  sherpa_onnx.OnlineStream? _stream;
-  sherpa_onnx.OnlineRecognizer? _recognizer;
-  sherpa_onnx.OnlineStream? _recStream;
+  Isolate? _workerIsolate;
+  SendPort? _workerPort;
+  ReceivePort? _mainPort;
+  StreamSubscription<dynamic>? _workerSub;
+  Completer<bool>? _initWorkerCompleter;
+  Future<bool>? _ensureInitFuture;
+
   AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _audioSub;
+  Future<void> _opChain = Future<void>.value();
 
-  final WakeAgcState _agc = WakeAgcState();
   bool _initialized = false;
-  bool _initializing = false;
   bool _listening = false;
   bool _disposed = false;
-  int? _carryByte;
-  int _recLastTokenCount = 0;
-  int _recIdleChunks = 0;
+  int _epoch = 0;
   String? _lastError;
-  DateTime _lastTriggeredAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void Function(String keyword)? _onKeyword;
+  void Function(double level)? _onLevel;
 
   bool get isListening => _listening;
   String? get lastError => _lastError;
+
+  Future<T> _serialized<T>(Future<T> Function() fn) {
+    final next = _opChain.then((_) => fn(), onError: (_) => fn());
+    _opChain = next.then((_) {}, onError: (_) {});
+    return next;
+  }
 
   Future<String> _copyAssetFile(
     String dirPath,
@@ -182,20 +415,15 @@ class OfflineWakeWordService {
     return target.path;
   }
 
-  Future<bool> ensureInitialized() async {
-    if (_disposed) return false;
-    if (_initialized && _spotter != null && _stream != null) return true;
-    if (_initializing) {
-      while (_initializing && !_disposed) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-      return _initialized;
-    }
+  Future<bool> ensureInitialized() {
+    if (_disposed) return Future.value(false);
+    if (_initialized && _workerPort != null) return Future.value(true);
+    return _ensureInitFuture ??= _doEnsureInitialized();
+  }
 
-    _initializing = true;
+  Future<bool> _doEnsureInitialized() async {
     _lastError = null;
     try {
-      sherpa_onnx.initBindings();
       final supportDir = await getApplicationSupportDirectory();
       final kwsDir = Directory('${supportDir.path}/kws');
       if (!await kwsDir.exists()) {
@@ -215,62 +443,66 @@ class OfflineWakeWordService {
         await revFile.writeAsString(_modelRevision, flush: true);
       }
 
-      final onlineModel = sherpa_onnx.OnlineModelConfig(
-        transducer: sherpa_onnx.OnlineTransducerModelConfig(
-          encoder: encoderPath,
-          decoder: decoderPath,
-          joiner: joinerPath,
-        ),
-        tokens: tokensPath,
-        numThreads: 2,
-        provider: 'cpu',
-        debug: false,
-        modelType: '',
-      );
+      if (_disposed) return false;
 
-      final config = sherpa_onnx.KeywordSpotterConfig(
-        feat: const sherpa_onnx.FeatureConfig(sampleRate: _sampleRate, featureDim: 80),
-        model: onlineModel,
-        maxActivePaths: 10,
-        numTrailingBlanks: 1,
-        keywordsScore: 2.0,
-        keywordsThreshold: 0.08,
-        keywordsFile: keywordsPath,
-      );
+      _mainPort ??= ReceivePort();
+      final portCompleter = Completer<SendPort>();
+      final initCompleter = Completer<bool>();
+      _initWorkerCompleter = initCompleter;
 
-      _spotter = sherpa_onnx.KeywordSpotter(config);
-      _stream = _spotter!.createStream();
+      await _workerSub?.cancel();
+      _workerSub = _mainPort!.listen((dynamic msg) {
+        if (msg is SendPort) {
+          if (!portCompleter.isCompleted) portCompleter.complete(msg);
+          return;
+        }
+        if (msg is! Map) return;
+        final type = msg['type']?.toString() ?? '';
+        if (type == 'init') {
+          final ok = msg['ok'] == true;
+          if (!ok) _lastError = msg['error']?.toString();
+          if (!initCompleter.isCompleted) initCompleter.complete(ok);
+          return;
+        }
+        if (_disposed || !_listening) return;
+        final msgEpoch = (msg['epoch'] as int?) ?? -1;
+        if (msgEpoch != _epoch) return;
+        if (type == 'level') {
+          final v = (msg['v'] as num?)?.toDouble() ?? 0.0;
+          _onLevel?.call(v);
+        } else if (type == 'keyword') {
+          final kw = msg['kw']?.toString() ?? '';
+          if (kw.isNotEmpty) {
+            _onKeyword?.call(kw);
+          }
+        }
+      });
 
-      try {
-        final recModel = sherpa_onnx.OnlineModelConfig(
-          transducer: onlineModel.transducer,
-          tokens: tokensPath,
-          numThreads: 1,
-          provider: 'cpu',
-          debug: false,
-          modelType: '',
-        );
-        _recognizer = sherpa_onnx.OnlineRecognizer(
-          sherpa_onnx.OnlineRecognizerConfig(
-            feat: const sherpa_onnx.FeatureConfig(sampleRate: _sampleRate, featureDim: 80),
-            model: recModel,
-            decodingMethod: 'greedy_search',
-            enableEndpoint: false,
-          ),
-        );
-        _recStream = _recognizer!.createStream();
-      } catch (_) {
-        _recognizer = null;
-        _recStream = null;
+      _workerIsolate?.kill(priority: Isolate.immediate);
+      _workerIsolate = await Isolate.spawn(_wakeIsolateMain, _mainPort!.sendPort);
+      final sendPort = await portCompleter.future.timeout(const Duration(seconds: 5));
+      _workerPort = sendPort;
+
+      sendPort.send({
+        'cmd': 'init',
+        'encoder': encoderPath,
+        'decoder': decoderPath,
+        'joiner': joinerPath,
+        'tokens': tokensPath,
+        'keywords': keywordsPath,
+      });
+
+      final ok = await initCompleter.future.timeout(const Duration(seconds: 15));
+      _initialized = ok;
+      if (!ok) {
+        _ensureInitFuture = null;
       }
-
-      _initialized = true;
-      return true;
+      return ok;
     } catch (e) {
       _lastError = e.toString();
+      _initialized = false;
+      _ensureInitFuture = null;
       return false;
-    } finally {
-      _initializing = false;
     }
   }
 
@@ -288,205 +520,139 @@ class OfflineWakeWordService {
     required void Function(String keyword) onKeywordDetected,
     void Function(double level)? onAudioLevel,
     void Function(Object error)? onError,
-  }) async {
-    if (_disposed) return false;
-    if (_listening && _audioSub != null) return true;
-    await stopListening();
-
-    final ready = await ensureInitialized();
-    if (!ready || _disposed) return false;
-
-    final recorder = _recorder ??= AudioRecorder();
-    final permitted = await recorder.hasPermission();
-    if (!permitted || _disposed) {
-      _lastError = 'Chưa được cấp quyền micro';
-      return false;
-    }
-
-    try {
-      _lastError = null;
-      _carryByte = null;
-      _recLastTokenCount = 0;
-      _recIdleChunks = 0;
-      _agc.reset();
-      if (_spotter != null && _stream != null) {
-        _spotter!.reset(_stream!);
+  }) {
+    return _serialized(() async {
+      if (_disposed) return false;
+      if (_listening && _audioSub != null) {
+        _onKeyword = onKeywordDetected;
+        _onLevel = onAudioLevel;
+        return true;
       }
-      if (_recognizer != null && _recStream != null) {
-        _recognizer!.reset(_recStream!);
+      await _stopListeningInternal();
+
+      final ready = await ensureInitialized();
+      if (!ready || _disposed) return false;
+
+      final recorder = _recorder ??= AudioRecorder();
+      final permitted = await recorder.hasPermission();
+      if (!permitted || _disposed) {
+        _lastError = 'Chưa được cấp quyền micro';
+        return false;
       }
 
-      // Use standard MIC without Android NoiseSuppressor so short Vietnamese plosives
-      // (/k/, /p/, /t/) are preserved cleanly without ColorOS/HAL attenuation.
-      final stream = await recorder.startStream(
-        const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: _sampleRate,
-          numChannels: 1,
-          echoCancel: false,
-          noiseSuppress: false,
-          autoGain: false,
-          androidConfig: AndroidRecordConfig(
-            audioSource: AndroidAudioSource.mic,
-          ),
-        ),
-      );
+      try {
+        _lastError = null;
+        final myEpoch = ++_epoch;
+        _onKeyword = onKeywordDetected;
+        _onLevel = onAudioLevel;
+        _workerPort?.send({'cmd': 'reset', 'epoch': myEpoch});
 
-      _listening = true;
-      _audioSub = stream.listen(
-        (chunk) {
-          if (!_listening || _disposed) return;
-          _processPcmChunk(chunk, onKeywordDetected, onAudioLevel);
-        },
-        onError: (Object err) {
-          _listening = false;
-          _lastError = err.toString();
-          onError?.call(err);
-        },
-        onDone: () {
-          _listening = false;
-        },
-        cancelOnError: false,
-      );
-      return true;
-    } catch (err) {
-      _listening = false;
-      _lastError = err.toString();
-      onError?.call(err);
-      return false;
-    }
+        // Use standard MIC without Android NoiseSuppressor so short Vietnamese plosives
+        // (/k/, /p/, /t/) are preserved cleanly without ColorOS/HAL attenuation.
+        final stream = await recorder
+            .startStream(
+              const RecordConfig(
+                encoder: AudioEncoder.pcm16bits,
+                sampleRate: _sampleRate,
+                numChannels: 1,
+                echoCancel: false,
+                noiseSuppress: false,
+                autoGain: false,
+                androidConfig: AndroidRecordConfig(
+                  audioSource: AndroidAudioSource.mic,
+                ),
+              ),
+            )
+            .timeout(const Duration(seconds: 4));
+
+        if (_disposed || myEpoch != _epoch) {
+          try {
+            if (await recorder.isRecording()) {
+              await recorder.stop().timeout(const Duration(seconds: 2));
+            }
+          } catch (_) {}
+          return false;
+        }
+
+        _listening = true;
+        _audioSub = stream.listen(
+          (chunk) {
+            if (!_listening || _disposed || myEpoch != _epoch) return;
+            _workerPort?.send({
+              'cmd': 'audio',
+              'epoch': myEpoch,
+              'pcm': TransferableTypedData.fromList([chunk]),
+            });
+          },
+          onError: (Object err) {
+            _listening = false;
+            _lastError = err.toString();
+            onError?.call(err);
+          },
+          onDone: () {
+            _listening = false;
+          },
+          cancelOnError: false,
+        );
+        return true;
+      } catch (err) {
+        _listening = false;
+        _lastError = err.toString();
+        onError?.call(err);
+        return false;
+      }
+    });
   }
 
-  void _resetDecoders() {
-    if (_spotter != null && _stream != null) {
-      _spotter!.reset(_stream!);
-    }
-    if (_recognizer != null && _recStream != null) {
-      _recognizer!.reset(_recStream!);
-    }
-    _recLastTokenCount = 0;
-    _recIdleChunks = 0;
-  }
-
-  void _processPcmChunk(
-    Uint8List chunk,
-    void Function(String keyword) onKeywordDetected,
-    void Function(double level)? onAudioLevel,
-  ) {
-    final spotter = _spotter;
-    final kwsStream = _stream;
-    if (spotter == null || kwsStream == null || chunk.isEmpty) return;
-
-    final Uint8List aligned;
-    if (_carryByte != null) {
-      aligned = Uint8List(chunk.length + 1);
-      aligned[0] = _carryByte!;
-      aligned.setRange(1, aligned.length, chunk);
-      _carryByte = null;
-    } else {
-      aligned = chunk;
-    }
-
-    final usableLen = aligned.length & ~1;
-    if (aligned.length > usableLen) {
-      _carryByte = aligned[usableLen];
-    }
-    if (usableLen < 2) return;
-
-    final bd = ByteData.sublistView(aligned, 0, usableLen);
-    final count = usableLen ~/ 2;
-    final samples = Float32List(count);
-    var peak = 0.0;
-    for (var i = 0; i < count; i++) {
-      final v = bd.getInt16(i * 2, Endian.little) / 32768.0;
-      samples[i] = v;
-      final av = v.abs();
-      if (av > peak) peak = av;
-    }
-
-    _agc.apply(samples, peak);
-    onAudioLevel?.call((peak * 6.0).clamp(0.0, 1.0));
-
-    kwsStream.acceptWaveform(samples: samples, sampleRate: _sampleRate);
-    while (spotter.isReady(kwsStream)) {
-      spotter.decode(kwsStream);
-    }
-
-    var detected = spotter.getResult(kwsStream).keyword.trim();
-
-    if (detected.isEmpty && _recognizer != null && _recStream != null) {
-      final rec = _recognizer!;
-      final recStream = _recStream!;
-      recStream.acceptWaveform(samples: samples, sampleRate: _sampleRate);
-      while (rec.isReady(recStream)) {
-        rec.decode(recStream);
-      }
-      final tokens = rec.getResult(recStream).tokens;
-      if (tokens.length == _recLastTokenCount) {
-        _recIdleChunks += 1;
-      } else {
-        _recLastTokenCount = tokens.length;
-        _recIdleChunks = 0;
-      }
-      final matched = matchWakeTokens(
-        tokens,
-        isPause: tokens.isNotEmpty && _recIdleChunks >= 4,
-      );
-      if (matched != null) {
-        detected = '@$matched';
-      } else if ((_recIdleChunks >= 12 && tokens.isNotEmpty) || tokens.length > 24) {
-        rec.reset(recStream);
-        _recLastTokenCount = 0;
-        _recIdleChunks = 0;
-      }
-    }
-
-    if (detected.isEmpty) return;
-
-    _resetDecoders();
-    final now = DateTime.now();
-    if (now.difference(_lastTriggeredAt) < _cooldown) return;
-    _lastTriggeredAt = now;
-
-    onKeywordDetected(detected);
-  }
-
-  Future<void> stopListening() async {
+  Future<void> _stopListeningInternal() async {
     _listening = false;
-    _carryByte = null;
+    _epoch += 1;
+    _onKeyword = null;
+    _onLevel = null;
+    _workerPort?.send({'cmd': 'reset', 'epoch': _epoch});
+
     final sub = _audioSub;
     _audioSub = null;
     if (sub != null) {
       try {
-        await sub.cancel();
+        await sub.cancel().timeout(const Duration(seconds: 1));
       } catch (_) {}
     }
     final recorder = _recorder;
     if (recorder != null) {
       try {
-        if (await recorder.isRecording()) {
-          await recorder.stop();
+        if (await recorder.isRecording().timeout(const Duration(seconds: 1))) {
+          await recorder.stop().timeout(const Duration(seconds: 2));
         }
       } catch (_) {}
     }
   }
 
-  Future<void> dispose() async {
+  Future<void> stopListening() {
+    return _serialized(_stopListeningInternal);
+  }
+
+  Future<void> dispose() {
     _disposed = true;
-    await stopListening();
-    try {
-      await _recorder?.dispose();
-    } catch (_) {}
-    _recorder = null;
-    try {
-      _stream?.free();
-      _spotter?.free();
-      _recStream?.free();
-      _recognizer?.free();
-    } catch (_) {}
-    _stream = null;
-    _spotter = null;
-    _recStream = null;
-    _recognizer = null;
+    _listening = false;
+    _epoch += 1;
+    return _serialized(() async {
+      await _stopListeningInternal();
+      try {
+        await _recorder?.dispose().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+      _recorder = null;
+      _workerPort?.send({'cmd': 'dispose'});
+      _workerPort = null;
+      await _workerSub?.cancel();
+      _workerSub = null;
+      _mainPort?.close();
+      _mainPort = null;
+      _workerIsolate?.kill(priority: Isolate.immediate);
+      _workerIsolate = null;
+      if (_initWorkerCompleter != null && !_initWorkerCompleter!.isCompleted) {
+        _initWorkerCompleter!.complete(false);
+      }
+    });
   }
 }

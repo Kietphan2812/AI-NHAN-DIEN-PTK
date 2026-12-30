@@ -1212,38 +1212,46 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     });
   }
 
+  bool _wakeToggleInFlight = false;
+
   Future<void> _togglePtkWakeMode() async {
-    final next = !_ptkWakeEnabled;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefPtkWake, next);
-    if (!mounted) return;
+    if (_wakeToggleInFlight) return;
+    _wakeToggleInFlight = true;
+    try {
+      final next = !_ptkWakeEnabled;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefPtkWake, next);
+      if (!mounted) return;
 
-    _wakeListenGeneration += 1;
-    _wakeRetryCount = 0;
-    setState(() {
-      _ptkWakeEnabled = next;
-      _errorBanner = null;
-    });
+      _wakeListenGeneration += 1;
+      _wakeRetryCount = 0;
+      setState(() {
+        _ptkWakeEnabled = next;
+        _errorBanner = null;
+      });
 
-    if (next) {
-      final permitted = await _offlineWake.hasMicPermission();
-      if (!permitted && mounted) {
-        await prefs.setBool(_prefPtkWake, false);
-        setState(() => _ptkWakeEnabled = false);
-        _showError('Chưa cấp quyền micro để bật chế độ chờ gọi "PTK / Kiệt".');
-        return;
+      if (next) {
+        final permitted = await _offlineWake.hasMicPermission();
+        if (!permitted && mounted) {
+          await prefs.setBool(_prefPtkWake, false);
+          setState(() => _ptkWakeEnabled = false);
+          _showError('Chưa cấp quyền micro để bật chế độ chờ gọi "PTK / Kiệt".');
+          return;
+        }
+        if (mounted && !_voiceListening && !_voiceAnswering && !_voiceSpeaking) {
+          unawaited(_startWakeWordListen(fromUserTap: true));
+        }
+      } else {
+        _wakeDebounceTimer?.cancel();
+        _wakeRestartTimer?.cancel();
+        if (_speechMode == _SpeechMode.wakePassive) {
+          _speechMode = _SpeechMode.idle;
+        }
+        await _offlineWake.stopListening();
+        if (mounted) setState(() {});
       }
-      if (mounted && !_voiceListening && !_voiceAnswering && !_voiceSpeaking) {
-        unawaited(_startWakeWordListen(fromUserTap: true));
-      }
-    } else {
-      _wakeDebounceTimer?.cancel();
-      _wakeRestartTimer?.cancel();
-      if (_speechMode == _SpeechMode.wakePassive) {
-        _speechMode = _SpeechMode.idle;
-      }
-      await _offlineWake.stopListening();
-      if (mounted) setState(() {});
+    } finally {
+      _wakeToggleInFlight = false;
     }
   }
 
