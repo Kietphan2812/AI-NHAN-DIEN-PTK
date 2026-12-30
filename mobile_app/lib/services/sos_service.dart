@@ -1,10 +1,52 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Estimates rough line-of-sight Bluetooth distance in meters from RSSI (dBm).
+double estimateDistanceMetersFromRssi(
+  int rssi, {
+  int txPower = -59,
+  double pathLossExponent = 2.6,
+}) {
+  if (rssi >= 0) return 0.5;
+  final ratio = (txPower - rssi) / (10.0 * pathLossExponent);
+  return math.pow(10.0, ratio).toDouble().clamp(0.5, 150.0);
+}
+
+/// Converts Bluetooth RSSI (-100 dBm .. -40 dBm) into a 0..100 signal percentage.
+int signalPercentFromRssi(int rssi) {
+  return (((rssi + 100) / 60.0) * 100.0).round().clamp(0, 100);
+}
+
+/// Computes exact geodesic distance in meters between two GPS points.
+double distanceMetersBetweenGps(
+  double lat1,
+  double lng1,
+  double lat2,
+  double lng2,
+) {
+  const earthRadiusM = 6371000.0;
+  final dLat = (lat2 - lat1) * math.pi / 180.0;
+  final dLng = (lng2 - lng1) * math.pi / 180.0;
+  final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+      math.cos(lat1 * math.pi / 180.0) *
+          math.cos(lat2 * math.pi / 180.0) *
+          math.sin(dLng / 2) *
+          math.sin(dLng / 2);
+  final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  return earthRadiusM * c;
+}
+
+String formatDistanceMeters(double meters) {
+  if (meters < 10) return '~${meters.toStringAsFixed(1)} m';
+  if (meters < 1000) return '~${meters.round()} m';
+  return '~${(meters / 1000.0).toStringAsFixed(2)} km';
+}
 
 class SosContactConfig {
   const SosContactConfig({
@@ -268,9 +310,25 @@ class SosService extends ChangeNotifier {
   bool _connectingDevice = false;
   bool get connectingDevice => _connectingDevice;
 
+  int? _peerSignalRssi;
+  int? get peerSignalRssi => _peerSignalRssi;
+
+  double? _peerDistanceMeters;
+  double? get peerDistanceMeters => _peerDistanceMeters;
+
+  String? _peerDistanceSource;
+  String? get peerDistanceSource => _peerDistanceSource;
+
+  String? _peerSignalLabel;
+  String? get peerSignalLabel => _peerSignalLabel;
+
+  int? _peerLastSeenMs;
+  int? get peerLastSeenMs => _peerLastSeenMs;
+
   final Set<String> _seenBlePackets = {};
   StreamSubscription<dynamic>? _bleSubscription;
   Timer? _flushTimer;
+  Timer? _blePingTimer;
   String? _activeServerUrl;
   bool _initialized = false;
 
@@ -622,6 +680,9 @@ class SosService extends ChangeNotifier {
         {'payload': payload},
       );
       _bleMeshActive = ok == true;
+      if (_bleMeshActive) {
+        _startBlePingTimer();
+      }
       notifyListeners();
       return _bleMeshActive;
     } catch (e) {
@@ -630,7 +691,30 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  void _startBlePingTimer() {
+    _blePingTimer?.cancel();
+    _blePingTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!_bleMeshActive) return;
+      final ping = jsonEncode(<String, dynamic>{
+        'n': _config.senderName.length > 14
+            ? _config.senderName.substring(0, 14)
+            : _config.senderName,
+        'p': 1,
+        if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
+        if (_lastLng != null) 'ln': double.parse(_lastLng!.toStringAsFixed(5)),
+        't': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      });
+      unawaited(
+        _channel
+            .invokeMethod<bool>('sendBluetoothMessage', {'payload': ping})
+            .catchError((_) => false),
+      );
+    });
+  }
+
   Future<void> stopBleMesh() async {
+    _blePingTimer?.cancel();
+    _blePingTimer = null;
     try {
       await _channel.invokeMethod('stopBluetoothMesh');
     } catch (_) {}
@@ -726,6 +810,9 @@ class SosService extends ChangeNotifier {
         _bleMeshActive = true;
         _connectedDeviceName = peer.name;
         _connectedDeviceAddress = peer.address;
+        if (peer.rssi != null) {
+          _updatePeerMetrics(sender: peer.name, rssi: peer.rssi, isRssiEstimate: true);
+        }
       }
       return ok == true;
     } catch (e) {
@@ -769,6 +856,9 @@ class SosService extends ChangeNotifier {
       } else {
         _discoveredDevices.add(dev);
       }
+      if (_connectedDeviceAddress == address && rssi != null) {
+        _updatePeerMetrics(sender: name, rssi: rssi, isRssiEstimate: true);
+      }
       notifyListeners();
       return;
     }
@@ -808,9 +898,21 @@ class SosService extends ChangeNotifier {
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final sender = (data['n'] ?? 'Đồng đội').toString();
+      final isPing = data['p'] == 1;
       final isSos = data['s'] == 1;
       final lat = (data['la'] as num?)?.toDouble();
       final lng = (data['ln'] as num?)?.toDouble();
+      _updatePeerMetrics(
+        sender: sender,
+        rssi: rssi,
+        peerLat: lat,
+        peerLng: lng,
+        isRssiEstimate: kind != 'bt_msg',
+      );
+      if (isPing) {
+        notifyListeners();
+        return;
+      }
       final text =
           (data['m'] ?? (isSos ? 'TÍN HIỆU SOS KHẨN CẤP!' : '')).toString();
       if (text.isEmpty && !isSos) return;
@@ -845,6 +947,39 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  void _updatePeerMetrics({
+    required String sender,
+    int? rssi,
+    double? peerLat,
+    double? peerLng,
+    bool isRssiEstimate = true,
+  }) {
+    _peerSignalLabel = sender;
+    _peerLastSeenMs = DateTime.now().millisecondsSinceEpoch;
+
+    double? gpsDist;
+    if (_lastLat != null && _lastLng != null && peerLat != null && peerLng != null) {
+      gpsDist = distanceMetersBetweenGps(_lastLat!, _lastLng!, peerLat, peerLng);
+    }
+
+    if (rssi != null && isRssiEstimate) {
+      _peerSignalRssi = rssi;
+    } else if (rssi != null && _peerSignalRssi == null) {
+      _peerSignalRssi = rssi;
+    }
+
+    if (gpsDist != null && gpsDist >= 12.0) {
+      _peerDistanceMeters = gpsDist;
+      _peerDistanceSource = 'GPS';
+    } else if (rssi != null && isRssiEstimate) {
+      _peerDistanceMeters = estimateDistanceMetersFromRssi(rssi);
+      _peerDistanceSource = 'Bluetooth';
+    } else if (gpsDist != null) {
+      _peerDistanceMeters = gpsDist;
+      _peerDistanceSource = 'GPS';
+    }
+  }
+
   Future<void> stopAllAlarms() async {
     _sosActive = false;
     await setSiren(false);
@@ -856,6 +991,7 @@ class SosService extends ChangeNotifier {
   void dispose() {
     _bleSubscription?.cancel();
     _flushTimer?.cancel();
+    _blePingTimer?.cancel();
     super.dispose();
   }
 }
