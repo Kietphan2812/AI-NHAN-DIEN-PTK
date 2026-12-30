@@ -592,4 +592,41 @@ void main() {
           .setMockMethodCallHandler(channel, null);
     }
   });
+
+  test('SosService maps ADMIN-PC to SOS and manages 4-peer group state', () {
+    expect(displaySosPeerName('ADMIN-PC'), equals('SOS'));
+    expect(isSosStationName('ADMIN-PC'), isTrue);
+    expect(displaySosPeerName('Máy Bạn B'), equals('Máy Bạn B'));
+    expect(isSosStationName('Máy Bạn B'), isFalse);
+
+    final sos = SosService();
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_connected',
+      'name': 'ADMIN-PC',
+      'address': 'AA:BB:CC:DD:EE:01',
+      'groupNames': ['ADMIN-PC', 'Bạn 2', 'Bạn 3', 'Bạn 4'],
+      'groupAddresses': [
+        'AA:BB:CC:DD:EE:01',
+        'AA:BB:CC:DD:EE:02',
+        'AA:BB:CC:DD:EE:03',
+        'AA:BB:CC:DD:EE:04',
+      ],
+    });
+    expect(sos.connectedGroupNames.length, equals(4));
+    expect(sos.connectedGroupAddresses.length, equals(4));
+
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_disconnected',
+      'name': 'Bạn 4',
+      'address': 'AA:BB:CC:DD:EE:04',
+      'groupNames': ['ADMIN-PC', 'Bạn 2', 'Bạn 3'],
+      'groupAddresses': [
+        'AA:BB:CC:DD:EE:01',
+        'AA:BB:CC:DD:EE:02',
+        'AA:BB:CC:DD:EE:03',
+      ],
+    });
+    expect(sos.connectedGroupNames.length, equals(3));
+    expect(sos.connectedDeviceName, equals('ADMIN-PC'));
+  });
 }

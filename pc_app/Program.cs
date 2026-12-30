@@ -513,11 +513,20 @@ namespace AiOmniSosPc
 
         private static readonly Guid RfcommUuid = new Guid("8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f");
 
+        private class PeerConn
+        {
+            public string Key;
+            public string Name;
+            public StreamSocket Socket;
+            public DataWriter Writer;
+            public readonly object WriteLock = new object();
+        }
+
         private RfcommServiceProvider _provider;
         private StreamSocketListener _listener;
-        private StreamSocket _peerSocket;
-        private DataWriter _peerWriter;
+        private readonly List<PeerConn> _peers = new List<PeerConn>();
         private readonly object _sockLock = new object();
+        private readonly Dictionary<string, long> _autoCooldownMs = new Dictionary<string, long>();
         private volatile bool _peerConnected = false;
         private volatile bool _closing = false;
 
@@ -654,8 +663,9 @@ namespace AiOmniSosPc
             });
             _pcNameText = new TextBlock
             {
-                Text = "Tên máy PC: " + Environment.MachineName + " • Đang bật RFCOMM...",
-                Foreground = HexBrush("#94A3B8"),
+                Text = "SOS • Trạm Cứu Hộ Nhóm Bluetooth (tự động ghép tối đa 4+ máy)",
+                Foreground = HexBrush("#EF4444"),
+                FontWeight = FontWeights.Bold,
                 FontSize = 11.5
             };
             titleCol.Children.Add(_pcNameText);
@@ -992,17 +1002,35 @@ namespace AiOmniSosPc
                     _listener.ConnectionReceived += delegate(StreamSocketListener s, StreamSocketListenerConnectionReceivedEventArgs args)
                     {
                         if (_closing) return;
-                        AttachPeerSocket(args.Socket, "Điện thoại");
-                        SendBtText("May tinh PC da san sang!", false, false);
+                        string rAddr = "";
+                        try { rAddr = args.Socket.Information.RemoteAddress.CanonicalName ?? ""; } catch { }
+                        AttachPeerSocket(args.Socket, "Điện thoại", rAddr);
+                        SendBtText("SOS PC da san sang ket noi nhom!", false, false);
                     };
                     AwaitAction(_listener.BindServiceNameAsync(_provider.ServiceId.AsString(), SocketProtectionLevel.PlainSocket));
                     _provider.StartAdvertising(_listener, true);
 
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        _pcNameText.Text = "Tên máy PC: " + Environment.MachineName + (hasBle ? " • BLE + Classic RFCOMM" : " • Classic RFCOMM (Gọi thoại + Ảnh)");
-                        AddSystemMessage("Sẵn sàng! Có thể nhắn tin, gọi thoại Bluetooth, bộ đàm & gửi ảnh sau khi kết nối với điện thoại.");
+                        _pcNameText.Text = "SOS • Trạm Cứu Hộ Nhóm Bluetooth (" + (hasBle ? "BLE + RFCOMM" : "Classic RFCOMM • Gọi thoại & Ảnh") + ")";
+                        _pcNameText.Foreground = HexBrush("#EF4444");
+                        AddSystemMessage("Sẵn sàng! Đang tự động quét và kết nối nhóm SOS (tối đa 4+ máy) mà không cần bấm thủ công.");
                     }));
+
+                    int autoPass = 0;
+                    while (!_closing)
+                    {
+                        try
+                        {
+                            if (CountPeers() < 4 && _callState == 0)
+                            {
+                                AutoScanAndConnectGroup(autoPass % 2 == 0);
+                                autoPass++;
+                            }
+                            Thread.Sleep(10000);
+                        }
+                        catch { Thread.Sleep(5000); }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1014,31 +1042,163 @@ namespace AiOmniSosPc
             });
         }
 
-        private void AttachPeerSocket(StreamSocket socket, string label)
+        private int CountPeers()
         {
-            DisconnectPeer(null);
+            lock (_sockLock) { return _peers.Count; }
+        }
+
+        private bool HasPeerKey(string key, string remoteAddr)
+        {
             lock (_sockLock)
             {
-                _peerSocket = socket;
-                _peerWriter = new DataWriter(socket.OutputStream);
-                _peerWriter.UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8;
-                _peerConnected = true;
+                foreach (var p in _peers)
+                {
+                    if (!string.IsNullOrEmpty(key) && p.Key == key) return true;
+                    if (!string.IsNullOrEmpty(remoteAddr))
+                    {
+                        try
+                        {
+                            if (p.Socket.Information.RemoteAddress.CanonicalName == remoteAddr) return true;
+                        }
+                        catch { }
+                    }
+                }
+                return false;
             }
+        }
 
+        private void AutoScanAndConnectGroup(bool includeUnpaired)
+        {
+            try
+            {
+                var found = new List<BtDeviceItem>();
+                var seen = new HashSet<string>();
+                bool[] modes = includeUnpaired ? new bool[] { true, false } : new bool[] { true };
+                foreach (bool paired in modes)
+                {
+                    string sel = BluetoothDevice.GetDeviceSelectorFromPairingState(paired);
+                    var devs = AwaitOp(DeviceInformation.FindAllAsync(sel));
+                    foreach (var d in devs)
+                    {
+                        if (!seen.Add(d.Id)) continue;
+                        string nm = string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name;
+                        found.Add(new BtDeviceItem { Id = d.Id, Name = nm, Paired = paired });
+                    }
+                }
+
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    _devices.Clear();
+                    _deviceList.Items.Clear();
+                    foreach (var item in found)
+                    {
+                        _devices.Add(item);
+                        _deviceList.Items.Add(item.DisplayLabel);
+                    }
+                    if (_devices.Count > 0 && _deviceList.SelectedIndex < 0) _deviceList.SelectedIndex = 0;
+                }));
+
+                long nowMs = DateTime.UtcNow.Ticks / 10000;
+                var svcId = RfcommServiceId.FromUuid(RfcommUuid);
+                foreach (var item in found)
+                {
+                    if (_closing || CountPeers() >= 6) break;
+                    if (HasPeerKey(item.Id, null)) continue;
+                    lock (_sockLock)
+                    {
+                        long lastTry;
+                        if (_autoCooldownMs.TryGetValue(item.Id, out lastTry) && (nowMs - lastTry) < 35000) continue;
+                        _autoCooldownMs[item.Id] = nowMs;
+                    }
+                    try
+                    {
+                        var btDev = AwaitOp(BluetoothDevice.FromIdAsync(item.Id));
+                        string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
+                        if (HasPeerKey(item.Id, canonAddr)) continue;
+                        var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
+                        if (res.Services.Count == 0) continue;
+                        var service = res.Services[0];
+                        var sock = new StreamSocket();
+                        AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
+                        string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? item.Name : btDev.Name;
+                        AttachPeerSocket(sock, peerName, item.Id);
+                        SendBtText("SOS PC da tu dong ket noi vao nhom!", false, false);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private void RefreshGroupBadgeUi(string logLine)
+        {
+            List<string> names = new List<string>();
+            lock (_sockLock)
+            {
+                foreach (var p in _peers) names.Add(p.Name);
+            }
+            bool any = names.Count > 0;
             Dispatcher.BeginInvoke(new Action(delegate
             {
                 _btnConnect.IsEnabled = true;
                 _btnConnect.Content = "Kết nối máy đã chọn";
-                _btnDisconnect.IsEnabled = true;
-                _btnCallToggle.IsEnabled = true;
-                _btnPtt.IsEnabled = true;
-                _btnPhoto.IsEnabled = true;
-                _statusBadge.Background = HexBrush("#064E3B");
-                _statusBadge.BorderBrush = HexBrush("#10B981");
-                _statusBadgeText.Text = "Đã nối: " + label;
-                _statusBadgeText.Foreground = HexBrush("#6EE7B7");
-                AddSystemMessage("Đã kết nối 2 chiều với " + label + "!");
+                _btnDisconnect.IsEnabled = any;
+                _btnCallToggle.IsEnabled = any;
+                _btnPtt.IsEnabled = any;
+                _btnPhoto.IsEnabled = any;
+                if (any)
+                {
+                    _statusBadge.Background = HexBrush("#064E3B");
+                    _statusBadge.BorderBrush = HexBrush("#10B981");
+                    _statusBadgeText.Text = names.Count > 1
+                        ? "Nhóm SOS: " + names.Count + " máy"
+                        : "Đã nối: " + names[0];
+                    _statusBadgeText.Foreground = HexBrush("#6EE7B7");
+                }
+                else
+                {
+                    _statusBadge.Background = HexBrush("#1E293B");
+                    _statusBadge.BorderBrush = HexBrush("#38BDF8");
+                    _statusBadgeText.Text = "Chờ kết nối Bluetooth";
+                    _statusBadgeText.Foreground = HexBrush("#7DD3FC");
+                }
+                if (!string.IsNullOrEmpty(logLine)) AddSystemMessage(logLine);
             }));
+        }
+
+        private void AttachPeerSocket(StreamSocket socket, string label, string deviceKey)
+        {
+            string rAddr = "";
+            try { rAddr = socket.Information.RemoteAddress.CanonicalName ?? ""; } catch { }
+            string key = !string.IsNullOrEmpty(deviceKey) ? deviceKey : (!string.IsNullOrEmpty(rAddr) ? rAddr : ("PEER_" + DateTime.UtcNow.Ticks));
+
+            PeerConn conn;
+            lock (_sockLock)
+            {
+                foreach (var existing in _peers)
+                {
+                    bool sameKey = !string.IsNullOrEmpty(deviceKey) && existing.Key == deviceKey;
+                    bool sameAddr = !string.IsNullOrEmpty(rAddr) && existing.Socket != null;
+                    if (sameAddr)
+                    {
+                        try { sameAddr = existing.Socket.Information.RemoteAddress.CanonicalName == rAddr; }
+                        catch { sameAddr = false; }
+                    }
+                    if (sameKey || sameAddr)
+                    {
+                        try { socket.Dispose(); } catch { }
+                        RefreshGroupBadgeUi(null);
+                        return;
+                    }
+                }
+                var writer = new DataWriter(socket.OutputStream);
+                writer.UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8;
+                conn = new PeerConn { Key = key, Name = label, Socket = socket, Writer = writer };
+                _peers.Add(conn);
+                _peerConnected = true;
+            }
+
+            RefreshGroupBadgeUi("Đã ghép vào nhóm SOS (" + CountPeers() + " máy): " + label + "!");
 
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -1046,7 +1206,7 @@ namespace AiOmniSosPc
                 try
                 {
                     var input = socket.InputStream;
-                    while (!_closing && _peerConnected)
+                    while (!_closing)
                     {
                         var buf = new Windows.Storage.Streams.Buffer(4096);
                         var res = AwaitReadOp(input.ReadAsync(buf, 4096, InputStreamOptions.Partial));
@@ -1074,12 +1234,28 @@ namespace AiOmniSosPc
                 catch { }
                 finally
                 {
-                    if (!_closing && _peerConnected)
-                    {
-                        DisconnectPeer("Thiết bị bên kia đã ngắt kết nối.");
-                    }
+                    RemoveSinglePeer(conn, label + " đã rời nhóm Bluetooth.");
                 }
             });
+        }
+
+        private void RemoveSinglePeer(PeerConn conn, string reason)
+        {
+            bool removed = false;
+            bool emptyAfter = true;
+            lock (_sockLock)
+            {
+                removed = _peers.Remove(conn);
+                emptyAfter = _peers.Count == 0;
+                _peerConnected = !emptyAfter;
+            }
+            if (removed)
+            {
+                try { if (conn.Writer != null) { conn.Writer.DetachStream(); conn.Writer.Dispose(); } } catch { }
+                try { if (conn.Socket != null) conn.Socket.Dispose(); } catch { }
+                if (emptyAfter) EndVoiceCall(false);
+                if (!_closing) RefreshGroupBadgeUi(reason);
+            }
         }
 
         private void ProcessRawLineFast(string line)
@@ -1107,32 +1283,23 @@ namespace AiOmniSosPc
         private void DisconnectPeer(string reason)
         {
             EndVoiceCall(false);
+            List<PeerConn> snapshot;
             bool wasConnected;
             lock (_sockLock)
             {
-                wasConnected = _peerConnected || _peerSocket != null;
+                wasConnected = _peers.Count > 0;
+                snapshot = new List<PeerConn>(_peers);
+                _peers.Clear();
                 _peerConnected = false;
-                try { if (_peerWriter != null) { _peerWriter.DetachStream(); _peerWriter.Dispose(); } } catch { }
-                try { if (_peerSocket != null) _peerSocket.Dispose(); } catch { }
-                _peerWriter = null;
-                _peerSocket = null;
+            }
+            foreach (var p in snapshot)
+            {
+                try { if (p.Writer != null) { p.Writer.DetachStream(); p.Writer.Dispose(); } } catch { }
+                try { if (p.Socket != null) p.Socket.Dispose(); } catch { }
             }
             if (wasConnected && !_closing)
             {
-                Dispatcher.BeginInvoke(new Action(delegate
-                {
-                    _btnConnect.IsEnabled = true;
-                    _btnConnect.Content = "Kết nối máy đã chọn";
-                    _btnDisconnect.IsEnabled = false;
-                    _btnCallToggle.IsEnabled = false;
-                    _btnPtt.IsEnabled = false;
-                    _btnPhoto.IsEnabled = false;
-                    _statusBadge.Background = HexBrush("#1E293B");
-                    _statusBadge.BorderBrush = HexBrush("#38BDF8");
-                    _statusBadgeText.Text = "Chờ kết nối Bluetooth";
-                    _statusBadgeText.Foreground = HexBrush("#7DD3FC");
-                    if (!string.IsNullOrEmpty(reason)) AddSystemMessage(reason);
-                }));
+                RefreshGroupBadgeUi(reason);
             }
         }
 
@@ -1237,8 +1404,8 @@ namespace AiOmniSosPc
                     var sock = new StreamSocket();
                     AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
                     string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? dev.Name : btDev.Name;
-                    AttachPeerSocket(sock, peerName);
-                    SendBtText("May tinh PC da ket noi voi ban!", false, false);
+                    AttachPeerSocket(sock, peerName, dev.Id);
+                    SendBtText("SOS PC da ket noi voi ban!", false, false);
                 }
                 catch (Exception ex)
                 {
@@ -1254,11 +1421,26 @@ namespace AiOmniSosPc
 
         private void WriteRawLineSync(string jsonLine)
         {
+            List<PeerConn> snapshot;
             lock (_sockLock)
             {
-                if (!_peerConnected || _peerWriter == null) return;
-                _peerWriter.WriteString(jsonLine + "\n");
-                AwaitStoreOp(_peerWriter.StoreAsync());
+                if (_peers.Count == 0) return;
+                snapshot = new List<PeerConn>(_peers);
+            }
+            foreach (var p in snapshot)
+            {
+                try
+                {
+                    lock (p.WriteLock)
+                    {
+                        p.Writer.WriteString(jsonLine + "\n");
+                        AwaitStoreOp(p.Writer.StoreAsync());
+                    }
+                }
+                catch
+                {
+                    RemoveSinglePeer(p, p.Name + " mất kết nối khi gửi.");
+                }
             }
         }
 
@@ -1295,14 +1477,14 @@ namespace AiOmniSosPc
 
         private void SendBtText(string text, bool isSos, bool showBubble)
         {
-            if (!_peerConnected || _peerWriter == null)
+            if (!_peerConnected)
             {
                 if (showBubble) AddSystemMessage("Chưa kết nối với điện thoại!");
                 return;
             }
             var payload = new Dictionary<string, object>
             {
-                { "n", "May tinh PC" },
+                { "n", "SOS" },
                 { "s", isSos ? 1 : 0 },
                 { "m", text },
                 { "t", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds }

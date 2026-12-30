@@ -100,7 +100,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     widget.sosService.addListener(_onServiceChanged);
     unawaited(widget.sosService.checkHasNetwork());
     unawaited(widget.sosService.refreshLocation());
-    unawaited(widget.sosService.startLiveSignalMonitor());
+    unawaited(widget.sosService.enterSosGroupMode());
   }
 
   void _onServiceChanged() {
@@ -753,9 +753,11 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                   const SizedBox(width: 6),
                                   Expanded(
                                     child: Text(
-                                      'Cách ${sos.peerSignalLabel ?? "máy kia"}: $distText ($statusLabel)',
-                                      style: const TextStyle(
-                                        color: Colors.white,
+                                      'Cách ${displaySosPeerName(sos.peerSignalLabel ?? "máy kia")}: $distText ($statusLabel)',
+                                      style: TextStyle(
+                                        color: isSosStationName(sos.peerSignalLabel)
+                                            ? const Color(0xFFEF4444)
+                                            : Colors.white,
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w700,
                                       ),
@@ -809,50 +811,95 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                       },
                     ),
                   ],
-                  if (sos.connectedDeviceName != null)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.bluetooth_connected_rounded,
-                            color: Color(0xFF34D399),
-                            size: 16,
+                  if (sos.connectedDeviceName != null ||
+                      sos.connectedGroupNames.isNotEmpty)
+                    Builder(
+                      builder: (_) {
+                        final groupList = sos.connectedGroupNames.isNotEmpty
+                            ? sos.connectedGroupNames
+                            : <String>[sos.connectedDeviceName!];
+                        final hasStation = groupList.any(isSosStationName);
+                        final formatted =
+                            groupList.map(displaySosPeerName).toList();
+                        final summary = formatted.length > 1
+                            ? 'Nhóm SOS (${formatted.length} máy): ${formatted.join(', ')}'
+                            : 'Đã kết nối: ${formatted.first}';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 7,
                           ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Đã kết nối: ${sos.connectedDeviceName}',
-                              style: const TextStyle(
-                                color: Color(0xFFA7F3D0),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          decoration: BoxDecoration(
+                            color: hasStation
+                                ? const Color(0xFFEF4444).withValues(alpha: 0.14)
+                                : const Color(0xFF10B981).withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: hasStation
+                                  ? const Color(0xFFEF4444).withValues(alpha: 0.65)
+                                  : const Color(0xFF10B981).withValues(alpha: 0.5),
                             ),
                           ),
-                          TextButton(
-                            onPressed: () => sos.disconnectBluetoothDevice(),
-                            child: const Text(
-                              'Ngắt',
-                              style: TextStyle(
-                                color: Color(0xFFFCA5A5),
-                                fontSize: 11.5,
+                          child: Row(
+                            children: [
+                              Icon(
+                                formatted.length > 1
+                                    ? Icons.groups_rounded
+                                    : Icons.bluetooth_connected_rounded,
+                                color: hasStation
+                                    ? const Color(0xFFEF4444)
+                                    : const Color(0xFF34D399),
+                                size: 17,
                               ),
-                            ),
+                              const SizedBox(width: 6),
+                              if (hasStation) ...[
+                                Container(
+                                  margin: const EdgeInsets.only(right: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFDC2626),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Text(
+                                    'SOS',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  summary,
+                                  style: TextStyle(
+                                    color: hasStation
+                                        ? const Color(0xFFFCA5A5)
+                                        : const Color(0xFFA7F3D0),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () => sos.disconnectBluetoothDevice(),
+                                child: const Text(
+                                  'Ngắt',
+                                  style: TextStyle(
+                                    color: Color(0xFFFCA5A5),
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   if (sos.discoveredDevices.isNotEmpty)
                     Container(
@@ -867,7 +914,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Thiết bị Bluetooth xung quanh (chạm để kết nối):',
+                            'Thiết bị nhóm SOS xung quanh (tự động ghép khi mở SOS):',
                             style: TextStyle(
                               color: Colors.white70,
                               fontSize: 11.5,
@@ -880,8 +927,14 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                             child: SingleChildScrollView(
                               child: Column(
                                 children: sos.discoveredDevices.map((dev) {
+                                  final upAddr = dev.address.toUpperCase();
                                   final isCurrent =
-                                      sos.connectedDeviceAddress == dev.address;
+                                      sos.connectedDeviceAddress?.toUpperCase() ==
+                                              upAddr ||
+                                          sos.connectedGroupAddresses
+                                              .contains(upAddr);
+                                  final isStation = isSosStationName(dev.name);
+                                  final shownName = displaySosPeerName(dev.name);
                                   final estDist = dev.rssi != null
                                       ? ' • ${formatDistanceMeters(estimateDistanceMetersFromRssi(dev.rssi!))}'
                                       : '';
@@ -894,17 +947,24 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                               ? Icons.bluetooth_connected_rounded
                                               : Icons.bluetooth_rounded,
                                           size: 16,
-                                          color: isCurrent
-                                              ? const Color(0xFF34D399)
-                                              : const Color(0xFF7DD3FC),
+                                          color: isStation
+                                              ? const Color(0xFFEF4444)
+                                              : (isCurrent
+                                                  ? const Color(0xFF34D399)
+                                                  : const Color(0xFF7DD3FC)),
                                         ),
                                         const SizedBox(width: 6),
                                         Expanded(
                                           child: Text(
-                                            '${dev.name}${dev.rssi != null ? ' (${dev.rssi} dBm$estDist)' : ''}',
+                                            '$shownName${dev.rssi != null ? ' (${dev.rssi} dBm$estDist)' : ''}',
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: Colors.white,
+                                            style: TextStyle(
+                                              color: isStation
+                                                  ? const Color(0xFFEF4444)
+                                                  : Colors.white,
+                                              fontWeight: isStation
+                                                  ? FontWeight.w800
+                                                  : FontWeight.w500,
                                               fontSize: 12.5,
                                             ),
                                           ),

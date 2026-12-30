@@ -7,6 +7,28 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+String displaySosPeerName(String? rawName) {
+  final trimmed = (rawName ?? '').trim();
+  if (trimmed.isEmpty) return 'Bluetooth';
+  final upper = trimmed.toUpperCase();
+  if (upper == 'ADMIN-PC' ||
+      upper == 'ADMIN' ||
+      upper == 'MAY TINH PC' ||
+      upper == 'SOS PC') {
+    return 'SOS';
+  }
+  return trimmed;
+}
+
+bool isSosStationName(String? rawName) {
+  final upper = (rawName ?? '').trim().toUpperCase();
+  return upper == 'SOS' ||
+      upper == 'ADMIN-PC' ||
+      upper == 'ADMIN' ||
+      upper == 'MAY TINH PC' ||
+      upper == 'SOS PC';
+}
+
 /// Estimates rough line-of-sight Bluetooth distance in meters from RSSI (dBm).
 double estimateDistanceMetersFromRssi(
   int rssi, {
@@ -312,6 +334,14 @@ class SosService extends ChangeNotifier {
 
   String? _connectedDeviceAddress;
   String? get connectedDeviceAddress => _connectedDeviceAddress;
+
+  final List<String> _connectedGroupNames = [];
+  List<String> get connectedGroupNames =>
+      List.unmodifiable(_connectedGroupNames);
+
+  final List<String> _connectedGroupAddresses = [];
+  List<String> get connectedGroupAddresses =>
+      List.unmodifiable(_connectedGroupAddresses);
 
   bool _connectingDevice = false;
   bool get connectingDevice => _connectingDevice;
@@ -742,6 +772,18 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  Future<void> enterSosGroupMode() async {
+    await requestPermissions();
+    if (!_bleMeshActive) {
+      await startBleMesh();
+    }
+    try {
+      await _channel.invokeMethod<bool>('startSosAutoGroup');
+    } catch (_) {}
+    await startLiveSignalMonitor();
+    unawaited(scanBluetoothDevices());
+  }
+
   void _startBlePingTimer() {
     _blePingTimer?.cancel();
     _blePingTick = 0;
@@ -1078,6 +1120,8 @@ class SosService extends ChangeNotifier {
     } catch (_) {}
     _connectedDeviceName = null;
     _connectedDeviceAddress = null;
+    _connectedGroupNames.clear();
+    _connectedGroupAddresses.clear();
     notifyListeners();
   }
 
@@ -1128,8 +1172,29 @@ class SosService extends ChangeNotifier {
 
     if (kind == 'bt_connected') {
       _bleMeshActive = true;
-      _connectedDeviceName = event['name']?.toString() ?? 'Bluetooth';
-      _connectedDeviceAddress = event['address']?.toString();
+      final name = event['name']?.toString() ?? 'Bluetooth';
+      final addr = event['address']?.toString();
+      _connectedDeviceName = name;
+      _connectedDeviceAddress = addr;
+      final rawNames = event['groupNames'];
+      if (rawNames is List && rawNames.isNotEmpty) {
+        _connectedGroupNames
+          ..clear()
+          ..addAll(rawNames.map((e) => e.toString()));
+      } else if (!_connectedGroupNames.contains(name)) {
+        _connectedGroupNames.add(name);
+      }
+      final rawAddrs = event['groupAddresses'];
+      if (rawAddrs is List && rawAddrs.isNotEmpty) {
+        _connectedGroupAddresses
+          ..clear()
+          ..addAll(rawAddrs.map((e) => e.toString().toUpperCase()));
+      } else if (addr != null && addr.isNotEmpty) {
+        final up = addr.toUpperCase();
+        if (!_connectedGroupAddresses.contains(up)) {
+          _connectedGroupAddresses.add(up);
+        }
+      }
       if (_liveSignalMonitoring &&
           _connectedDeviceAddress != null &&
           _connectedDeviceAddress!.isNotEmpty) {
@@ -1140,12 +1205,30 @@ class SosService extends ChangeNotifier {
     }
 
     if (kind == 'bt_disconnected') {
-      _connectedDeviceName = null;
-      _connectedDeviceAddress = null;
-      _btCallState = BtCallState.idle;
-      _btCallPeerName = null;
-      _pttSpeaking = false;
-      onAfterBtMicStop?.call();
+      final rawNames = event['groupNames'];
+      final rawAddrs = event['groupAddresses'];
+      if (rawNames is List && rawNames.isNotEmpty) {
+        _connectedGroupNames
+          ..clear()
+          ..addAll(rawNames.map((e) => e.toString()));
+        _connectedGroupAddresses.clear();
+        if (rawAddrs is List) {
+          _connectedGroupAddresses
+              .addAll(rawAddrs.map((e) => e.toString().toUpperCase()));
+        }
+        _connectedDeviceName = _connectedGroupNames.first;
+        _connectedDeviceAddress =
+            _connectedGroupAddresses.isNotEmpty ? _connectedGroupAddresses.first : null;
+      } else {
+        _connectedGroupNames.clear();
+        _connectedGroupAddresses.clear();
+        _connectedDeviceName = null;
+        _connectedDeviceAddress = null;
+        _btCallState = BtCallState.idle;
+        _btCallPeerName = null;
+        _pttSpeaking = false;
+        onAfterBtMicStop?.call();
+      }
       notifyListeners();
       return;
     }

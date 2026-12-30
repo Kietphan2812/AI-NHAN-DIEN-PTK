@@ -1399,9 +1399,13 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
     }
     _voiceSessionActive = true;
     _voiceIdleStreak = 0;
-    await _offlineWake.stopListening();
+    try {
+      await _offlineWake.stopListening().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     _resolveTtsCompleter();
-    await _tts.stop();
+    try {
+      await _tts.stop().timeout(const Duration(seconds: 1));
+    } catch (_) {}
     if (mounted) {
       setState(() {
         _errorBanner = null;

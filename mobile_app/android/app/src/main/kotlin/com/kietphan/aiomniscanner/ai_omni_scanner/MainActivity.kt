@@ -92,10 +92,21 @@ class MainActivity : FlutterActivity() {
   private val seenPackets = LinkedHashMap<String, Long>()
   private val chunkBuffers = HashMap<Int, Array<String?>>()
 
+  private data class RfcommPeer(
+    val address: String,
+    val name: String,
+    val socket: BluetoothSocket,
+    val writer: OutputStreamWriter,
+  )
+
   @Volatile private var rfcommServerRunning = false
   private var rfcommServerSocket: BluetoothServerSocket? = null
-  private var rfcommPeerSocket: BluetoothSocket? = null
-  private var rfcommWriter: OutputStreamWriter? = null
+  private val rfcommPeers = java.util.concurrent.ConcurrentHashMap<String, RfcommPeer>()
+  private val nearbyAutoCandidates = java.util.concurrent.ConcurrentHashMap<String, Long>()
+  private val autoConnectCooldownMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+  @Volatile private var autoGroupRunning = false
+  private var autoGroupThread: Thread? = null
+  private var autoGroupReceiver: BroadcastReceiver? = null
   private var discoveryReceiver: BroadcastReceiver? = null
   private var liveMonitorRunning = false
   private var liveMonitorAddress: String = ""
@@ -185,6 +196,14 @@ class MainActivity : FlutterActivity() {
           }
           "stopBluetoothMesh" -> {
             stopBluetoothMesh()
+            result.success(true)
+          }
+          "startSosAutoGroup" -> {
+            startAutoGroupJoin()
+            result.success(true)
+          }
+          "stopSosAutoGroup" -> {
+            stopAutoGroupJoin()
             result.success(true)
           }
           "scanBluetoothDevices" -> scanBluetoothDevices(result)
@@ -616,7 +635,139 @@ class MainActivity : FlutterActivity() {
       sendRfcommLine(initialPayload)
       if (bleStarted) advertiseChunkedMessage(initialPayload)
     }
-    result.success(bleStarted || rfcommServerRunning || rfcommPeerSocket?.isConnected == true)
+    startAutoGroupJoin(adapter)
+    result.success(bleStarted || rfcommServerRunning || hasAnyRfcommPeer())
+  }
+
+  private fun hasAnyRfcommPeer(): Boolean {
+    return rfcommPeers.values.any { it.socket.isConnected }
+  }
+
+  private fun emitGroupEvent(eventName: String, name: String, address: String) {
+    val peersSnapshot = rfcommPeers.values.toList()
+    emitSosEvent(
+      hashMapOf(
+        "event" to eventName,
+        "name" to name,
+        "address" to address,
+        "groupCount" to peersSnapshot.size,
+        "groupNames" to peersSnapshot.map { it.name },
+        "groupAddresses" to peersSnapshot.map { it.address },
+      )
+    )
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startAutoGroupJoin(passedAdapter: BluetoothAdapter? = null) {
+    val adapter = passedAdapter
+      ?: (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+      ?: return
+    if (!adapter.isEnabled || autoGroupRunning) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      (!hasPermission(Manifest.permission.BLUETOOTH_SCAN) ||
+        !hasPermission(Manifest.permission.BLUETOOTH_CONNECT))
+    ) {
+      return
+    }
+    autoGroupRunning = true
+    if (autoGroupReceiver == null) {
+      val rec = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+          if (intent?.action != BluetoothDevice.ACTION_FOUND) return
+          val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+          } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+          }
+          val addr = device?.address?.uppercase() ?: return
+          if (addr.isNotEmpty()) {
+            nearbyAutoCandidates[addr] = System.currentTimeMillis()
+          }
+        }
+      }
+      autoGroupReceiver = rec
+      try {
+        val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          registerReceiver(rec, filter, Context.RECEIVER_EXPORTED)
+        } else {
+          registerReceiver(rec, filter)
+        }
+      } catch (_: Exception) {
+        autoGroupReceiver = null
+      }
+    }
+
+    autoGroupThread = thread(isDaemon = true, name = "SosAutoGroup") {
+      var pass = 0
+      while (autoGroupRunning && meshActive && adapter.isEnabled) {
+        try {
+          if (!btVoiceCaptureRunning && rfcommPeers.size < 6) {
+            val now = System.currentTimeMillis()
+            val candidates = LinkedHashSet<String>()
+            try {
+              for (dev in adapter.bondedDevices.orEmpty()) {
+                dev.address?.uppercase()?.let { if (it.isNotEmpty()) candidates.add(it) }
+              }
+            } catch (_: Exception) {}
+            for ((addr, ts) in nearbyAutoCandidates) {
+              if (now - ts < 180_000L) {
+                candidates.add(addr)
+              } else {
+                nearbyAutoCandidates.remove(addr)
+              }
+            }
+
+            for (addr in candidates) {
+              if (!autoGroupRunning || !meshActive || rfcommPeers.size >= 6 || btVoiceCaptureRunning) break
+              if (rfcommPeers[addr]?.socket?.isConnected == true) continue
+              val lastTry = autoConnectCooldownMs[addr] ?: 0L
+              if (now - lastTry < 35_000L) continue
+              autoConnectCooldownMs[addr] = now
+              try {
+                if (adapter.isDiscovering && discoveryReceiver == null) {
+                  adapter.cancelDiscovery()
+                }
+              } catch (_: Exception) {}
+              try {
+                val dev = adapter.getRemoteDevice(addr)
+                val sock = dev.createInsecureRfcommSocketToServiceRecord(RFCOMM_UUID)
+                sock.connect()
+                if (rfcommPeers[addr]?.socket?.isConnected == true) {
+                  try { sock.close() } catch (_: Exception) {}
+                } else {
+                  attachRfcommSocket(sock)
+                }
+              } catch (_: Exception) {}
+              Thread.sleep((150L + (addr.hashCode().let { if (it < 0) -it else it } % 250)).toLong())
+            }
+
+            if (pass % 2 == 0 && rfcommPeers.size < 4 && discoveryReceiver == null && !liveMonitorRunning) {
+              try {
+                if (!adapter.isDiscovering) adapter.startDiscovery()
+              } catch (_: Exception) {}
+            }
+            pass++
+          }
+          Thread.sleep(10_000L)
+        } catch (_: InterruptedException) {
+          break
+        } catch (_: Exception) {
+          try { Thread.sleep(5_000L) } catch (_: InterruptedException) { break }
+        }
+      }
+    }
+  }
+
+  private fun stopAutoGroupJoin() {
+    autoGroupRunning = false
+    try { autoGroupThread?.interrupt() } catch (_: Exception) {}
+    autoGroupThread = null
+    autoGroupReceiver?.let {
+      try { unregisterReceiver(it) } catch (_: Exception) {}
+    }
+    autoGroupReceiver = null
   }
 
   private fun broadcastBluetoothPayload(
@@ -668,24 +819,31 @@ class MainActivity : FlutterActivity() {
 
   @SuppressLint("MissingPermission")
   private fun attachRfcommSocket(socket: BluetoothSocket) {
-    disconnectRfcommPeer()
-    rfcommPeerSocket = socket
-    rfcommWriter = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
     val peerName = try {
       socket.remoteDevice?.name?.takeIf { it.isNotBlank() } ?: socket.remoteDevice?.address ?: "Bluetooth"
     } catch (_: Exception) {
       "Bluetooth"
     }
-    val peerAddr = try { socket.remoteDevice?.address ?: "" } catch (_: Exception) { "" }
-    emitSosEvent(
-      hashMapOf(
-        "event" to "bt_connected",
-        "name" to peerName,
-        "address" to peerAddr,
-      )
-    )
+    val peerAddr = try {
+      (socket.remoteDevice?.address ?: "").uppercase()
+    } catch (_: Exception) {
+      ""
+    }
+    val key = peerAddr.ifEmpty { "PEER_${System.currentTimeMillis()}" }
+    val existing = rfcommPeers[key]
+    if (existing != null && existing.socket.isConnected) {
+      // Avoid duplicate simultaneous connection collision dropping the active link.
+      try { socket.close() } catch (_: Exception) {}
+      emitGroupEvent("bt_connected", existing.name, key)
+      return
+    }
 
-    thread(isDaemon = true, name = "RfcommReader") {
+    val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
+    val peer = RfcommPeer(address = key, name = peerName, socket = socket, writer = writer)
+    rfcommPeers[key] = peer
+    emitGroupEvent("bt_connected", peerName, key)
+
+    thread(isDaemon = true, name = "RfcommReader-$key") {
       try {
         val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
         while (socket.isConnected) {
@@ -717,41 +875,60 @@ class MainActivity : FlutterActivity() {
         }
       } catch (_: Exception) {
       } finally {
-        if (rfcommPeerSocket === socket) {
-          disconnectRfcommPeer()
+        if (rfcommPeers[key]?.socket === socket) {
+          disconnectSinglePeer(key)
         }
       }
     }
   }
 
   private fun sendRfcommLine(payload: String): Boolean {
-    val writer = rfcommWriter ?: return false
-    val socket = rfcommPeerSocket ?: return false
-    if (!socket.isConnected) return false
-    return try {
-      lastRfcommWriteAtMs = System.currentTimeMillis()
-      synchronized(writer) {
-        writer.write(payload.replace("\n", " ") + "\n")
-        writer.flush()
+    if (rfcommPeers.isEmpty()) return false
+    val line = payload.replace("\n", " ") + "\n"
+    var sentAny = false
+    lastRfcommWriteAtMs = System.currentTimeMillis()
+    for (peer in rfcommPeers.values.toList()) {
+      if (!peer.socket.isConnected) {
+        disconnectSinglePeer(peer.address)
+        continue
       }
-      true
-    } catch (_: Exception) {
-      disconnectRfcommPeer()
-      false
+      try {
+        synchronized(peer.writer) {
+          peer.writer.write(line)
+          peer.writer.flush()
+        }
+        sentAny = true
+      } catch (_: Exception) {
+        disconnectSinglePeer(peer.address)
+      }
     }
+    return sentAny
+  }
+
+  private fun disconnectSinglePeer(address: String) {
+    val removed = rfcommPeers.remove(address) ?: return
+    try { removed.writer.close() } catch (_: Exception) {}
+    try { removed.socket.close() } catch (_: Exception) {}
+    if (!hasAnyRfcommPeer()) {
+      stopLiveSignalMonitor()
+      stopBtVoiceCapture()
+      stopBtAudioPlayer()
+    }
+    emitGroupEvent("bt_disconnected", removed.name, address)
   }
 
   private fun disconnectRfcommPeer() {
-    val hadPeer = rfcommPeerSocket != null
+    val hadAny = rfcommPeers.isNotEmpty()
     stopLiveSignalMonitor()
     stopBtVoiceCapture()
     stopBtAudioPlayer()
-    try { rfcommWriter?.close() } catch (_: Exception) {}
-    try { rfcommPeerSocket?.close() } catch (_: Exception) {}
-    rfcommWriter = null
-    rfcommPeerSocket = null
-    if (hadPeer) {
-      emitSosEvent(hashMapOf("event" to "bt_disconnected"))
+    for (key in rfcommPeers.keys.toList()) {
+      val p = rfcommPeers.remove(key) ?: continue
+      try { p.writer.close() } catch (_: Exception) {}
+      try { p.socket.close() } catch (_: Exception) {}
+    }
+    if (hadAny) {
+      emitGroupEvent("bt_disconnected", "", "")
     }
   }
 
@@ -1173,7 +1350,7 @@ class MainActivity : FlutterActivity() {
   private fun startBtVoiceCapture(senderName: String): Boolean {
     if (btVoiceCaptureRunning) return true
     if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return false
-    if (rfcommPeerSocket?.isConnected != true) return false
+    if (!hasAnyRfcommPeer()) return false
 
     val sampleRate = 8000
     val minBuf = AudioRecord.getMinBufferSize(
@@ -1215,7 +1392,7 @@ class MainActivity : FlutterActivity() {
       val frameBuf = ByteArray(1600) // 100ms @ 8kHz mono PCM16
       try {
         rec.startRecording()
-        while (btVoiceCaptureRunning && rfcommPeerSocket?.isConnected == true) {
+        while (btVoiceCaptureRunning && hasAnyRfcommPeer()) {
           val n = rec.read(frameBuf, 0, frameBuf.size)
           if (n > 0) {
             val b64 = Base64.encodeToString(frameBuf, 0, n, Base64.NO_WRAP)
@@ -1293,6 +1470,7 @@ class MainActivity : FlutterActivity() {
   private fun stopBluetoothMesh() {
     meshActive = false
     rfcommServerRunning = false
+    stopAutoGroupJoin()
     stopBtVoiceCapture()
     stopBtAudioPlayer()
     stopLiveSignalMonitor()

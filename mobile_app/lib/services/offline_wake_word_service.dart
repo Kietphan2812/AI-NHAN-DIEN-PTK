@@ -533,10 +533,12 @@ class OfflineWakeWordService {
       final ready = await ensureInitialized();
       if (!ready || _disposed) return false;
 
-      final recorder = _recorder ??= AudioRecorder();
+      final recorder = _recorder = AudioRecorder();
       final permitted = await recorder.hasPermission();
       if (!permitted || _disposed) {
         _lastError = 'Chưa được cấp quyền micro';
+        try { await recorder.dispose(); } catch (_) {}
+        _recorder = null;
         return false;
       }
 
@@ -619,11 +621,15 @@ class OfflineWakeWordService {
       } catch (_) {}
     }
     final recorder = _recorder;
+    _recorder = null;
     if (recorder != null) {
       try {
         if (await recorder.isRecording().timeout(const Duration(seconds: 1))) {
           await recorder.stop().timeout(const Duration(seconds: 2));
         }
+      } catch (_) {}
+      try {
+        await recorder.dispose().timeout(const Duration(seconds: 1));
       } catch (_) {}
     }
   }
