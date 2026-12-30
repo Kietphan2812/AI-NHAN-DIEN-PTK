@@ -1,8 +1,8 @@
 {
-  "versionCode": 15,
-  "versionName": "1.0.14",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.14-build/app-release.apk",
-  "releaseNotes": "🌿 Nature Mode v2.0 & 📚 Study Mode v2.0",
+  "versionCode": 16,
+  "versionName": "1.0.15",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.15/app-release.apk",
+  "releaseNotes": "Dùng 2+ Gemini API Key cùng lúc (xoay vòng chia tải & chuyển key tức thì), giữ độ nét 1600px cho cả Quét Live & Chụp ảnh, sửa lỗi biên dịch và tối ưu nhận diện.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
