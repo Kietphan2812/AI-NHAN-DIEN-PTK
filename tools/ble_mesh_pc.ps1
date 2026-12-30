@@ -125,16 +125,16 @@ $form.Controls.Add($lblStatus)
 $btnScan = New-Object System.Windows.Forms.Button
 $btnScan.Text = "Quet thiet bi BT"
 $btnScan.Location = New-Object System.Drawing.Point(14, 42)
-$btnScan.Size = New-Object System.Drawing.Size(130, 30)
+$btnScan.Size = New-Object System.Drawing.Size(118, 30)
 $btnScan.BackColor = [System.Drawing.Color]::FromArgb(16, 185, 129)
 $btnScan.ForeColor = [System.Drawing.Color]::Black
 $btnScan.FlatStyle = "Flat"
-$btnScan.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$btnScan.Font = New-Object System.Drawing.Font("Segoe UI", 8.8, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($btnScan)
 
 $cmbDevices = New-Object System.Windows.Forms.ComboBox
-$cmbDevices.Location = New-Object System.Drawing.Point(152, 43)
-$cmbDevices.Size = New-Object System.Drawing.Size(316, 28)
+$cmbDevices.Location = New-Object System.Drawing.Point(138, 43)
+$cmbDevices.Size = New-Object System.Drawing.Size(230, 28)
 $cmbDevices.DropDownStyle = "DropDownList"
 $cmbDevices.BackColor = [System.Drawing.Color]::FromArgb(23, 32, 48)
 $cmbDevices.ForeColor = [System.Drawing.Color]::White
@@ -142,12 +142,21 @@ $form.Controls.Add($cmbDevices)
 
 $btnConnect = New-Object System.Windows.Forms.Button
 $btnConnect.Text = "Ket noi"
-$btnConnect.Location = New-Object System.Drawing.Point(476, 42)
-$btnConnect.Size = New-Object System.Drawing.Size(96, 30)
+$btnConnect.Location = New-Object System.Drawing.Point(374, 42)
+$btnConnect.Size = New-Object System.Drawing.Size(80, 30)
 $btnConnect.BackColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
 $btnConnect.ForeColor = [System.Drawing.Color]::White
 $btnConnect.FlatStyle = "Flat"
 $form.Controls.Add($btnConnect)
+
+$btnWinBt = New-Object System.Windows.Forms.Button
+$btnWinBt.Text = "Cai dat BT"
+$btnWinBt.Location = New-Object System.Drawing.Point(460, 42)
+$btnWinBt.Size = New-Object System.Drawing.Size(112, 30)
+$btnWinBt.BackColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
+$btnWinBt.ForeColor = [System.Drawing.Color]::White
+$btnWinBt.FlatStyle = "Flat"
+$form.Controls.Add($btnWinBt)
 
 $txtLog = New-Object System.Windows.Forms.TextBox
 $txtLog.Multiline = $true
@@ -233,25 +242,39 @@ $script:PollTimer.Add_Tick({
     } catch {}
 })
 
+$btnWinBt.Add_Click({
+    try { Start-Process "ms-settings:bluetooth" } catch {}
+})
+
 $btnScan.Add_Click({
+    $btnScan.Enabled = $false
     $cmbDevices.Items.Clear()
     $script:ScannedDevices = @()
-    Append-ChatLine "[Dang quet] Tim cac dien thoai da ghep noi & xung quanh..."
+    $seenIds = New-Object 'System.Collections.Generic.HashSet[string]'
+    Append-ChatLine "[Dang quet ~10s] Dang tim ca thiet bi da ghep & chua ghep quanh day... (Hay mo man hinh Bluetooth tren dien thoai de may tinh nhin thay!)"
+    [System.Windows.Forms.Application]::DoEvents()
     try {
-        $selector = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelector()
-        $devs = Await-WinRtOp -Op ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)) -ResultType ([Windows.Devices.Enumeration.DeviceInformationCollection])
-        foreach ($d in $devs) {
-            $script:ScannedDevices += $d
-            $cmbDevices.Items.Add("$($d.Name)") | Out-Null
+        foreach ($paired in @($true, $false)) {
+            $selector = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelectorFromPairingState($paired)
+            $devs = Await-WinRtOp -Op ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($selector)) -ResultType ([Windows.Devices.Enumeration.DeviceInformationCollection])
+            $tag = if ($paired) { "Da ghep" } else { "Chua ghep" }
+            foreach ($d in $devs) {
+                if (-not $seenIds.Add($d.Id)) { continue }
+                $labelName = if ([string]::IsNullOrWhiteSpace($d.Name)) { $d.Id } else { $d.Name }
+                $script:ScannedDevices += $d
+                $cmbDevices.Items.Add("$labelName [$tag]") | Out-Null
+            }
         }
         if ($cmbDevices.Items.Count -gt 0) {
             $cmbDevices.SelectedIndex = 0
-            Append-ChatLine "[Quet xong] Tim thay $($cmbDevices.Items.Count) thiet bi Bluetooth. Chon dien thoai o o ben canh roi bam 'Ket noi'."
+            Append-ChatLine "[Quet xong] Tim thay $($cmbDevices.Items.Count) thiet bi Bluetooth. Chon dien thoai roi bam 'Ket noi'."
         } else {
-            Append-ChatLine "[Khong thay] Chua thay thiet bi nao da ghep noi. Hay bat Bluetooth tren dien thoai, hoac ghep noi Windows <-> Dien thoai 1 lan, hoac bam 'Quet Bluetooth' ngay trong app dien thoai."
+            Append-ChatLine "[Khong thay] Chua thay may nao. Hay mo man hinh Cai dat Bluetooth tren dien thoai hoac bam 'Cai dat BT' de ghep noi voi '$($env:COMPUTERNAME)'."
         }
     } catch {
         Append-ChatLine "[Loi quet] $($_.Exception.Message)"
+    } finally {
+        $btnScan.Enabled = $true
     }
 })
 
@@ -319,8 +342,9 @@ $form.Add_Shown({
         Await-WinRtAction -Action ($script:Listener.BindServiceNameAsync($script:Provider.ServiceId.AsString(), [Windows.Networking.Sockets.SocketProtectionLevel]::PlainSocket))
         $script:Provider.StartAdvertising($script:Listener, $true)
         $script:PollTimer.Start()
-        Set-PeerStatus "Trang thai: $bleNote | Dang cho ket noi RFCOMM..."
-        Append-ChatLine "San sang ($bleNote)! Cach nhanh nhat: ghep noi Bluetooth Windows <-> Dien thoai 1 lan, mo app dien thoai bam 'Quet Bluetooth' -> chon may tinh nay -> 'Ket noi'!"
+        Set-PeerStatus "Trang thai: Ten may: $($env:COMPUTERNAME) | Classic RFCOMM OK | Dang cho ket noi..."
+        Append-ChatLine "San sang ($bleNote)! Ten may tinh nay la '$($env:COMPUTERNAME)'."
+        Append-ChatLine "Meo ket noi nhanh: mo Bluetooth Settings tren dien thoai roi bam 'Quet thiet bi BT' o day (hoac bam 'Cai dat BT' de ghep 1 lan)."
     } catch {
         Append-ChatLine "[Loi khoi dong Bluetooth] $($_.Exception.Message)"
     }
