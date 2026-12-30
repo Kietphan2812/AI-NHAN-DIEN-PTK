@@ -1416,11 +1416,14 @@ async function postGroqChatCompletion({
   fetchImpl = fetch,
 }) {
   let response;
+  const effectiveMaxTokens = /qwen/i.test(model)
+    ? Math.min(maxTokens, 880)
+    : maxTokens;
   const body = {
     model,
     messages,
     temperature,
-    max_tokens: maxTokens,
+    max_tokens: effectiveMaxTokens,
   };
   if (/qwen/i.test(model)) {
     body.reasoning_effort = 'none';
