@@ -10,22 +10,33 @@ $null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumerat
 $null = [Windows.Networking.Sockets.StreamSocketListener, Windows.Networking.Sockets, ContentType = WindowsRuntime]
 $null = [Windows.Networking.Sockets.StreamSocket, Windows.Networking.Sockets, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType = WindowsRuntime]
-$null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.Buffer, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.IOutputStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.InputStreamOptions, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.IBuffer, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.UnicodeEncoding, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Security.Cryptography.CryptographicBuffer, Windows.Security.Cryptography, ContentType = WindowsRuntime]
+$null = [Windows.Security.Cryptography.BinaryStringEncoding, Windows.Security.Cryptography, ContentType = WindowsRuntime]
 
 $RFCOMM_UUID = [Guid]"8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f"
 $script:SenderName = "May tinh PC"
 $script:PeerSocket = $null
-$script:PeerWriter = $null
+$script:PeerConnected = $false
 $script:Provider = $null
 $script:Listener = $null
 $script:ScannedDevices = @()
+$script:WriteMethod = [Windows.Storage.Streams.IOutputStream].GetMethod("WriteAsync")
+$script:ReadMethod = [Windows.Storage.Streams.IInputStream].GetMethod("ReadAsync")
 
 $asTaskOpMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
 })[0]
 $asTaskActionMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+})[0]
+$asTaskProgMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperationWithProgress`2'
 })[0]
 
 function Await-WinRtOp {
@@ -62,20 +73,14 @@ function Set-PeerStatus {
 
 function Start-SocketReader {
     param([Windows.Networking.Sockets.StreamSocket]$Socket, [string]$Label)
-    try { if ($null -ne $script:PeerWriter) { $script:PeerWriter.DetachStream(); $script:PeerWriter.Dispose() } } catch {}
+    try { if ($null -ne $script:PeerSocket) { $script:PeerSocket.Dispose() } } catch {}
     $script:PeerSocket = $Socket
-    $script:PeerWriter = New-Object Windows.Storage.Streams.DataWriter($Socket.OutputStream)
-    $script:PeerWriter.UnicodeEncoding = [Windows.Storage.Streams.UnicodeEncoding]::Utf8
+    $script:PeerConnected = $true
+    $script:ReadTask = $null
+    $script:PendingBuffer = ""
 
     Set-PeerStatus "Trang thai: Da ket noi voi $Label! Nhan tin 2 chieu san sang."
     Append-ChatLine "[Ket noi thanh cong] Da noi Bluetooth voi: $Label"
-
-    $reader = New-Object Windows.Storage.Streams.DataReader($Socket.InputStream)
-    $reader.UnicodeEncoding = [Windows.Storage.Streams.UnicodeEncoding]::Utf8
-    $reader.InputStreamOptions = [Windows.Storage.Streams.InputStreamOptions]::Partial
-
-    $script:PollTimer.Tag = $reader
-    $script:PendingBuffer = ""
 }
 
 function Send-RfcommMessage {
@@ -84,8 +89,8 @@ function Send-RfcommMessage {
     if ([string]::IsNullOrEmpty($clean) -and -not $IsSos) { return }
     if ($IsSos -and [string]::IsNullOrEmpty($clean)) { $clean = "SOS khan cap tu May tinh PC!" }
 
-    if ($null -eq $script:PeerWriter) {
-        Append-ChatLine "[Chua ket noi] Hay bam 'Quet thiet bi BT' roi chon dien thoai va bam 'Ket noi' (hoac tren dien thoai quet & ket noi vao may tinh nay)."
+    if (-not $script:PeerConnected -or $null -eq $script:PeerSocket) {
+        Append-ChatLine "[Chua ket noi] Hay bam 'Quet thiet bi BT', chon dien thoai (VD: AIPHOME50) roi bam 'Ket noi'."
         return
     }
 
@@ -97,8 +102,13 @@ function Send-RfcommMessage {
     }
     $json = ($payloadObj | ConvertTo-Json -Compress) + "`n"
     try {
-        $script:PeerWriter.WriteString($json) | Out-Null
-        $null = Await-WinRtOp -Op ($script:PeerWriter.StoreAsync()) -ResultType ([uint32])
+        $dw = New-Object Windows.Storage.Streams.DataWriter
+        $dw.UnicodeEncoding = [Windows.Storage.Streams.UnicodeEncoding]::Utf8
+        $dw.WriteString($json) | Out-Null
+        $outBuf = $dw.DetachBuffer()
+        $wOp = $script:WriteMethod.Invoke($script:PeerSocket.OutputStream, @($outBuf))
+        $wTask = $asTaskProgMethod.MakeGenericMethod([uint32], [uint32]).Invoke($null, @($wOp))
+        $null = $wTask.GetAwaiter().GetResult()
         $ts = (Get-Date).ToString("HH:mm:ss")
         $tag = $(if ($IsSos) { " [SOS]" } else { "" })
         Append-ChatLine "[$ts] Toi (PC)${tag}: $clean"
@@ -196,27 +206,41 @@ $btnSos.FlatStyle = "Flat"
 $form.Controls.Add($btnSos)
 
 $script:PollTimer = New-Object System.Windows.Forms.Timer
-$script:PollTimer.Interval = 250
+$script:PollTimer.Interval = 200
 $script:PendingBuffer = ""
-$script:ReadInFlight = $null
+$script:ReadTask = $null
 
 $script:PollTimer.Add_Tick({
-    $reader = $script:PollTimer.Tag
-    if ($null -eq $reader) { return }
+    if (-not $script:PeerConnected -or $null -eq $script:PeerSocket) { return }
     try {
-        if ($null -eq $script:ReadInFlight) {
-            $script:ReadInFlight = $reader.LoadAsync(512)
+        if ($null -eq $script:ReadTask) {
+            $inBuf = New-Object Windows.Storage.Streams.Buffer(1024)
+            $rOp = $script:ReadMethod.Invoke(
+                $script:PeerSocket.InputStream,
+                @($inBuf, [uint32]1024, [Windows.Storage.Streams.InputStreamOptions]::Partial)
+            )
+            $script:ReadTask = $asTaskProgMethod.MakeGenericMethod([Windows.Storage.Streams.IBuffer], [uint32]).Invoke($null, @($rOp))
         }
-        if ($script:ReadInFlight.Status -eq [Windows.Foundation.AsyncStatus]::Completed) {
-            $count = $script:ReadInFlight.GetResults()
-            $script:ReadInFlight = $null
-            if ($count -eq 0) {
-                $script:PollTimer.Tag = $null
-                Set-PeerStatus "Trang thai: Mat ket noi voi dien thoai. Cho ket noi lai..."
+        if ($script:ReadTask.IsCompleted) {
+            if ($script:ReadTask.IsFaulted) {
+                $script:ReadTask = $null
+                $script:PeerConnected = $false
+                Set-PeerStatus "Trang thai: Mat ket noi voi dien thoai."
+                Append-ChatLine "[Ngat ket noi] Luong doc Bluetooth bi dong."
+                return
+            }
+            $resBuf = $script:ReadTask.GetAwaiter().GetResult()
+            $script:ReadTask = $null
+            if ($null -eq $resBuf -or $resBuf.Length -eq 0) {
+                $script:PeerConnected = $false
+                Set-PeerStatus "Trang thai: Mat ket noi voi dien thoai."
                 Append-ChatLine "[Ngat ket noi] Thiet bi ben kia da dong ket noi."
                 return
             }
-            $chunk = $reader.ReadString($count)
+            $chunk = [Windows.Security.Cryptography.CryptographicBuffer]::ConvertBinaryToString(
+                [Windows.Security.Cryptography.BinaryStringEncoding]::Utf8,
+                $resBuf
+            )
             $script:PendingBuffer += $chunk
             while ($script:PendingBuffer.Contains("`n")) {
                 $nl = $script:PendingBuffer.IndexOf("`n")
@@ -234,10 +258,6 @@ $script:PollTimer.Add_Tick({
                     }
                 }
             }
-        } elseif ($script:ReadInFlight.Status -eq [Windows.Foundation.AsyncStatus]::Error) {
-            $script:ReadInFlight = $null
-            $script:PollTimer.Tag = $null
-            Set-PeerStatus "Trang thai: Loi doc luong Bluetooth."
         }
     } catch {}
 })
@@ -298,6 +318,7 @@ $btnConnect.Add_Click({
         $sock = New-Object Windows.Networking.Sockets.StreamSocket
         Await-WinRtAction -Action ($sock.ConnectAsync($service.ConnectionHostName, $service.ConnectionServiceName, [Windows.Networking.Sockets.SocketProtectionLevel]::PlainSocket))
         Start-SocketReader -Socket $sock -Label $devInfo.Name
+        Send-RfcommMessage -Text "May tinh PC da ket noi voi ban!" -IsSos $false
     } catch {
         Append-ChatLine "[Loi ket noi] $($_.Exception.Message)"
     }
