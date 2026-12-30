@@ -156,8 +156,15 @@ namespace AiOmniSosPc
         private readonly Queue<byte[]> _pendingFrames = new Queue<byte[]>();
         private readonly AutoResetEvent _queueSignal = new AutoResetEvent(false);
         private Action<byte[]> _onCapturedFrame;
+        private volatile int _recentPeakInt16 = 0;
         public string LastCaptureError { get; private set; }
         public string LastCaptureInfo { get; private set; }
+        public int ConsumePeakPercent()
+        {
+            int p = _recentPeakInt16;
+            _recentPeakInt16 = 0;
+            return Math.Min(100, (int)Math.Round(p * 100.0 / 32767.0));
+        }
 
         private static WAVEFORMATEX Create8kMonoFormat()
         {
@@ -423,9 +430,12 @@ namespace AiOmniSosPc
                                     {
                                         acc -= 1.0;
                                         double avg = bucketCount > 0 ? (bucketSum / bucketCount) : 0.0;
-                                        int sVal = (int)Math.Round(avg * 32767.0);
+                                        double boosted = avg * 2.8;
+                                        int sVal = (int)Math.Round(boosted * 32767.0);
                                         if (sVal > 32767) sVal = 32767;
                                         if (sVal < -32768) sVal = -32768;
+                                        int absVal = Math.Abs(sVal);
+                                        if (absVal > _recentPeakInt16) _recentPeakInt16 = absVal;
                                         chunk[chunkPos++] = (byte)(sVal & 0xFF);
                                         chunk[chunkPos++] = (byte)((sVal >> 8) & 0xFF);
                                         if (chunkPos >= chunk.Length)
@@ -888,7 +898,7 @@ namespace AiOmniSosPc
             _btnPtt.IsEnabled = false;
             _btnPtt.PreviewMouseLeftButtonDown += delegate { StartPtt(); };
             _btnPtt.PreviewMouseLeftButtonUp += delegate { StopPtt(); };
-            _btnPtt.MouseLeave += delegate { if (_pttSpeaking) StopPtt(); };
+            _btnPtt.LostMouseCapture += delegate { if (_pttSpeaking) StopPtt(); };
             mediaRow.Children.Add(_btnPtt);
 
             _btnPhoto = MakeButton("Gửi ảnh qua BT", "#1D4ED8", "#FFFFFF", 136, 34);
@@ -1368,15 +1378,23 @@ namespace AiOmniSosPc
             }
         }
 
+        private volatile int _txAudioFrames = 0;
+        private volatile string _txAudioLastError = null;
+
         private void StartPtt()
         {
             if (!_peerConnected || _pttSpeaking) return;
+            _txAudioFrames = 0;
+            _txAudioLastError = null;
+            _voice.ConsumePeakPercent();
             _pttSpeaking = _voice.StartCapture(SendCapturedAudioFrame);
             if (_pttSpeaking)
             {
+                try { _btnPtt.CaptureMouse(); } catch { }
                 _btnPtt.Background = HexBrush("#DC2626");
                 _btnPtt.Foreground = Brushes.White;
                 _btnPtt.Content = "Đang nói... (Thả để dừng)";
+                AddSystemMessage("Đang phát bộ đàm (" + (_voice.LastCaptureInfo ?? "WASAPI") + ")...");
             }
             else
             {
@@ -1388,6 +1406,7 @@ namespace AiOmniSosPc
         {
             if (!_pttSpeaking) return;
             _pttSpeaking = false;
+            try { if (_btnPtt.IsMouseCaptured) _btnPtt.ReleaseMouseCapture(); } catch { }
             if (_callState != 3)
             {
                 try { _voice.StopCapture(); } catch { }
@@ -1395,6 +1414,13 @@ namespace AiOmniSosPc
             _btnPtt.Background = HexBrush("#1E293B");
             _btnPtt.Foreground = HexBrush("#7DD3FC");
             _btnPtt.Content = "Giữ để nói (Bộ đàm)";
+            int sent = _txAudioFrames;
+            int peakPct = _voice.ConsumePeakPercent();
+            string err = _txAudioLastError;
+            if (!string.IsNullOrEmpty(err))
+                AddSystemMessage("Lỗi gửi âm thanh bộ đàm: " + err);
+            else
+                AddSystemMessage(string.Format("Đã dừng bộ đàm (đã gửi {0} gói âm thanh, mức mic {1}%).", sent, peakPct));
         }
 
         private void SendCapturedAudioFrame(byte[] pcm)
@@ -1410,8 +1436,12 @@ namespace AiOmniSosPc
                     { "d", Convert.ToBase64String(pcm) }
                 };
                 WriteRawLineSync(ser.Serialize(pkt));
+                Interlocked.Increment(ref _txAudioFrames);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _txAudioLastError = ex.Message;
+            }
         }
 
         private void UpdateCallUi()

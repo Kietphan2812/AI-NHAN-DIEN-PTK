@@ -1257,7 +1257,7 @@ class MainActivity : FlutterActivity() {
         player = AudioTrack.Builder()
           .setAudioAttributes(
             AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+              .setUsage(AudioAttributes.USAGE_MEDIA)
               .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
               .build()
           )
@@ -1268,9 +1268,10 @@ class MainActivity : FlutterActivity() {
               .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
               .build()
           )
-          .setBufferSizeInBytes(minBuf * 2)
+          .setBufferSizeInBytes(minBuf * 3)
           .setTransferMode(AudioTrack.MODE_STREAM)
           .build()
+        player.setVolume(1.0f)
         player.play()
         btVoicePlayer = player
       }
