@@ -1229,8 +1229,11 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                       }
                                       final distTag = dM != null ? ' • ${formatDistanceMeters(dM)}' : '';
                                       final rssiTag = m.rssi != null ? ' (${m.rssi} dBm)' : '';
+                                      final relayTag = m.relayHops > 0
+                                          ? ' • Chuyển tiếp ${m.relayHops} chặng'
+                                          : '';
                                       return Text(
-                                        '${m.sender}$distTag$rssiTag',
+                                        '${m.sender}$distTag$rssiTag$relayTag',
                                         style: TextStyle(
                                           color: m.isSos
                                               ? const Color(0xFFFCA5A5)

@@ -10,6 +10,9 @@ import android.bluetooth.BluetoothSocket
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -77,8 +80,15 @@ class MainActivity : FlutterActivity() {
   private var bleAdvertiser: BluetoothLeAdvertiser? = null
   private var bleScanner: BluetoothLeScanner? = null
   private var advertiseCallback: AdvertiseCallback? = null
+  private var codedAdvCallback: Any? = null
   private var scanCallback: ScanCallback? = null
   private var meshActive = false
+  private var codedPhySupported = false
+  private var extendedAdvSupported = false
+  private val bleAdvLock = Any()
+  @Volatile private var bleBroadcastSeq = 0
+  @Volatile private var bleSendingNonPing = false
+  @Volatile private var lastBleRssiEmitMs = 0L
   private val seenPackets = LinkedHashMap<String, Long>()
   private val chunkBuffers = HashMap<Int, Array<String?>>()
 
@@ -170,7 +180,8 @@ class MainActivity : FlutterActivity() {
           }
           "sendBluetoothMessage" -> {
             val payload = call.argument<String>("payload") ?: ""
-            broadcastBluetoothPayload(payload, result)
+            val bleOnly = call.argument<Boolean>("bleOnly") == true
+            broadcastBluetoothPayload(payload, bleOnly, result)
           }
           "stopBluetoothMesh" -> {
             stopBluetoothMesh()
@@ -555,6 +566,16 @@ class MainActivity : FlutterActivity() {
 
     stopBluetoothMesh()
     meshActive = true
+    codedPhySupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try { adapter.isLeCodedPhySupported } catch (_: Exception) { false }
+    } else {
+      false
+    }
+    extendedAdvSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try { adapter.isLeExtendedAdvertisingSupported } catch (_: Exception) { false }
+    } else {
+      false
+    }
     startRfcommServer(adapter)
     bleScanner = adapter.bluetoothLeScanner
     bleAdvertiser = adapter.bluetoothLeAdvertiser
@@ -572,10 +593,19 @@ class MainActivity : FlutterActivity() {
         val filter = ScanFilter.Builder()
           .setManufacturerData(BLE_MFG_ID, byteArrayOf())
           .build()
-        val settings = ScanSettings.Builder()
+        val settingsBuilder = ScanSettings.Builder()
           .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-          .build()
-        bleScanner?.startScan(listOf(filter), settings, cb)
+          .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+          .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+          .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+          .setReportDelay(0L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          settingsBuilder.setLegacy(false)
+          if (codedPhySupported) {
+            settingsBuilder.setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+          }
+        }
+        bleScanner?.startScan(listOf(filter), settingsBuilder.build(), cb)
         bleStarted = true
       } catch (_: Exception) {
         scanCallback = null
@@ -589,12 +619,16 @@ class MainActivity : FlutterActivity() {
     result.success(bleStarted || rfcommServerRunning || rfcommPeerSocket?.isConnected == true)
   }
 
-  private fun broadcastBluetoothPayload(payload: String, result: MethodChannel.Result) {
+  private fun broadcastBluetoothPayload(
+    payload: String,
+    bleOnly: Boolean,
+    result: MethodChannel.Result,
+  ) {
     if (payload.isEmpty()) {
       result.success(false)
       return
     }
-    val rfcommSent = sendRfcommLine(payload)
+    val rfcommSent = if (!bleOnly) sendRfcommLine(payload) else false
     if (meshActive && bleAdvertiser != null) {
       advertiseChunkedMessage(payload)
     }
@@ -851,7 +885,7 @@ class MainActivity : FlutterActivity() {
             }
           }
           BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-            scheduleNextLiveSignalProbe(adapter, 450L)
+            scheduleNextLiveSignalProbe(adapter, 120L)
           }
         }
       }
@@ -867,7 +901,7 @@ class MainActivity : FlutterActivity() {
       registerReceiver(receiver, filter)
     }
 
-    scheduleNextLiveSignalProbe(adapter, 1200L)
+    scheduleNextLiveSignalProbe(adapter, 1500L)
   }
 
   @SuppressLint("MissingPermission")
@@ -881,8 +915,8 @@ class MainActivity : FlutterActivity() {
         return@Runnable
       }
       val sinceWrite = System.currentTimeMillis() - lastRfcommWriteAtMs
-      if (sinceWrite < 800L) {
-        scheduleNextLiveSignalProbe(adapter, 900L - sinceWrite)
+      if (sinceWrite < 500L) {
+        scheduleNextLiveSignalProbe(adapter, 550L - sinceWrite)
         return@Runnable
       }
       if (discoveryReceiver == null) {
@@ -969,17 +1003,72 @@ class MainActivity : FlutterActivity() {
   }
 
   @SuppressLint("MissingPermission")
+  private fun startCodedBleAdvertising(adv: BluetoothLeAdvertiser, packet: ByteArray) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !codedPhySupported || !extendedAdvSupported) {
+      return
+    }
+    stopCodedBleAdvertising(adv)
+    try {
+      val params = AdvertisingSetParameters.Builder()
+        .setLegacyMode(false)
+        .setConnectable(false)
+        .setInterval(AdvertisingSetParameters.INTERVAL_LOW)
+        .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
+        .setPrimaryPhy(BluetoothDevice.PHY_LE_CODED)
+        .setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
+        .build()
+      val data = AdvertiseData.Builder()
+        .setIncludeDeviceName(false)
+        .addManufacturerData(BLE_MFG_ID, packet)
+        .build()
+      val extCb = object : AdvertisingSetCallback() {
+        override fun onAdvertisingSetStarted(
+          advertisingSet: AdvertisingSet?,
+          txPower: Int,
+          status: Int,
+        ) {}
+      }
+      codedAdvCallback = extCb
+      adv.startAdvertisingSet(params, data, null, null, null, extCb)
+    } catch (_: Exception) {
+      codedAdvCallback = null
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun stopCodedBleAdvertising(adv: BluetoothLeAdvertiser?) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || adv == null) {
+      codedAdvCallback = null
+      return
+    }
+    val existing = codedAdvCallback as? AdvertisingSetCallback ?: return
+    try {
+      adv.stopAdvertisingSet(existing)
+    } catch (_: Exception) {}
+    codedAdvCallback = null
+  }
+
+  @SuppressLint("MissingPermission")
   private fun advertiseChunkedMessage(payload: String) {
     val adv = bleAdvertiser ?: return
+    val isPing = payload.contains("\"p\":1")
+    if (isPing && bleSendingNonPing) return
+
+    val mySeq = ++bleBroadcastSeq
+    if (!isPing) bleSendingNonPing = true
+
     val bytes = payload.toByteArray(Charsets.UTF_8)
     val chunkSize = 18
     val total = maxOf(1, (bytes.size + chunkSize - 1) / chunkSize).coerceAtMost(9)
     val msgId = ((System.currentTimeMillis() / 100) % 250).toInt() + 1
+    val repeats = if (isPing && total == 1) 1 else 2
+    val sleepMs = if (isPing && total == 1) 150L else 200L
 
     thread(isDaemon = true, name = "BleBroadcast") {
-      for (repeat in 0 until 2) {
-        for (idx in 0 until total) {
-          if (!meshActive) return@thread
+      try {
+        for (repeat in 0 until repeats) {
+          for (idx in 0 until total) {
+            if (!meshActive || (isPing && bleBroadcastSeq != mySeq)) return@thread
           val start = idx * chunkSize
           val end = minOf(bytes.size, start + chunkSize)
           val slice = bytes.copyOfRange(start, end)
@@ -989,13 +1078,15 @@ class MainActivity : FlutterActivity() {
           packet[2] = total.toByte()
           System.arraycopy(slice, 0, packet, 3, slice.size)
 
-          try {
-            advertiseCallback?.let { adv.stopAdvertising(it) }
-          } catch (_: Exception) {}
+            synchronized(bleAdvLock) {
+              try {
+                advertiseCallback?.let { adv.stopAdvertising(it) }
+              } catch (_: Exception) {}
+              stopCodedBleAdvertising(adv)
 
-          val cb = object : AdvertiseCallback() {}
-          advertiseCallback = cb
-          try {
+              val cb = object : AdvertiseCallback() {}
+              advertiseCallback = cb
+              try {
             val settings = AdvertiseSettings.Builder()
               .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
               .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
@@ -1005,16 +1096,26 @@ class MainActivity : FlutterActivity() {
               .setIncludeDeviceName(false)
               .addManufacturerData(BLE_MFG_ID, packet)
               .build()
-            adv.startAdvertising(settings, data, cb)
-            Thread.sleep(280)
-          } catch (_: Exception) {
-            break
+                adv.startAdvertising(settings, data, cb)
+                startCodedBleAdvertising(adv, packet)
+              } catch (_: Exception) {
+                return@thread
+              }
+            }
+            Thread.sleep(sleepMs)
           }
         }
+      } finally {
+        synchronized(bleAdvLock) {
+          if (bleBroadcastSeq == mySeq) {
+            try {
+              advertiseCallback?.let { adv.stopAdvertising(it) }
+            } catch (_: Exception) {}
+            stopCodedBleAdvertising(adv)
+          }
+        }
+        if (!isPing) bleSendingNonPing = false
       }
-      try {
-        advertiseCallback?.let { adv.stopAdvertising(it) }
-      } catch (_: Exception) {}
     }
   }
 
@@ -1026,9 +1127,20 @@ class MainActivity : FlutterActivity() {
     if (idx >= total) return
 
     val now = System.currentTimeMillis()
+    if (now - lastBleRssiEmitMs >= 120L) {
+      lastBleRssiEmitMs = now
+      emitSosEvent(
+        hashMapOf(
+          "event" to "bt_signal_rssi",
+          "rssi" to rssi,
+          "name" to "BLE Mesh",
+        )
+      )
+    }
+
     val dedupKey = "$msgId:$total"
     val lastSeen = seenPackets[dedupKey]
-    if (lastSeen != null && now - lastSeen < 900L) return
+    if (lastSeen != null && now - lastSeen < 350L) return
 
     val partStr = String(data.copyOfRange(3, data.size), Charsets.UTF_8)
     val slots = chunkBuffers.getOrPut(msgId) { arrayOfNulls(total) }
@@ -1190,9 +1302,13 @@ class MainActivity : FlutterActivity() {
     try {
       scanCallback?.let { bleScanner?.stopScan(it) }
     } catch (_: Exception) {}
-    try {
-      advertiseCallback?.let { bleAdvertiser?.stopAdvertising(it) }
-    } catch (_: Exception) {}
+    synchronized(bleAdvLock) {
+      try {
+        advertiseCallback?.let { bleAdvertiser?.stopAdvertising(it) }
+      } catch (_: Exception) {}
+      stopCodedBleAdvertising(bleAdvertiser)
+    }
+    bleSendingNonPing = false
     scanCallback = null
     advertiseCallback = null
   }

@@ -137,6 +137,7 @@ class BleMeshMessage {
     this.lng,
     this.rssi,
     this.imageBytes,
+    this.relayHops = 0,
     this.relayed = false,
   });
 
@@ -149,6 +150,7 @@ class BleMeshMessage {
   final double? lng;
   final int? rssi;
   final Uint8List? imageBytes;
+  final int relayHops;
   bool relayed;
 }
 
@@ -350,6 +352,8 @@ class SosService extends ChangeNotifier {
   final Map<String, List<String?>> _incomingImgChunks = {};
   final Map<String, int> _incomingImgTotal = {};
   final Set<String> _seenBlePackets = {};
+  final Set<String> _seenMeshIds = {};
+  int _blePingTick = 0;
   StreamSubscription<dynamic>? _bleSubscription;
   Timer? _flushTimer;
   Timer? _blePingTimer;
@@ -679,10 +683,32 @@ class SosService extends ChangeNotifier {
     notifyListeners();
   }
 
-  String _encodeBlePacket({required String text, required bool isSos}) {
+  @visibleForTesting
+  void handleIncomingBleEventForTest(dynamic event) =>
+      _handleIncomingBleEvent(event);
+
+  void _rememberMeshId(String id) {
+    if (id.isEmpty) return;
+    _seenMeshIds.add(id);
+    if (_seenMeshIds.length > 200) {
+      _seenMeshIds.remove(_seenMeshIds.first);
+    }
+  }
+
+  String _encodeBlePacket({
+    required String text,
+    required bool isSos,
+    String? id,
+    int hops = 3,
+  }) {
+    final packetId = id ??
+        (DateTime.now().microsecondsSinceEpoch & 0xFFFFF).toRadixString(36);
+    _rememberMeshId(packetId);
     final compact = <String, dynamic>{
-      'n': _config.senderName.length > 14
-          ? _config.senderName.substring(0, 14)
+      'i': packetId,
+      'h': hops,
+      'n': _config.senderName.length > 12
+          ? _config.senderName.substring(0, 12)
           : _config.senderName,
       's': isSos ? 1 : 0,
       if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
@@ -718,11 +744,14 @@ class SosService extends ChangeNotifier {
 
   void _startBlePingTimer() {
     _blePingTimer?.cancel();
-    _blePingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _blePingTick = 0;
+    _blePingTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
       if (!_bleMeshActive) return;
+      _blePingTick++;
+      final bleOnly = (_blePingTick % 5) != 0;
       final ping = jsonEncode(<String, dynamic>{
-        'n': _config.senderName.length > 14
-            ? _config.senderName.substring(0, 14)
+        'n': _config.senderName.length > 12
+            ? _config.senderName.substring(0, 12)
             : _config.senderName,
         'p': 1,
         if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
@@ -731,7 +760,10 @@ class SosService extends ChangeNotifier {
       });
       unawaited(
         _channel
-            .invokeMethod<bool>('sendBluetoothMessage', {'payload': ping})
+            .invokeMethod<bool>(
+              'sendBluetoothMessage',
+              {'payload': ping, 'bleOnly': bleOnly},
+            )
             .catchError((_) => false),
       );
     });
@@ -1122,18 +1154,26 @@ class SosService extends ChangeNotifier {
     final rssi = (event['rssi'] as num?)?.toInt();
     if (raw.isEmpty) return;
     final isPingRaw = raw.contains('"p":1');
-    if (kind != 'bt_msg' && !isPingRaw) {
-      if (_seenBlePackets.contains(raw)) return;
-      _seenBlePackets.add(raw);
-      if (_seenBlePackets.length > 200) {
-        _seenBlePackets.remove(_seenBlePackets.first);
-      }
-    }
 
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final sender = (data['n'] ?? 'Đồng đội').toString();
       final tp = (data['tp'] ?? '').toString();
+      final msgId = (data['i'] ?? '').toString();
+      final isPing = data['p'] == 1 || isPingRaw;
+
+      if (!isPing && tp.isEmpty) {
+        if (msgId.isNotEmpty) {
+          if (_seenMeshIds.contains(msgId)) return;
+          _rememberMeshId(msgId);
+        } else if (kind != 'bt_msg') {
+          if (_seenBlePackets.contains(raw)) return;
+          _seenBlePackets.add(raw);
+          if (_seenBlePackets.length > 200) {
+            _seenBlePackets.remove(_seenBlePackets.first);
+          }
+        }
+      }
 
       if (tp == 'call_req') {
         _btCallState = BtCallState.ringing;
@@ -1204,7 +1244,6 @@ class SosService extends ChangeNotifier {
         return;
       }
 
-      final isPing = data['p'] == 1;
       final isSos = data['s'] == 1;
       final lat = (data['la'] as num?)?.toDouble();
       final lng = (data['ln'] as num?)?.toDouble();
@@ -1223,6 +1262,25 @@ class SosService extends ChangeNotifier {
           (data['m'] ?? (isSos ? 'TÍN HIỆU SOS KHẨN CẤP!' : '')).toString();
       if (text.isEmpty && !isSos) return;
 
+      final hops = (data['h'] as num?)?.toInt() ?? 1;
+      final relayHops = (data.containsKey('h') && hops < 3) ? (3 - hops) : 0;
+
+      if (_bleMeshActive && hops > 1 && tp.isEmpty && !isPing) {
+        final relayed = Map<String, dynamic>.from(data)..['h'] = hops - 1;
+        final relayPayload = jsonEncode(relayed);
+        final jitterMs = 150 + math.Random().nextInt(140);
+        unawaited(
+          Future<void>.delayed(Duration(milliseconds: jitterMs), () async {
+            if (!_bleMeshActive) return;
+            await _channel
+                .invokeMethod<bool>('sendBluetoothMessage', {
+                  'payload': relayPayload,
+                })
+                .catchError((_) => false);
+          }),
+        );
+      }
+
       _bleMessages.insert(
         0,
         BleMeshMessage(
@@ -1234,6 +1292,7 @@ class SosService extends ChangeNotifier {
           lat: lat,
           lng: lng,
           rssi: rssi,
+          relayHops: relayHops,
         ),
       );
       notifyListeners();
@@ -1270,8 +1329,8 @@ class SosService extends ChangeNotifier {
 
     if (rssi != null && isRssiEstimate) {
       final prev = _peerSignalRssi;
-      _peerSignalRssi = (prev != null && (rssi - prev).abs() <= 25)
-          ? (0.25 * prev + 0.75 * rssi).round()
+      _peerSignalRssi = (prev != null && (rssi - prev).abs() < 3)
+          ? (0.2 * prev + 0.8 * rssi).round()
           : rssi;
     } else if (rssi != null && _peerSignalRssi == null) {
       _peerSignalRssi = rssi;

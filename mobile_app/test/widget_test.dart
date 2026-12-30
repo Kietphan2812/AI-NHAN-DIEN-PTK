@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_omni_scanner/models/scan_models.dart';
@@ -491,5 +493,103 @@ void main() {
     expect(find.text('Gemini Key 3 (AIza...)'), findsOneWidget);
     expect(find.text('Gemini Key 4 (AIza...)'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('SosService updates RSSI immediately and relays multi-hop mesh packets once', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('com.kietphan.aiomniscanner/sos');
+    final sentPayloads = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'startBluetoothMesh') return true;
+      if (call.method == 'stopBluetoothMesh') return true;
+      if (call.method == 'sendBluetoothMessage') {
+        final args = call.arguments as Map?;
+        final payload = args?['payload']?.toString();
+        if (payload != null) sentPayloads.add(payload);
+        return true;
+      }
+      return true;
+    });
+
+    try {
+      final sos = SosService();
+      await sos.startBleMesh();
+      sentPayloads.clear();
+
+      sos.handleIncomingBleEventForTest({
+        'event': 'bt_signal_rssi',
+        'rssi': -50,
+        'name': 'BLE Mesh',
+      });
+      expect(sos.peerSignalRssi, equals(-50));
+
+      sos.handleIncomingBleEventForTest({
+        'event': 'bt_signal_rssi',
+        'rssi': -68,
+        'name': 'BLE Mesh',
+      });
+      expect(sos.peerSignalRssi, equals(-68));
+
+      final pkt1 = jsonEncode({
+        'i': 'm101',
+        'h': 3,
+        'n': 'Bạn A',
+        's': 1,
+        'm': 'Kẹt ở suối',
+        't': 1234,
+      });
+      sos.handleIncomingBleEventForTest({'raw': pkt1, 'rssi': -72});
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+
+      expect(sos.bleMessages.length, equals(1));
+      expect(sos.bleMessages.first.isSos, isTrue);
+      expect(sos.bleMessages.first.relayHops, equals(0));
+      expect(
+        sentPayloads.any(
+          (p) => p.contains('"i":"m101"') && p.contains('"h":2'),
+        ),
+        isTrue,
+      );
+
+      // Duplicate/loop packet with lower hop count must be ignored.
+      final loopPkt = jsonEncode({
+        'i': 'm101',
+        'h': 2,
+        'n': 'Bạn A',
+        's': 1,
+        'm': 'Kẹt ở suối',
+        't': 1234,
+      });
+      sos.handleIncomingBleEventForTest({'raw': loopPkt, 'rssi': -60});
+      expect(sos.bleMessages.length, equals(1));
+
+      // Packet already relayed once arrives with h=2 -> relayHops == 1 and re-relayed as h=1.
+      sentPayloads.clear();
+      final pkt2 = jsonEncode({
+        'i': 'm202',
+        'h': 2,
+        'n': 'Bạn C',
+        's': 0,
+        'm': 'Đi lối phải',
+        't': 1235,
+      });
+      sos.handleIncomingBleEventForTest({'raw': pkt2, 'rssi': -78});
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+
+      expect(sos.bleMessages.length, equals(2));
+      expect(sos.bleMessages.first.relayHops, equals(1));
+      expect(
+        sentPayloads.any(
+          (p) => p.contains('"i":"m202"') && p.contains('"h":1'),
+        ),
+        isTrue,
+      );
+
+      await sos.stopBleMesh();
+    } finally {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    }
   });
 }
