@@ -448,6 +448,10 @@ void main() {
     expect(estimateDistanceMetersFromRssi(-85), greaterThan(8.0));
     expect(distanceMetersBetweenGps(13.05154, 109.26344, 13.05154, 109.26344), closeTo(0.0, 0.01));
     expect(distanceMetersBetweenGps(13.05154, 109.26344, 13.05244, 109.26344), closeTo(100.0, 5.0));
+
+    final sos = SosService();
+    expect(sos.liveSignalMonitoring, isFalse);
+    expect(sos.peerDistanceMeters, isNull);
   });
 
   testWidgets('SettingsDialog displays 4 separate Gemini API Key fields', (tester) async {

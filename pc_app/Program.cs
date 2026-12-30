@@ -5,6 +5,7 @@ using System.IO;
 using System.Media;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -29,6 +30,10 @@ namespace AiOmniSosPc
 
     public class MainWindow : Window
     {
+        [DllImport("BluetoothApis.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool BluetoothEnableDiscovery(IntPtr hRadio, [MarshalAs(UnmanagedType.Bool)] bool fEnabled);
+
         private readonly string _workerPath;
         private TcpListener _ipcListener;
         private TcpClient _ipcClient;
@@ -379,6 +384,7 @@ namespace AiOmniSosPc
 
         private void StartBackend()
         {
+            try { BluetoothEnableDiscovery(IntPtr.Zero, true); } catch { }
             try
             {
                 _ipcListener = new TcpListener(IPAddress.Loopback, 0);
@@ -424,6 +430,7 @@ namespace AiOmniSosPc
         private void ShutdownBackend()
         {
             _closing = true;
+            try { BluetoothEnableDiscovery(IntPtr.Zero, false); } catch { }
             try { SendWorker("QUIT"); } catch { }
             try { if (_ipcClient != null) _ipcClient.Close(); } catch { }
             try { if (_ipcListener != null) _ipcListener.Stop(); } catch { }

@@ -63,6 +63,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     widget.sosService.addListener(_onServiceChanged);
     unawaited(widget.sosService.checkHasNetwork());
     unawaited(widget.sosService.refreshLocation());
+    unawaited(widget.sosService.startLiveSignalMonitor());
   }
 
   void _onServiceChanged() {
@@ -71,6 +72,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
 
   @override
   void dispose() {
+    unawaited(widget.sosService.stopLiveSignalMonitor());
     widget.sosService.removeListener(_onServiceChanged);
     _bleInputCtrl.dispose();
     _nameCtrl.dispose();
@@ -531,14 +533,26 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                     ),
                                   ),
                                   TextButton(
-                                    onPressed: sos.scanningDevices
-                                        ? null
-                                        : () => sos.scanBluetoothDevices(),
+                                    onPressed: () {
+                                      if (sos.liveSignalMonitoring) {
+                                        unawaited(sos.stopLiveSignalMonitor());
+                                      } else {
+                                        unawaited(sos.startLiveSignalMonitor());
+                                      }
+                                    },
                                     style: TextButton.styleFrom(
                                       padding: const EdgeInsets.symmetric(horizontal: 6),
                                       minimumSize: const Size(0, 26),
                                     ),
-                                    child: const Text('Đo lại', style: TextStyle(fontSize: 11.5)),
+                                    child: Text(
+                                      sos.liveSignalMonitoring ? 'Đo liên tục: BẬT' : 'Đo liên tục: TẮT',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: sos.liveSignalMonitoring
+                                            ? const Color(0xFF34D399)
+                                            : const Color(0xFF94A3B8),
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),

@@ -83,6 +83,11 @@ class MainActivity : FlutterActivity() {
   private var rfcommPeerSocket: BluetoothSocket? = null
   private var rfcommWriter: OutputStreamWriter? = null
   private var discoveryReceiver: BroadcastReceiver? = null
+  private var liveMonitorRunning = false
+  private var liveMonitorAddress: String = ""
+  private var liveMonitorReceiver: BroadcastReceiver? = null
+  private var liveMonitorPending: Runnable? = null
+  private var lastRfcommWriteAtMs = 0L
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
@@ -173,6 +178,15 @@ class MainActivity : FlutterActivity() {
           }
           "disconnectBluetoothDevice" -> {
             disconnectRfcommPeer()
+            result.success(true)
+          }
+          "startLiveSignalMonitor" -> {
+            val address = call.argument<String>("address")?.trim() ?: ""
+            startLiveSignalMonitor(address)
+            result.success(true)
+          }
+          "stopLiveSignalMonitor" -> {
+            stopLiveSignalMonitor()
             result.success(true)
           }
           else -> result.notImplemented()
@@ -642,6 +656,7 @@ class MainActivity : FlutterActivity() {
     val socket = rfcommPeerSocket ?: return false
     if (!socket.isConnected) return false
     return try {
+      lastRfcommWriteAtMs = System.currentTimeMillis()
       synchronized(writer) {
         writer.write(payload.replace("\n", " ") + "\n")
         writer.flush()
@@ -655,6 +670,7 @@ class MainActivity : FlutterActivity() {
 
   private fun disconnectRfcommPeer() {
     val hadPeer = rfcommPeerSocket != null
+    stopLiveSignalMonitor()
     try { rfcommWriter?.close() } catch (_: Exception) {}
     try { rfcommPeerSocket?.close() } catch (_: Exception) {}
     rfcommWriter = null
@@ -740,6 +756,118 @@ class MainActivity : FlutterActivity() {
       false
     }
     result.success(started)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startLiveSignalMonitor(address: String) {
+    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter ?: return
+    if (!adapter.isEnabled) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      (!hasPermission(Manifest.permission.BLUETOOTH_SCAN) ||
+        !hasPermission(Manifest.permission.BLUETOOTH_CONNECT))
+    ) {
+      return
+    }
+
+    stopLiveSignalMonitor()
+    liveMonitorAddress = address
+    liveMonitorRunning = true
+
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        if (!liveMonitorRunning) return
+        when (intent?.action) {
+          BluetoothDevice.ACTION_FOUND -> {
+            val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+              intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+              @Suppress("DEPRECATION")
+              intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            }
+            if (device != null) {
+              val devAddr = device.address ?: ""
+              val targetMatch = liveMonitorAddress.isEmpty() ||
+                devAddr.equals(liveMonitorAddress, ignoreCase = true)
+              if (targetMatch) {
+                val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
+                if (rssi != Short.MIN_VALUE.toInt()) {
+                  emitSosEvent(
+                    hashMapOf(
+                      "event" to "bt_signal_rssi",
+                      "address" to devAddr,
+                      "name" to (device.name?.takeIf { it.isNotBlank() } ?: devAddr),
+                      "rssi" to rssi,
+                    )
+                  )
+                }
+                if (liveMonitorAddress.isNotEmpty()) {
+                  try {
+                    if (adapter.isDiscovering) adapter.cancelDiscovery()
+                  } catch (_: Exception) {}
+                }
+              }
+            }
+          }
+          BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+            scheduleNextLiveSignalProbe(adapter, 2600L)
+          }
+        }
+      }
+    }
+    liveMonitorReceiver = receiver
+    val filter = IntentFilter().apply {
+      addAction(BluetoothDevice.ACTION_FOUND)
+      addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+    } else {
+      registerReceiver(receiver, filter)
+    }
+
+    scheduleNextLiveSignalProbe(adapter, 400L)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun scheduleNextLiveSignalProbe(adapter: BluetoothAdapter, delayMs: Long) {
+    if (!liveMonitorRunning) return
+    liveMonitorPending?.let { mainHandler.removeCallbacks(it) }
+    val r = Runnable {
+      if (!liveMonitorRunning || !adapter.isEnabled) return@Runnable
+      val sinceWrite = System.currentTimeMillis() - lastRfcommWriteAtMs
+      if (sinceWrite < 1500L) {
+        scheduleNextLiveSignalProbe(adapter, 1600L - sinceWrite)
+        return@Runnable
+      }
+      if (discoveryReceiver == null) {
+        try {
+          if (adapter.isDiscovering) adapter.cancelDiscovery()
+          adapter.startDiscovery()
+        } catch (_: Exception) {}
+      } else {
+        scheduleNextLiveSignalProbe(adapter, 3000L)
+      }
+    }
+    liveMonitorPending = r
+    mainHandler.postDelayed(r, delayMs)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun stopLiveSignalMonitor() {
+    liveMonitorRunning = false
+    liveMonitorPending?.let { mainHandler.removeCallbacks(it) }
+    liveMonitorPending = null
+    liveMonitorReceiver?.let {
+      try { unregisterReceiver(it) } catch (_: Exception) {}
+    }
+    liveMonitorReceiver = null
+    try {
+      val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+      if (discoveryReceiver == null && bm?.adapter?.isDiscovering == true) {
+        bm.adapter.cancelDiscovery()
+      }
+    } catch (_: Exception) {}
   }
 
   @SuppressLint("MissingPermission")
@@ -884,6 +1012,7 @@ class MainActivity : FlutterActivity() {
   private fun stopBluetoothMesh() {
     meshActive = false
     rfcommServerRunning = false
+    stopLiveSignalMonitor()
     stopBluetoothDiscovery()
     disconnectRfcommPeer()
     try { rfcommServerSocket?.close() } catch (_: Exception) {}

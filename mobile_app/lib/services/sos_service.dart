@@ -325,10 +325,14 @@ class SosService extends ChangeNotifier {
   int? _peerLastSeenMs;
   int? get peerLastSeenMs => _peerLastSeenMs;
 
+  bool _liveSignalMonitoring = false;
+  bool get liveSignalMonitoring => _liveSignalMonitoring;
+
   final Set<String> _seenBlePackets = {};
   StreamSubscription<dynamic>? _bleSubscription;
   Timer? _flushTimer;
   Timer? _blePingTimer;
+  Timer? _gpsRefreshTimer;
   String? _activeServerUrl;
   bool _initialized = false;
 
@@ -693,7 +697,7 @@ class SosService extends ChangeNotifier {
 
   void _startBlePingTimer() {
     _blePingTimer?.cancel();
-    _blePingTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _blePingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!_bleMeshActive) return;
       final ping = jsonEncode(<String, dynamic>{
         'n': _config.senderName.length > 14
@@ -710,6 +714,35 @@ class SosService extends ChangeNotifier {
             .catchError((_) => false),
       );
     });
+  }
+
+  Future<void> startLiveSignalMonitor() async {
+    _liveSignalMonitoring = true;
+    _gpsRefreshTimer?.cancel();
+    _gpsRefreshTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      unawaited(refreshLocation());
+    });
+    if (_connectedDeviceAddress != null && _connectedDeviceAddress!.isNotEmpty) {
+      try {
+        await _channel.invokeMethod('startLiveSignalMonitor', {
+          'address': _connectedDeviceAddress,
+        });
+      } catch (_) {}
+    }
+    if (_bleMeshActive) {
+      _startBlePingTimer();
+    }
+    notifyListeners();
+  }
+
+  Future<void> stopLiveSignalMonitor() async {
+    _liveSignalMonitoring = false;
+    _gpsRefreshTimer?.cancel();
+    _gpsRefreshTimer = null;
+    try {
+      await _channel.invokeMethod('stopLiveSignalMonitor');
+    } catch (_) {}
+    notifyListeners();
   }
 
   Future<void> stopBleMesh() async {
@@ -813,6 +846,9 @@ class SosService extends ChangeNotifier {
         if (peer.rssi != null) {
           _updatePeerMetrics(sender: peer.name, rssi: peer.rssi, isRssiEstimate: true);
         }
+        if (_liveSignalMonitoring) {
+          unawaited(startLiveSignalMonitor());
+        }
       }
       return ok == true;
     } catch (e) {
@@ -869,10 +905,25 @@ class SosService extends ChangeNotifier {
       return;
     }
 
+    if (kind == 'bt_signal_rssi') {
+      final rssi = (event['rssi'] as num?)?.toInt();
+      if (rssi != null) {
+        final label = event['name']?.toString() ?? _connectedDeviceName ?? 'Bluetooth';
+        _updatePeerMetrics(sender: label, rssi: rssi, isRssiEstimate: true);
+        notifyListeners();
+      }
+      return;
+    }
+
     if (kind == 'bt_connected') {
       _bleMeshActive = true;
       _connectedDeviceName = event['name']?.toString() ?? 'Bluetooth';
       _connectedDeviceAddress = event['address']?.toString();
+      if (_liveSignalMonitoring &&
+          _connectedDeviceAddress != null &&
+          _connectedDeviceAddress!.isNotEmpty) {
+        unawaited(startLiveSignalMonitor());
+      }
       notifyListeners();
       return;
     }
@@ -887,7 +938,8 @@ class SosService extends ChangeNotifier {
     final raw = event['raw']?.toString() ?? '';
     final rssi = (event['rssi'] as num?)?.toInt();
     if (raw.isEmpty) return;
-    if (kind != 'bt_msg') {
+    final isPingRaw = raw.contains('"p":1');
+    if (kind != 'bt_msg' && !isPingRaw) {
       if (_seenBlePackets.contains(raw)) return;
       _seenBlePackets.add(raw);
       if (_seenBlePackets.length > 200) {
@@ -963,7 +1015,10 @@ class SosService extends ChangeNotifier {
     }
 
     if (rssi != null && isRssiEstimate) {
-      _peerSignalRssi = rssi;
+      final prev = _peerSignalRssi;
+      _peerSignalRssi = (prev != null && (rssi - prev).abs() <= 25)
+          ? (0.45 * prev + 0.55 * rssi).round()
+          : rssi;
     } else if (rssi != null && _peerSignalRssi == null) {
       _peerSignalRssi = rssi;
     }
@@ -971,9 +1026,9 @@ class SosService extends ChangeNotifier {
     if (gpsDist != null && gpsDist >= 12.0) {
       _peerDistanceMeters = gpsDist;
       _peerDistanceSource = 'GPS';
-    } else if (rssi != null && isRssiEstimate) {
-      _peerDistanceMeters = estimateDistanceMetersFromRssi(rssi);
-      _peerDistanceSource = 'Bluetooth';
+    } else if (_peerSignalRssi != null && isRssiEstimate) {
+      _peerDistanceMeters = estimateDistanceMetersFromRssi(_peerSignalRssi!);
+      _peerDistanceSource = 'Bluetooth (Liên tục)';
     } else if (gpsDist != null) {
       _peerDistanceMeters = gpsDist;
       _peerDistanceSource = 'GPS';
@@ -992,6 +1047,7 @@ class SosService extends ChangeNotifier {
     _bleSubscription?.cancel();
     _flushTimer?.cancel();
     _blePingTimer?.cancel();
+    _gpsRefreshTimer?.cancel();
     super.dispose();
   }
 }
