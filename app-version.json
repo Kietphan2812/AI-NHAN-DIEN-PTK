@@ -1,8 +1,8 @@
 {
-  "versionCode": 33,
-  "versionName": "1.0.32",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.32/app-release.apk",
-  "releaseNotes": "Sửa lỗi quét Bluetooth không hiện điện thoại khác dùng app (chạy SDP sau khi tắt discovery) và khắc phục lỗi kẹt trạng thái Đang quét.",
+  "versionCode": 34,
+  "versionName": "1.0.33",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.33/app-release.apk",
+  "releaseNotes": "Giao diện SOS gọn gàng + Menu, Radar Bluetooth quét liên tục hiện chấm đỏ máy B/C, sửa còi hú phát loa ngoài, tắt Morse tự động khi bấm SOS, gửi SMS SIM kèm tọa độ GPS và Nút nổi SOS PTK chạy ngầm + Thanh thông báo.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
