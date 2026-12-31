@@ -1,8 +1,8 @@
 {
-  "versionCode": 32,
-  "versionName": "1.0.31",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.31/app-release.apk",
-  "releaseNotes": "Truyền chỉ số sóng thật (dBm) & tọa độ GPS từ điện thoại sang app PC mỗi giây qua Bluetooth RFCOMM để PC đo chính xác phần trăm sóng và số mét thực tế (~X.X m).",
+  "versionCode": 33,
+  "versionName": "1.0.32",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.32/app-release.apk",
+  "releaseNotes": "Sửa lỗi quét Bluetooth không hiện điện thoại khác dùng app (chạy SDP sau khi tắt discovery) và khắc phục lỗi kẹt trạng thái Đang quét.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
