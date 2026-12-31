@@ -1,8 +1,8 @@
 {
-  "versionCode": 29,
-  "versionName": "1.0.28",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.28/app-release.apk",
-  "releaseNotes": "Chia tên riêng từng máy (không trùng Người dùng A), bắt buộc bật Bluetooth khi vào SOS, tô sáng nổi bật các máy đang mở SOS, tách ô Số mét thực tế nhảy nhanh tức thì và tối ưu nối PC.",
+  "versionCode": 30,
+  "versionName": "1.0.29",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.29/app-release.apk",
+  "releaseNotes": "Thêm Mã SOS duy nhất (SOS-XXXXXX) & khóa cố định Điểm X gốc (không bị mất khi di chuyển sang Y), tự lưu qua Bluetooth Mesh Offline và đồng bộ danh sách Điểm SOS trên Server Render.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
