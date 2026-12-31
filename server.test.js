@@ -901,3 +901,73 @@ test('POST /api/sos-alert dispatches SOS email with GPS coordinates via Resend A
     else delete process.env.RESEND_API_KEY;
   }
 });
+
+test('POST & GET /api/sos-beacons preserves locked origin Point X while updating Point Y', async () => {
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const tmpFile = path.join(os.tmpdir(), `sos-beacons-test-${Date.now()}.json`);
+  const srv = createAppServer({ beaconsFilePath: tmpFile });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Victim A presses SOS at Point X
+    const res1 = await fetch(`${baseUrl}/api/sos-beacons`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sosCode: 'SOS-123456',
+        senderName: 'AIPHONE50',
+        message: 'Kẹt ở điểm X!',
+        originLat: 13.05154,
+        originLng: 109.26345,
+        originAccuracy: 6.5,
+      }),
+    });
+    assert.equal(res1.status, 200);
+    const b1 = (await res1.json()).beacon;
+    assert.equal(b1.sosCode, 'SOS-123456');
+    assert.equal(b1.originLat, 13.05154);
+    assert.equal(b1.originLng, 109.26345);
+
+    // 2. Victim A moves to Point Y and updates same sosCode -> origin X MUST stay locked!
+    const res2 = await fetch(`${baseUrl}/api/sos-beacons`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sosCode: 'SOS-123456',
+        senderName: 'AIPHONE50',
+        originLat: 13.09999,
+        originLng: 109.29999,
+        currentLat: 13.05999,
+        currentLng: 109.26999,
+      }),
+    });
+    assert.equal(res2.status, 200);
+    const b2 = (await res2.json()).beacon;
+    assert.equal(b2.originLat, 13.05154);
+    assert.equal(b2.originLng, 109.26345);
+    assert.equal(b2.currentLat, 13.05999);
+    assert.equal(b2.currentLng, 109.26999);
+
+    // 3. Rescuer fetches list
+    const listRes = await fetch(`${baseUrl}/api/sos-beacons?status=active`);
+    assert.equal(listRes.status, 200);
+    const listBody = await listRes.json();
+    assert.equal(listBody.beacons.length, 1);
+    assert.equal(listBody.beacons[0].sosCode, 'SOS-123456');
+
+    // 4. Resolve beacon
+    const relRes = await fetch(`${baseUrl}/api/sos-beacons/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sosCode: 'SOS-123456' }),
+    });
+    assert.equal(relRes.status, 200);
+    assert.equal((await relRes.json()).beacon.status, 'resolved');
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    try { fs.unlinkSync(tmpFile); } catch {}
+  }
+});

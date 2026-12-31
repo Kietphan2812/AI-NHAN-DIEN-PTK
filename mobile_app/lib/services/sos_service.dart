@@ -278,6 +278,111 @@ class BluetoothPeerDevice {
   final bool isSosApp;
 }
 
+class SosBeacon {
+  const SosBeacon({
+    required this.sosCode,
+    required this.senderName,
+    required this.message,
+    required this.originTimestampMs,
+    required this.currentTimestampMs,
+    this.originLat,
+    this.originLng,
+    this.originAccuracy,
+    this.currentLat,
+    this.currentLng,
+    this.status = 'active',
+    this.source = 'local',
+    this.syncedToServer = false,
+  });
+
+  final String sosCode;
+  final String senderName;
+  final String message;
+  final double? originLat;
+  final double? originLng;
+  final double? originAccuracy;
+  final int originTimestampMs;
+  final double? currentLat;
+  final double? currentLng;
+  final int currentTimestampMs;
+  final String status;
+  final String source;
+  final bool syncedToServer;
+
+  SosBeacon mergeIncoming({
+    String? senderName,
+    String? message,
+    double? originLat,
+    double? originLng,
+    double? originAccuracy,
+    int? originTimestampMs,
+    double? currentLat,
+    double? currentLng,
+    int? currentTimestampMs,
+    String? status,
+    String? source,
+    bool? syncedToServer,
+  }) {
+    // Always preserve locked Point X (originLat / originLng) once recorded!
+    return SosBeacon(
+      sosCode: sosCode,
+      senderName: (senderName != null && senderName.trim().isNotEmpty)
+          ? senderName.trim()
+          : this.senderName,
+      message: (message != null && message.trim().isNotEmpty)
+          ? message.trim()
+          : this.message,
+      originLat: this.originLat ?? originLat,
+      originLng: this.originLng ?? originLng,
+      originAccuracy: this.originAccuracy ?? originAccuracy,
+      originTimestampMs: this.originTimestampMs > 0
+          ? this.originTimestampMs
+          : (originTimestampMs ?? currentTimestampMs ?? this.currentTimestampMs),
+      currentLat: currentLat ?? this.currentLat,
+      currentLng: currentLng ?? this.currentLng,
+      currentTimestampMs: currentTimestampMs ?? this.currentTimestampMs,
+      status: status ?? this.status,
+      source: source ?? this.source,
+      syncedToServer: syncedToServer ?? this.syncedToServer,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'sosCode': sosCode,
+        'senderName': senderName,
+        'message': message,
+        if (originLat != null) 'originLat': originLat,
+        if (originLng != null) 'originLng': originLng,
+        if (originAccuracy != null) 'originAccuracy': originAccuracy,
+        'originTimestampMs': originTimestampMs,
+        if (currentLat != null) 'currentLat': currentLat,
+        if (currentLng != null) 'currentLng': currentLng,
+        'currentTimestampMs': currentTimestampMs,
+        'status': status,
+        'source': source,
+        'syncedToServer': syncedToServer,
+      };
+
+  factory SosBeacon.fromJson(Map<String, dynamic> json) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return SosBeacon(
+      sosCode: (json['sosCode'] ?? '').toString().toUpperCase(),
+      senderName: (json['senderName'] ?? 'Người dùng AI Omni').toString(),
+      message: (json['message'] ?? 'KHẨN CẤP! Cần cứu hộ!').toString(),
+      originLat: (json['originLat'] as num?)?.toDouble(),
+      originLng: (json['originLng'] as num?)?.toDouble(),
+      originAccuracy: (json['originAccuracy'] as num?)?.toDouble(),
+      originTimestampMs: (json['originTimestampMs'] as num?)?.toInt() ?? now,
+      currentLat: (json['currentLat'] as num?)?.toDouble(),
+      currentLng: (json['currentLng'] as num?)?.toDouble(),
+      currentTimestampMs: (json['currentTimestampMs'] as num?)?.toInt() ?? now,
+      status: (json['status'] ?? 'active').toString(),
+      source: (json['source'] ?? 'server').toString(),
+      syncedToServer: json['syncedToServer'] == true,
+    );
+  }
+}
+
 class PeerSignalSnapshot {
   const PeerSignalSnapshot({
     required this.key,
@@ -301,12 +406,15 @@ class PeerSignalSnapshot {
 class SosService extends ChangeNotifier {
   static const MethodChannel _channel =
       MethodChannel('com.kietphan.aiomniscanner/sos');
+  static const MethodChannel _systemChannel =
+      MethodChannel('ai_omni_scanner/system');
   static const EventChannel _eventsChannel =
       EventChannel('com.kietphan.aiomniscanner/sos_events');
 
   static const _prefsConfigKey = 'sos_contact_config_v1';
   static const _prefsLocationKey = 'sos_last_location_v1';
   static const _prefsQueueKey = 'sos_pending_queue_v1';
+  static const _prefsBeaconsKey = 'sos_saved_beacons_v1';
 
   SosContactConfig _config = const SosContactConfig();
   SosContactConfig get config => _config;
@@ -340,6 +448,21 @@ class SosService extends ChangeNotifier {
 
   final List<PendingSosAlert> _pendingQueue = [];
   List<PendingSosAlert> get pendingQueue => List.unmodifiable(_pendingQueue);
+
+  final List<SosBeacon> _savedBeacons = [];
+  List<SosBeacon> get savedBeacons => List.unmodifiable(_savedBeacons);
+
+  String? _activeOwnSosCode;
+  SosBeacon? get activeOwnBeacon {
+    if (_activeOwnSosCode == null) return null;
+    for (final b in _savedBeacons) {
+      if (b.sosCode == _activeOwnSosCode && b.status == 'active') return b;
+    }
+    return null;
+  }
+
+  bool _syncingBeacons = false;
+  bool get syncingBeacons => _syncingBeacons;
 
   final List<BleMeshMessage> _bleMessages = [];
   List<BleMeshMessage> get bleMessages => List.unmodifiable(_bleMessages);
@@ -476,6 +599,18 @@ class SosService extends ChangeNotifier {
           ..addAll(list.map(
               (e) => PendingSosAlert.fromJson(e as Map<String, dynamic>)));
       }
+
+      final rawBeacons = prefs.getString(_prefsBeaconsKey);
+      if (rawBeacons != null && rawBeacons.isNotEmpty) {
+        final list = jsonDecode(rawBeacons) as List;
+        _savedBeacons
+          ..clear()
+          ..addAll(
+            list
+                .map((e) => SosBeacon.fromJson(e as Map<String, dynamic>))
+                .where((b) => b.sosCode.isNotEmpty),
+          );
+      }
     } catch (e) {
       debugPrint('SOS init prefs error: $e');
     }
@@ -522,6 +657,56 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  Future<void> _saveBeaconsPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefsBeaconsKey,
+        jsonEncode(_savedBeacons.take(100).map((e) => e.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('SOS saveBeacons error: $e');
+    }
+  }
+
+  void _upsertBeaconLocal(SosBeacon incoming) {
+    final code = incoming.sosCode.trim().toUpperCase();
+    if (code.isEmpty) return;
+    final idx = _savedBeacons.indexWhere((b) => b.sosCode == code);
+    if (idx >= 0) {
+      final merged = _savedBeacons[idx].mergeIncoming(
+        senderName: incoming.senderName,
+        message: incoming.message,
+        originLat: incoming.originLat,
+        originLng: incoming.originLng,
+        originAccuracy: incoming.originAccuracy,
+        originTimestampMs: incoming.originTimestampMs,
+        currentLat: incoming.currentLat,
+        currentLng: incoming.currentLng,
+        currentTimestampMs: incoming.currentTimestampMs,
+        status: incoming.status,
+        source: incoming.source,
+        syncedToServer: incoming.syncedToServer,
+      );
+      _savedBeacons.removeAt(idx);
+      _savedBeacons.insert(0, merged);
+    } else {
+      _savedBeacons.insert(0, incoming);
+      if (_savedBeacons.length > 100) {
+        _savedBeacons.removeRange(100, _savedBeacons.length);
+      }
+    }
+  }
+
+  Future<void> openMapForCoords(double lat, double lng) async {
+    final url = 'https://maps.google.com/?q=$lat,$lng';
+    try {
+      await _systemChannel.invokeMethod('openUrl', {'url': url});
+    } catch (e) {
+      debugPrint('openMapForCoords error: $e');
+    }
+  }
+
   Future<bool> requestPermissions() async {
     try {
       final ok = await _channel.invokeMethod<bool>('requestSosPermissions');
@@ -562,6 +747,21 @@ class SosService extends ChangeNotifier {
             'timestamp': _lastLocationAtMs,
           }),
         );
+        final own = activeOwnBeacon;
+        if (own != null) {
+          final moved = own.mergeIncoming(
+            currentLat: _lastLat,
+            currentLng: _lastLng,
+            currentTimestampMs: _lastLocationAtMs,
+            syncedToServer: false,
+          );
+          _upsertBeaconLocal(moved);
+          await _saveBeaconsPrefs();
+          final url = _activeServerUrl;
+          if (_hasNetwork && url != null && url.isNotEmpty) {
+            unawaited(_postBeaconToServer(url, moved));
+          }
+        }
         notifyListeners();
       }
     } catch (e) {
@@ -593,6 +793,31 @@ class SosService extends ChangeNotifier {
     await requestPermissions();
     final networkOk = await checkHasNetwork();
     await refreshLocation();
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final ownCode = activeOwnBeacon?.sosCode ??
+        'SOS-${((nowMs ~/ 100) % 900000 + 100000)}';
+    _activeOwnSosCode = ownCode;
+    final ownBeacon = SosBeacon(
+      sosCode: ownCode,
+      senderName: _config.senderName,
+      message: _config.sosMessage,
+      originLat: _lastLat,
+      originLng: _lastLng,
+      originAccuracy: _lastAccuracy,
+      originTimestampMs: nowMs,
+      currentLat: _lastLat,
+      currentLng: _lastLng,
+      currentTimestampMs: nowMs,
+      status: 'active',
+      source: 'local',
+      syncedToServer: false,
+    );
+    _upsertBeaconLocal(ownBeacon);
+    await _saveBeaconsPrefs();
+    if (networkOk) {
+      unawaited(_postBeaconToServer(serverUrl, ownBeacon));
+    }
 
     // Layer 2: Survival signals (work even in 0-signal deep forest / caves)
     if (_config.autoSiren) {
@@ -741,7 +966,110 @@ class SosService extends ChangeNotifier {
       await _savePendingQueue();
       notifyListeners();
     }
+    await syncBeaconsWithServer(serverUrl, onlyUploadUnsynced: true);
     return flushed;
+  }
+
+  Future<bool> _postBeaconToServer(String serverUrl, SosBeacon beacon) async {
+    try {
+      final base = serverUrl.endsWith('/')
+          ? serverUrl.substring(0, serverUrl.length - 1)
+          : serverUrl;
+      final resp = await http
+          .post(
+            Uri.parse('$base/api/sos-beacons'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(beacon.toJson()),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final idx =
+            _savedBeacons.indexWhere((b) => b.sosCode == beacon.sosCode);
+        if (idx >= 0) {
+          _savedBeacons[idx] =
+              _savedBeacons[idx].mergeIncoming(syncedToServer: true);
+          await _saveBeaconsPrefs();
+          notifyListeners();
+        }
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> syncBeaconsWithServer(
+    String serverUrl, {
+    bool onlyUploadUnsynced = false,
+  }) async {
+    if (serverUrl.trim().isEmpty) return;
+    _activeServerUrl = serverUrl;
+    final online = await checkHasNetwork();
+    if (!online) return;
+
+    _syncingBeacons = true;
+    notifyListeners();
+    try {
+      for (final b in _savedBeacons.where((x) => !x.syncedToServer).toList()) {
+        await _postBeaconToServer(serverUrl, b);
+      }
+      if (!onlyUploadUnsynced) {
+        final base = serverUrl.endsWith('/')
+            ? serverUrl.substring(0, serverUrl.length - 1)
+            : serverUrl;
+        final resp = await http
+            .get(Uri.parse('$base/api/sos-beacons'))
+            .timeout(const Duration(seconds: 12));
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          final body = jsonDecode(resp.body) as Map<String, dynamic>;
+          final list = body['beacons'] as List? ?? const [];
+          for (final item in list) {
+            if (item is Map<String, dynamic>) {
+              final b = SosBeacon.fromJson({
+                ...item,
+                'source': 'server',
+                'syncedToServer': true,
+              });
+              if (b.sosCode.isNotEmpty) _upsertBeaconLocal(b);
+            }
+          }
+          await _saveBeaconsPrefs();
+        }
+      }
+    } catch (e) {
+      debugPrint('syncBeaconsWithServer error: $e');
+    } finally {
+      _syncingBeacons = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> resolveActiveOwnBeacon() async {
+    final own = activeOwnBeacon;
+    if (own == null) return;
+    final resolved = own.mergeIncoming(status: 'resolved', syncedToServer: false);
+    _upsertBeaconLocal(resolved);
+    _activeOwnSosCode = null;
+    await _saveBeaconsPrefs();
+    notifyListeners();
+
+    final url = _activeServerUrl;
+    if (url != null && url.isNotEmpty && await checkHasNetwork()) {
+      try {
+        final base = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+        await http
+            .post(
+              Uri.parse('$base/api/sos-beacons/resolve'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'sosCode': resolved.sosCode}),
+            )
+            .timeout(const Duration(seconds: 10));
+        _upsertBeaconLocal(resolved.mergeIncoming(syncedToServer: true));
+        await _saveBeaconsPrefs();
+        notifyListeners();
+      } catch (_) {}
+    }
   }
 
   Future<void> setSiren(bool enable) async {
@@ -792,6 +1120,7 @@ class SosService extends ChangeNotifier {
     final packetId = id ??
         (DateTime.now().microsecondsSinceEpoch & 0xFFFFF).toRadixString(36);
     _rememberMeshId(packetId);
+    final own = isSos ? activeOwnBeacon : null;
     final compact = <String, dynamic>{
       'i': packetId,
       'h': hops,
@@ -799,6 +1128,11 @@ class SosService extends ChangeNotifier {
           ? _config.senderName.substring(0, 16)
           : _config.senderName,
       's': isSos ? 1 : 0,
+      if (own != null) 'c': own.sosCode,
+      if (own?.originLat != null)
+        'ox': double.parse(own!.originLat!.toStringAsFixed(5)),
+      if (own?.originLng != null)
+        'oy': double.parse(own!.originLng!.toStringAsFixed(5)),
       if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
       if (_lastLng != null) 'ln': double.parse(_lastLng!.toStringAsFixed(5)),
       if (text.isNotEmpty) 'm': text,
@@ -878,11 +1212,20 @@ class SosService extends ChangeNotifier {
       if (!_bleMeshActive) return;
       _blePingTick++;
       final bleOnly = (_blePingTick % 8) != 0;
+      final own = (_blePingTick % 4 == 0) ? activeOwnBeacon : null;
       final ping = jsonEncode(<String, dynamic>{
         'n': _config.senderName.length > 16
             ? _config.senderName.substring(0, 16)
             : _config.senderName,
         'p': 1,
+        if (own != null) ...{
+          's': 1,
+          'c': own.sosCode,
+          if (own.originLat != null)
+            'ox': double.parse(own.originLat!.toStringAsFixed(5)),
+          if (own.originLng != null)
+            'oy': double.parse(own.originLng!.toStringAsFixed(5)),
+        },
         if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
         if (_lastLng != null) 'ln': double.parse(_lastLng!.toStringAsFixed(5)),
         't': DateTime.now().millisecondsSinceEpoch ~/ 1000,
@@ -1436,6 +1779,35 @@ class SosService extends ChangeNotifier {
       final isSos = data['s'] == 1;
       final lat = (data['la'] as num?)?.toDouble();
       final lng = (data['ln'] as num?)?.toDouble();
+      final incomingCode = (data['c'] ?? '').toString().trim().toUpperCase();
+      final ox = (data['ox'] as num?)?.toDouble();
+      final oy = (data['oy'] as num?)?.toDouble();
+
+      if ((isSos || incomingCode.isNotEmpty) &&
+          (ox != null || lat != null)) {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final code = incomingCode.isNotEmpty
+            ? incomingCode
+            : 'SOS-${sender.hashCode.abs().toRadixString(36).toUpperCase().padLeft(4, '0')}';
+        _upsertBeaconLocal(
+          SosBeacon(
+            sosCode: code,
+            senderName: sender,
+            message: (data['m'] ?? 'TÍN HIỆU SOS KHẨN CẤP!').toString(),
+            originLat: ox ?? lat,
+            originLng: oy ?? lng,
+            originTimestampMs: nowMs,
+            currentLat: lat ?? ox,
+            currentLng: lng ?? oy,
+            currentTimestampMs: nowMs,
+            status: 'active',
+            source: 'bluetooth',
+            syncedToServer: false,
+          ),
+        );
+        unawaited(_saveBeaconsPrefs());
+      }
+
       _updatePeerMetrics(
         sender: sender,
         rssi: rssi,
@@ -1581,6 +1953,7 @@ class SosService extends ChangeNotifier {
     _sosActive = false;
     await setSiren(false);
     await setMorseFlash(false);
+    await resolveActiveOwnBeacon();
     notifyListeners();
   }
 

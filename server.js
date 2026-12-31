@@ -2121,7 +2121,97 @@ function getAppVersionMeta() {
   return { versionCode, versionName, apkUrl, releaseNotes, forceUpdate };
 }
 
-function createAppServer({ fetchImpl = fetch } = {}) {
+function loadSosBeaconsFile(filePath) {
+  if (!filePath) return [];
+  try {
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function saveSosBeaconsFile(filePath, list) {
+  if (!filePath) return;
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(list.slice(0, 200), null, 2), 'utf8');
+  } catch {
+    // Ignore read-only fs errors in restricted containers
+  }
+}
+
+function normalizeCoord(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function createAppServer({
+  fetchImpl = fetch,
+  beaconsFilePath = path.join(__dirname, 'sos-beacons.json'),
+} = {}) {
+  const sosBeacons = loadSosBeaconsFile(beaconsFilePath);
+  const upsertSosBeacon = (raw) => {
+    const now = Date.now();
+    const rawCode = typeof raw.sosCode === 'string' ? raw.sosCode.trim().toUpperCase() : '';
+    const code = rawCode || `SOS-${(now % 1000000).toString().padStart(6, '0')}`;
+    const existingIdx = sosBeacons.findIndex((b) => b.sosCode === code);
+    const inOriginLat = normalizeCoord(raw.originLat ?? raw.lat ?? raw.latitude);
+    const inOriginLng = normalizeCoord(raw.originLng ?? raw.lng ?? raw.longitude);
+    const inCurLat = normalizeCoord(raw.currentLat ?? raw.lat ?? raw.latitude ?? inOriginLat);
+    const inCurLng = normalizeCoord(raw.currentLng ?? raw.lng ?? raw.longitude ?? inOriginLng);
+    const senderName = typeof raw.senderName === 'string' && raw.senderName.trim()
+      ? raw.senderName.trim().slice(0, 48)
+      : 'Người dùng AI Omni';
+    const message = typeof raw.message === 'string' && raw.message.trim()
+      ? raw.message.trim().slice(0, 240)
+      : 'KHẨN CẤP! Cần cứu hộ!';
+    const status = raw.status === 'resolved' ? 'resolved' : 'active';
+    const accuracy = normalizeCoord(raw.originAccuracy ?? raw.accuracy);
+
+    if (existingIdx >= 0) {
+      const prev = sosBeacons[existingIdx];
+      const updated = {
+        ...prev,
+        senderName: senderName || prev.senderName,
+        message: message || prev.message,
+        // Lock Point X permanently once recorded!
+        originLat: prev.originLat ?? inOriginLat,
+        originLng: prev.originLng ?? inOriginLng,
+        originAccuracy: prev.originAccuracy ?? accuracy,
+        originTimestampMs: prev.originTimestampMs || now,
+        currentLat: inCurLat ?? prev.currentLat,
+        currentLng: inCurLng ?? prev.currentLng,
+        currentTimestampMs: now,
+        status,
+      };
+      sosBeacons.splice(existingIdx, 1);
+      sosBeacons.unshift(updated);
+      saveSosBeaconsFile(beaconsFilePath, sosBeacons);
+      return updated;
+    }
+
+    const created = {
+      sosCode: code,
+      senderName,
+      message,
+      originLat: inOriginLat,
+      originLng: inOriginLng,
+      originAccuracy: accuracy,
+      originTimestampMs: Number(raw.originTimestampMs) || now,
+      currentLat: inCurLat,
+      currentLng: inCurLng,
+      currentTimestampMs: Number(raw.currentTimestampMs) || now,
+      status,
+    };
+    sosBeacons.unshift(created);
+    if (sosBeacons.length > 200) sosBeacons.length = 200;
+    saveSosBeaconsFile(beaconsFilePath, sosBeacons);
+    return created;
+  };
+
   return http.createServer(async (req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
 
@@ -2149,6 +2239,52 @@ function createAppServer({ fetchImpl = fetch } = {}) {
       const { apkUrl } = getAppVersionMeta();
       res.writeHead(302, { Location: apkUrl });
       res.end();
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/sos-beacons') {
+      const reqUrl = new URL(req.url || '/api/sos-beacons', 'http://localhost');
+      const statusFilter = reqUrl.searchParams.get('status');
+      const filtered = statusFilter
+        ? sosBeacons.filter((b) => b.status === statusFilter)
+        : sosBeacons;
+      sendJson(res, 200, { ok: true, beacons: filtered.slice(0, 100) });
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/sos-beacons') {
+      try {
+        const body = await readJsonBody(req);
+        const beacon = upsertSosBeacon(body || {});
+        sendJson(res, 200, { ok: true, beacon });
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, {
+          ok: false,
+          error: err.message || 'Không lưu được điểm SOS.',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/sos-beacons/resolve') {
+      try {
+        const body = await readJsonBody(req);
+        const code = typeof body?.sosCode === 'string' ? body.sosCode.trim().toUpperCase() : '';
+        const idx = sosBeacons.findIndex((b) => b.sosCode === code);
+        if (idx >= 0) {
+          sosBeacons[idx] = {
+            ...sosBeacons[idx],
+            status: 'resolved',
+            currentTimestampMs: Date.now(),
+          };
+          saveSosBeaconsFile(beaconsFilePath, sosBeacons);
+          sendJson(res, 200, { ok: true, beacon: sosBeacons[idx] });
+        } else {
+          sendJson(res, 404, { ok: false, error: 'Không tìm thấy mã SOS.' });
+        }
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      }
       return;
     }
 

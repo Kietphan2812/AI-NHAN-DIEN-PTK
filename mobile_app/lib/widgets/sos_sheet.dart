@@ -101,6 +101,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     unawaited(widget.sosService.checkHasNetwork());
     unawaited(widget.sosService.refreshLocation());
     unawaited(widget.sosService.enterSosGroupMode());
+    unawaited(widget.sosService.syncBeaconsWithServer(widget.serverUrl));
   }
 
   void _onServiceChanged() {
@@ -506,10 +507,172 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                             ),
                           ),
                           icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                          label: const Text('Tắt còi/đèn'),
+                          label: const Text('Tắt / An toàn'),
                         ),
                       ],
                     ],
+                  ),
+                  if (sos.activeOwnBeacon != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF7F1D1D).withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFEF4444)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.qr_code_2_rounded, color: Color(0xFFFCA5A5), size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Mã SOS của bạn: ${sos.activeOwnBeacon!.sosCode}\n'
+                              'Điểm X đã khóa: ${sos.activeOwnBeacon!.originLat?.toStringAsFixed(5) ?? "?"}, ${sos.activeOwnBeacon!.originLng?.toStringAsFixed(5) ?? "?"}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF101929),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFF1E293B)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.sos_rounded, color: Color(0xFFEF4444), size: 18),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                'Điểm SOS đã lưu (X gốc & Y mới nhất)',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: sos.syncingBeacons
+                                  ? null
+                                  : () => sos.syncBeaconsWithServer(widget.serverUrl),
+                              icon: sos.syncingBeacons
+                                  ? const SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.cloud_sync_rounded, size: 15),
+                              label: const Text('Đồng bộ', style: TextStyle(fontSize: 11)),
+                            ),
+                          ],
+                        ),
+                        if (sos.savedBeacons.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4, bottom: 2),
+                            child: Text(
+                              'Chưa có điểm SOS nào. Khi bấm SOS (hoặc nhận qua Bluetooth / Server), điểm X gốc sẽ được khóa vĩnh viễn tại đây.',
+                              style: TextStyle(color: Colors.white54, fontSize: 11),
+                            ),
+                          )
+                        else
+                          ...sos.savedBeacons.take(5).map((b) {
+                            final isAct = b.status == 'active';
+                            final hasMoved = b.originLat != null &&
+                                b.currentLat != null &&
+                                ((b.originLat! - b.currentLat!).abs() > 0.0001 ||
+                                    (b.originLng! - b.currentLng!).abs() > 0.0001);
+                            return Container(
+                              margin: const EdgeInsets.only(top: 6),
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isAct
+                                    ? const Color(0xFFEF4444).withValues(alpha: 0.12)
+                                    : Colors.white.withValues(alpha: 0.04),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: isAct
+                                      ? const Color(0xFFEF4444).withValues(alpha: 0.5)
+                                      : Colors.white12,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${b.sosCode} • ${b.senderName} (${b.source == "bluetooth" ? "BT Offline" : (b.source == "server" ? "Server" : "Máy này")})',
+                                          style: TextStyle(
+                                            color: isAct
+                                                ? const Color(0xFFFCA5A5)
+                                                : const Color(0xFF94A3B8),
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        if (b.originLat != null && b.originLng != null)
+                                          Text(
+                                            'Điểm X gốc: ${b.originLat!.toStringAsFixed(5)}, ${b.originLng!.toStringAsFixed(5)}',
+                                            style: const TextStyle(
+                                              color: Color(0xFF7DD3FC),
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        if (hasMoved)
+                                          Text(
+                                            'Vị trí Y mới: ${b.currentLat!.toStringAsFixed(5)}, ${b.currentLng!.toStringAsFixed(5)}',
+                                            style: const TextStyle(
+                                              color: Color(0xFFFDE68A),
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (b.originLat != null && b.originLng != null)
+                                    ElevatedButton(
+                                      onPressed: () => sos.openMapForCoords(
+                                        b.originLat!,
+                                        b.originLng!,
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF0284C7),
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        minimumSize: const Size(0, 28),
+                                      ),
+                                      child: const Text(
+                                        'Tìm X',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            );
+                          }),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Wrap(

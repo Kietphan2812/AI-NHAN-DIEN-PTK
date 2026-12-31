@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Media;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -564,6 +565,7 @@ namespace AiOmniSosPc
         private Button _btnSos;
 
         private readonly List<BtDeviceItem> _devices = new List<BtDeviceItem>();
+        private readonly Dictionary<string, string> _lockedBeaconOrigins = new Dictionary<string, string>();
         private string _lastLat = null;
         private string _lastLng = null;
 
@@ -816,6 +818,10 @@ namespace AiOmniSosPc
             gpsStack.Children.Add(_gpsTitleText);
             gpsStack.Children.Add(_gpsCoordsText);
             gpsStack.Children.Add(_btnOpenMap);
+            var btnSyncServer = MakeButton("Tải điểm SOS Server", "#0F172A", "#FCA5A5", double.NaN, 28);
+            btnSyncServer.Margin = new Thickness(0, 6, 0, 0);
+            btnSyncServer.Click += delegate { FetchServerBeaconsAsync(); };
+            gpsStack.Children.Add(btnSyncServer);
             gpsCard.Child = gpsStack;
             bottomSide.Children.Add(gpsCard);
 
@@ -1876,16 +1882,38 @@ namespace AiOmniSosPc
                 }
 
                 bool isSos = data.ContainsKey("s") && Convert.ToInt32(data["s"]) == 1;
+                string sosCode = data.ContainsKey("c") ? Convert.ToString(data["c"]) : "";
+                string ox = data.ContainsKey("ox") ? Convert.ToString(data["ox"]) : null;
+                string oy = data.ContainsKey("oy") ? Convert.ToString(data["oy"]) : null;
                 string msg = data.ContainsKey("m") ? Convert.ToString(data["m"]) : "";
                 string lat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
                 string lng = data.ContainsKey("ln") ? Convert.ToString(data["ln"]) : null;
 
-                if (!string.IsNullOrEmpty(lat) && !string.IsNullOrEmpty(lng))
+                string lockedOrigin = null;
+                if (!string.IsNullOrEmpty(sosCode))
                 {
-                    _lastLat = lat;
-                    _lastLng = lng;
-                    _gpsTitleText.Text = "GPS từ " + sender;
-                    _gpsCoordsText.Text = lat + ", " + lng + "\nCập nhật lúc " + DateTime.Now.ToString("HH:mm:ss");
+                    if (!_lockedBeaconOrigins.TryGetValue(sosCode, out lockedOrigin))
+                    {
+                        string useX = !string.IsNullOrEmpty(ox) ? ox : lat;
+                        string useY = !string.IsNullOrEmpty(oy) ? oy : lng;
+                        if (!string.IsNullOrEmpty(useX) && !string.IsNullOrEmpty(useY))
+                        {
+                            lockedOrigin = useX + ", " + useY;
+                            _lockedBeaconOrigins[sosCode] = lockedOrigin;
+                        }
+                    }
+                }
+
+                string navLat = !string.IsNullOrEmpty(ox) ? ox : lat;
+                string navLng = !string.IsNullOrEmpty(oy) ? oy : lng;
+                if (!string.IsNullOrEmpty(navLat) && !string.IsNullOrEmpty(navLng))
+                {
+                    _lastLat = navLat;
+                    _lastLng = navLng;
+                    _gpsTitleText.Text = (!string.IsNullOrEmpty(sosCode) ? (sosCode + " • ") : "GPS từ ") + sender;
+                    _gpsCoordsText.Text = (lockedOrigin != null ? ("Điểm X gốc: " + lockedOrigin + "\n") : "") +
+                        (!string.IsNullOrEmpty(lat) ? ("Vị trí hiện tại: " + lat + ", " + lng + "\n") : "") +
+                        "Cập nhật lúc " + DateTime.Now.ToString("HH:mm:ss");
                     _btnOpenMap.IsEnabled = true;
                 }
 
@@ -1900,12 +1928,74 @@ namespace AiOmniSosPc
                 }
 
                 if (isSos && string.IsNullOrEmpty(msg)) msg = "TÍN HIỆU SOS KHẨN CẤP!";
-                AddBubble(sender, msg, false, isSos, lat, lng, null);
+                if (!string.IsNullOrEmpty(sosCode) && !msg.Contains(sosCode))
+                {
+                    msg = "[" + sosCode + "] " + msg + (lockedOrigin != null ? ("\nĐiểm X gốc: " + lockedOrigin) : "");
+                }
+                AddBubble(sender, msg, false, isSos, navLat, navLng, null);
             }
             catch
             {
                 AddBubble("Điện thoại", raw, false, false, null, null, null);
             }
+        }
+
+        private void FetchServerBeaconsAsync()
+        {
+            AddSystemMessage("Đang tải danh sách Điểm SOS (X gốc & Y mới nhất) từ Server...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    using (var wc = new WebClient { Encoding = System.Text.Encoding.UTF8 })
+                    {
+                        string json = wc.DownloadString("https://ai-nhan-dien-ptk.onrender.com/api/sos-beacons");
+                        var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                        var root = ser.Deserialize<Dictionary<string, object>>(json);
+                        var list = root != null && root.ContainsKey("beacons") ? root["beacons"] as System.Collections.ArrayList : null;
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            if (list == null || list.Count == 0)
+                            {
+                                AddSystemMessage("Chưa có điểm SOS nào lưu trên Server.");
+                                return;
+                            }
+                            int shown = 0;
+                            foreach (var obj in list)
+                            {
+                                var b = obj as Dictionary<string, object>;
+                                if (b == null) continue;
+                                string code = b.ContainsKey("sosCode") ? Convert.ToString(b["sosCode"]) : "SOS";
+                                string name = b.ContainsKey("senderName") ? Convert.ToString(b["senderName"]) : "Đồng đội";
+                                string status = b.ContainsKey("status") ? Convert.ToString(b["status"]) : "active";
+                                string olat = b.ContainsKey("originLat") && b["originLat"] != null ? Convert.ToString(b["originLat"]) : null;
+                                string olng = b.ContainsKey("originLng") && b["originLng"] != null ? Convert.ToString(b["originLng"]) : null;
+                                string clat = b.ContainsKey("currentLat") && b["currentLat"] != null ? Convert.ToString(b["currentLat"]) : null;
+                                string clng = b.ContainsKey("currentLng") && b["currentLng"] != null ? Convert.ToString(b["currentLng"]) : null;
+                                string text = "[" + code + " • " + (status == "active" ? "ĐANG CỨU HỘ" : "Đã an toàn") + "] " +
+                                    (olat != null ? ("Điểm X gốc: " + olat + ", " + olng) : "Chưa có X") +
+                                    (clat != null ? ("\nVị trí Y mới nhất: " + clat + ", " + clng) : "");
+                                AddBubble(name + " (Server)", text, false, status == "active", olat ?? clat, olng ?? clng, null);
+                                if (shown == 0 && olat != null && olng != null)
+                                {
+                                    _lastLat = olat;
+                                    _lastLng = olng;
+                                    _gpsTitleText.Text = code + " • Điểm X gốc";
+                                    _gpsCoordsText.Text = olat + ", " + olng;
+                                    _btnOpenMap.IsEnabled = true;
+                                }
+                                shown++;
+                                if (shown >= 5) break;
+                            }
+                        }));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi tải điểm SOS từ Server: " + ex.Message); }));
+                }
+            });
         }
 
         private void AddSystemMessage(string text)

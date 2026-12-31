@@ -676,4 +676,51 @@ void main() {
     expect(sos.peerDistanceMeters, greaterThan(5.0));
     expect(sos.activePeerMetrics.any((p) => p.label == 'realme a25'), isTrue);
   });
+
+  test('SosBeacon locks origin Point X permanently while updating Point Y', () {
+    final sos = SosService();
+    // Victim A sends SOS at Point X via Bluetooth
+    sos.handleIncomingBleEventForTest({
+      'raw': jsonEncode({
+        'i': 'sos1',
+        'h': 3,
+        'n': 'AIPHONE50',
+        's': 1,
+        'c': 'SOS-998877',
+        'ox': 13.05154,
+        'oy': 109.26345,
+        'la': 13.05154,
+        'ln': 109.26345,
+        'm': 'Mắc kẹt ở điểm X!',
+        't': 1000,
+      }),
+      'rssi': -65,
+    });
+    expect(sos.savedBeacons.length, equals(1));
+    expect(sos.savedBeacons.first.sosCode, equals('SOS-998877'));
+    expect(sos.savedBeacons.first.originLat, closeTo(13.05154, 1e-5));
+
+    // Victim A moves to Point Y -> Point X MUST stay locked!
+    sos.handleIncomingBleEventForTest({
+      'raw': jsonEncode({
+        'i': 'sos2',
+        'h': 3,
+        'n': 'AIPHONE50',
+        's': 1,
+        'c': 'SOS-998877',
+        'ox': 13.09999,
+        'oy': 109.29999,
+        'la': 13.06111,
+        'ln': 109.27111,
+        't': 1010,
+      }),
+      'rssi': -70,
+    });
+    expect(sos.savedBeacons.length, equals(1));
+    final b = sos.savedBeacons.first;
+    expect(b.originLat, closeTo(13.05154, 1e-5));
+    expect(b.originLng, closeTo(109.26345, 1e-5));
+    expect(b.currentLat, closeTo(13.06111, 1e-5));
+    expect(b.currentLng, closeTo(109.27111, 1e-5));
+  });
 }
