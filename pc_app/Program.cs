@@ -1022,11 +1022,15 @@ namespace AiOmniSosPc
                     {
                         try
                         {
+                            if (autoPass % 4 == 0)
+                            {
+                                try { BluetoothEnableDiscovery(IntPtr.Zero, true); } catch { }
+                            }
                             if (CountPeers() < 4 && _callState == 0)
                             {
                                 AutoScanAndConnectGroup(autoPass % 2 == 0);
-                                autoPass++;
                             }
+                            autoPass++;
                             Thread.Sleep(10000);
                         }
                         catch { Thread.Sleep(5000); }
@@ -1116,10 +1120,15 @@ namespace AiOmniSosPc
                         string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
                         if (HasPeerKey(item.Id, canonAddr)) continue;
                         var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
-                        if (res.Services.Count == 0) continue;
+                        if (res.Services.Count == 0 || HasPeerKey(item.Id, canonAddr)) continue;
                         var service = res.Services[0];
                         var sock = new StreamSocket();
                         AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
+                        if (HasPeerKey(item.Id, canonAddr))
+                        {
+                            try { sock.Dispose(); } catch { }
+                            continue;
+                        }
                         string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? item.Name : btDev.Name;
                         AttachPeerSocket(sock, peerName, item.Id);
                         SendBtText("SOS PC da tu dong ket noi vao nhom!", false, false);
@@ -1388,6 +1397,17 @@ namespace AiOmniSosPc
                 try
                 {
                     var btDev = AwaitOp(BluetoothDevice.FromIdAsync(dev.Id));
+                    string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
+                    if (HasPeerKey(dev.Id, canonAddr))
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _btnConnect.IsEnabled = true;
+                            _btnConnect.Content = "Kết nối máy đã chọn";
+                            AddSystemMessage(dev.Name + " đã ở sẵn trong nhóm SOS rồi.");
+                        }));
+                        return;
+                    }
                     var svcId = RfcommServiceId.FromUuid(RfcommUuid);
                     var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
                     if (res.Services.Count == 0)
@@ -1409,11 +1429,19 @@ namespace AiOmniSosPc
                 }
                 catch (Exception ex)
                 {
+                    bool alreadyUp = HasPeerKey(dev.Id, null) || (ex.Message != null && ex.Message.Contains("Only one usage"));
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
                         _btnConnect.IsEnabled = true;
                         _btnConnect.Content = "Kết nối máy đã chọn";
-                        AddSystemMessage("Không kết nối được: " + ex.Message);
+                        if (alreadyUp)
+                        {
+                            RefreshGroupBadgeUi(dev.Name + " đã tự kết nối sẵn vào nhóm.");
+                        }
+                        else
+                        {
+                            AddSystemMessage("Không kết nối được: " + ex.Message);
+                        }
                     }));
                 }
             });

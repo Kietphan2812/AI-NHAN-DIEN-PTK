@@ -686,6 +686,75 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                     ),
                   ],
                   const SizedBox(height: 12),
+                  if (!sos.bluetoothEnabled)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFFEF4444),
+                          width: 1.4,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(
+                                Icons.bluetooth_disabled_rounded,
+                                color: Color(0xFFFCA5A5),
+                                size: 22,
+                              ),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'BẮT BUỘC BẬT BLUETOOTH',
+                                  style: TextStyle(
+                                    color: Color(0xFFFCA5A5),
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Bạn phải bật Bluetooth lên mới có thể tự động kết nối nhóm SOS, đo khoảng cách di chuyển và nhắn tin/gọi offline.',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          ElevatedButton.icon(
+                            onPressed: () async {
+                              final ok = await sos.ensureBluetoothEnabled();
+                              if (ok) {
+                                await sos.enterSosGroupMode();
+                              }
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFDC2626),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            icon: const Icon(Icons.bluetooth_rounded),
+                            label: const Text(
+                              'Bật Bluetooth để dùng SOS',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   Row(
                     children: [
                       const Expanded(
@@ -753,7 +822,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                   const SizedBox(width: 6),
                                   Expanded(
                                     child: Text(
-                                      'Cách ${displaySosPeerName(sos.peerSignalLabel ?? "máy kia")}: $distText ($statusLabel)',
+                                      'Máy ${displaySosPeerName(sos.peerSignalLabel ?? "đồng đội")} • $statusLabel',
                                       style: TextStyle(
                                         color: isSosStationName(sos.peerSignalLabel)
                                             ? const Color(0xFFEF4444)
@@ -787,24 +856,117 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 5),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: LinearProgressIndicator(
-                                  value: pct / 100.0,
-                                  minHeight: 6,
-                                  backgroundColor: Colors.white12,
-                                  color: barColor,
-                                ),
+                              const SizedBox(height: 6),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: LinearProgressIndicator(
+                                            value: pct / 100.0,
+                                            minHeight: 8,
+                                            backgroundColor: Colors.white12,
+                                            color: barColor,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Text(
+                                          'Sóng: $pct%${rssi != null ? ' ($rssi dBm)' : ''}${sos.peerDistanceSource != null ? ' • ${sos.peerDistanceSource}' : ''}',
+                                          style: const TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: barColor.withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: barColor,
+                                        width: 1.3,
+                                      ),
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          distText,
+                                          style: TextStyle(
+                                            color: barColor,
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w900,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                        const Text(
+                                          'Số mét thực tế',
+                                          style: TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Sóng: $pct%${rssi != null ? ' ($rssi dBm)' : ''}${sos.peerDistanceSource != null ? ' • Theo ${sos.peerDistanceSource}' : ''}',
-                                style: const TextStyle(
-                                  color: Colors.white60,
-                                  fontSize: 11,
+                              if (sos.activePeerMetrics.isNotEmpty) ...[
+                                const SizedBox(height: 7),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: sos.activePeerMetrics.take(4).map((p) {
+                                    final pDist = p.distanceMeters != null
+                                        ? formatDistanceMeters(p.distanceMeters!)
+                                        : '? m';
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: p.isStation
+                                            ? const Color(0xFFEF4444).withValues(alpha: 0.18)
+                                            : const Color(0xFF0EA5E9).withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: p.isStation
+                                              ? const Color(0xFFEF4444)
+                                              : const Color(0xFF38BDF8),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '${p.label}: $pDist',
+                                        style: TextStyle(
+                                          color: p.isStation
+                                              ? const Color(0xFFFCA5A5)
+                                              : const Color(0xFFE0F2FE),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
                                 ),
-                              ),
+                              ],
                             ],
                           ),
                         );
@@ -934,12 +1096,32 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                           sos.connectedGroupAddresses
                                               .contains(upAddr);
                                   final isStation = isSosStationName(dev.name);
+                                  final isPhonePeer = dev.isSosApp || isCurrent;
                                   final shownName = displaySosPeerName(dev.name);
                                   final estDist = dev.rssi != null
                                       ? ' • ${formatDistanceMeters(estimateDistanceMetersFromRssi(dev.rssi!))}'
                                       : '';
-                                  return Padding(
-                                    padding: const EdgeInsets.only(bottom: 4),
+                                  final rowBg = isStation
+                                      ? const Color(0xFFEF4444).withValues(alpha: 0.14)
+                                      : (isPhonePeer
+                                          ? const Color(0xFF0EA5E9).withValues(alpha: 0.16)
+                                          : Colors.white.withValues(alpha: 0.04));
+                                  final rowBorder = isStation
+                                      ? const Color(0xFFEF4444).withValues(alpha: 0.65)
+                                      : (isPhonePeer
+                                          ? const Color(0xFF38BDF8).withValues(alpha: 0.7)
+                                          : Colors.white12);
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 5),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: rowBg,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(color: rowBorder),
+                                    ),
                                     child: Row(
                                       children: [
                                         Icon(
@@ -951,20 +1133,42 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                               ? const Color(0xFFEF4444)
                                               : (isCurrent
                                                   ? const Color(0xFF34D399)
-                                                  : const Color(0xFF7DD3FC)),
+                                                  : const Color(0xFF38BDF8)),
                                         ),
                                         const SizedBox(width: 6),
+                                        if (isStation || isPhonePeer)
+                                          Container(
+                                            margin: const EdgeInsets.only(right: 6),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: isStation
+                                                  ? const Color(0xFFDC2626)
+                                                  : const Color(0xFF0284C7),
+                                              borderRadius: BorderRadius.circular(5),
+                                            ),
+                                            child: Text(
+                                              isStation ? 'SOS' : 'APP SOS',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ),
                                         Expanded(
                                           child: Text(
                                             '$shownName${dev.rssi != null ? ' (${dev.rssi} dBm$estDist)' : ''}',
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               color: isStation
-                                                  ? const Color(0xFFEF4444)
-                                                  : Colors.white,
-                                              fontWeight: isStation
-                                                  ? FontWeight.w800
-                                                  : FontWeight.w500,
+                                                  ? const Color(0xFFFF6B6B)
+                                                  : (isPhonePeer
+                                                      ? const Color(0xFF7DD3FC)
+                                                      : Colors.white),
+                                              fontWeight: FontWeight.w700,
                                               fontSize: 12.5,
                                             ),
                                           ),

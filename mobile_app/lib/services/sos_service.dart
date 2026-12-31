@@ -268,12 +268,34 @@ class BluetoothPeerDevice {
     required this.address,
     this.bonded = false,
     this.rssi,
+    this.isSosApp = false,
   });
 
   final String name;
   final String address;
   final bool bonded;
   final int? rssi;
+  final bool isSosApp;
+}
+
+class PeerSignalSnapshot {
+  const PeerSignalSnapshot({
+    required this.key,
+    required this.label,
+    required this.lastSeenMs,
+    this.rssi,
+    this.distanceMeters,
+    this.source,
+    this.isStation = false,
+  });
+
+  final String key;
+  final String label;
+  final int? rssi;
+  final double? distanceMeters;
+  final String? source;
+  final int lastSeenMs;
+  final bool isStation;
 }
 
 class SosService extends ChangeNotifier {
@@ -364,6 +386,19 @@ class SosService extends ChangeNotifier {
   bool _liveSignalMonitoring = false;
   bool get liveSignalMonitoring => _liveSignalMonitoring;
 
+  bool _bluetoothEnabled = true;
+  bool get bluetoothEnabled => _bluetoothEnabled;
+
+  final Map<String, PeerSignalSnapshot> _peerMetricsMap = {};
+  List<PeerSignalSnapshot> get activePeerMetrics {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final list = _peerMetricsMap.values
+        .where((e) => now - e.lastSeenMs <= 60000)
+        .toList()
+      ..sort((a, b) => b.lastSeenMs.compareTo(a.lastSeenMs));
+    return list;
+  }
+
   BtCallState _btCallState = BtCallState.idle;
   BtCallState get btCallState => _btCallState;
 
@@ -406,6 +441,23 @@ class SosService extends ChangeNotifier {
           jsonDecode(rawConfig) as Map<String, dynamic>,
         );
       }
+
+      if (_config.senderName.trim().isEmpty ||
+          _config.senderName == 'Người dùng AI Omni') {
+        try {
+          final devName =
+              (await _channel.invokeMethod<String>('getLocalDeviceName'))?.trim();
+          if (devName != null && devName.isNotEmpty) {
+            _config = _config.copyWith(senderName: devName);
+            await prefs.setString(_prefsConfigKey, jsonEncode(_config.toJson()));
+          }
+        } catch (_) {}
+      }
+
+      try {
+        final btOn = await _channel.invokeMethod<bool>('isBluetoothEnabled');
+        if (btOn != null) _bluetoothEnabled = btOn;
+      } catch (_) {}
 
       final rawLoc = prefs.getString(_prefsLocationKey);
       if (rawLoc != null && rawLoc.isNotEmpty) {
@@ -717,6 +769,12 @@ class SosService extends ChangeNotifier {
   void handleIncomingBleEventForTest(dynamic event) =>
       _handleIncomingBleEvent(event);
 
+  @visibleForTesting
+  void setLocationForTest(double lat, double lng) {
+    _lastLat = lat;
+    _lastLng = lng;
+  }
+
   void _rememberMeshId(String id) {
     if (id.isEmpty) return;
     _seenMeshIds.add(id);
@@ -737,8 +795,8 @@ class SosService extends ChangeNotifier {
     final compact = <String, dynamic>{
       'i': packetId,
       'h': hops,
-      'n': _config.senderName.length > 12
-          ? _config.senderName.substring(0, 12)
+      'n': _config.senderName.length > 16
+          ? _config.senderName.substring(0, 16)
           : _config.senderName,
       's': isSos ? 1 : 0,
       if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
@@ -772,8 +830,37 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  Future<bool> checkBluetoothEnabled() async {
+    try {
+      final enabled = await _channel.invokeMethod<bool>('isBluetoothEnabled');
+      _bluetoothEnabled = enabled == true;
+    } catch (_) {
+      _bluetoothEnabled = false;
+    }
+    notifyListeners();
+    return _bluetoothEnabled;
+  }
+
+  Future<bool> ensureBluetoothEnabled() async {
+    if (await checkBluetoothEnabled()) return true;
+    try {
+      final enabled =
+          await _channel.invokeMethod<bool>('requestEnableBluetooth');
+      _bluetoothEnabled = enabled == true;
+    } catch (_) {
+      _bluetoothEnabled = false;
+    }
+    notifyListeners();
+    return _bluetoothEnabled;
+  }
+
   Future<void> enterSosGroupMode() async {
     await requestPermissions();
+    final btOn = await ensureBluetoothEnabled();
+    if (!btOn) {
+      notifyListeners();
+      return;
+    }
     if (!_bleMeshActive) {
       await startBleMesh();
     }
@@ -787,13 +874,13 @@ class SosService extends ChangeNotifier {
   void _startBlePingTimer() {
     _blePingTimer?.cancel();
     _blePingTick = 0;
-    _blePingTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
+    _blePingTimer = Timer.periodic(const Duration(milliseconds: 280), (_) {
       if (!_bleMeshActive) return;
       _blePingTick++;
-      final bleOnly = (_blePingTick % 5) != 0;
+      final bleOnly = (_blePingTick % 8) != 0;
       final ping = jsonEncode(<String, dynamic>{
-        'n': _config.senderName.length > 12
-            ? _config.senderName.substring(0, 12)
+        'n': _config.senderName.length > 16
+            ? _config.senderName.substring(0, 16)
             : _config.senderName,
         'p': 1,
         if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
@@ -1135,20 +1222,39 @@ class SosService extends ChangeNotifier {
       final name = event['name']?.toString() ?? address;
       final bonded = event['bonded'] == true;
       final rssi = (event['rssi'] as num?)?.toInt();
-      final idx = _discoveredDevices.indexWhere((d) => d.address == address);
+      final idx = _discoveredDevices.indexWhere(
+        (d) => d.address.toUpperCase() == address.toUpperCase(),
+      );
+      final old = idx >= 0 ? _discoveredDevices[idx] : null;
+      final isSosPeer = event['isSosApp'] == true ||
+          (old?.isSosApp == true) ||
+          isSosStationName(name) ||
+          _connectedGroupAddresses.contains(address.toUpperCase());
       final dev = BluetoothPeerDevice(
-        name: name,
+        name: (name == 'AI Omni SOS' && old != null && old.name != 'AI Omni SOS')
+            ? old.name
+            : name,
         address: address,
-        bonded: bonded,
-        rssi: rssi,
+        bonded: bonded || (old?.bonded == true),
+        rssi: rssi ?? old?.rssi,
+        isSosApp: isSosPeer,
       );
       if (idx >= 0) {
         _discoveredDevices[idx] = dev;
       } else {
         _discoveredDevices.add(dev);
       }
-      if (_connectedDeviceAddress == address && rssi != null) {
-        _updatePeerMetrics(sender: name, rssi: rssi, isRssiEstimate: true);
+      _discoveredDevices.sort((a, b) {
+        final aScore = (isSosStationName(a.name) ? 3 : (a.isSosApp ? 2 : 0)) +
+            (_connectedGroupAddresses.contains(a.address.toUpperCase()) ? 2 : 0);
+        final bScore = (isSosStationName(b.name) ? 3 : (b.isSosApp ? 2 : 0)) +
+            (_connectedGroupAddresses.contains(b.address.toUpperCase()) ? 2 : 0);
+        if (aScore != bScore) return bScore.compareTo(aScore);
+        return (b.rssi ?? -120).compareTo(a.rssi ?? -120);
+      });
+      if (_connectedDeviceAddress?.toUpperCase() == address.toUpperCase() &&
+          rssi != null) {
+        _updatePeerMetrics(sender: dev.name, rssi: rssi, isRssiEstimate: true);
       }
       notifyListeners();
       return;
@@ -1402,8 +1508,21 @@ class SosService extends ChangeNotifier {
     double? peerLng,
     bool isRssiEstimate = true,
   }) {
-    _peerSignalLabel = sender;
-    _peerLastSeenMs = DateTime.now().millisecondsSinceEpoch;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final cleanSender = sender.trim();
+    final isGenericBle = cleanSender.isEmpty ||
+        cleanSender == 'BLE Mesh' ||
+        cleanSender == 'Bluetooth' ||
+        cleanSender == 'AI Omni SOS';
+
+    if (!isGenericBle) {
+      _peerSignalLabel = cleanSender;
+    } else if (_peerSignalLabel == null ||
+        _peerSignalLabel!.isEmpty ||
+        _peerSignalLabel == 'Bluetooth') {
+      _peerSignalLabel = cleanSender.isEmpty ? 'BLE Mesh' : cleanSender;
+    }
+    _peerLastSeenMs = now;
 
     double? gpsDist;
     if (_lastLat != null && _lastLng != null && peerLat != null && peerLng != null) {
@@ -1419,16 +1538,43 @@ class SosService extends ChangeNotifier {
       _peerSignalRssi = rssi;
     }
 
-    if (gpsDist != null && gpsDist >= 12.0) {
+    // Never let stale indoor GPS (< 20m) override Bluetooth RSSI movement!
+    if (gpsDist != null && gpsDist >= 20.0) {
       _peerDistanceMeters = gpsDist;
       _peerDistanceSource = 'GPS';
-    } else if (_peerSignalRssi != null && isRssiEstimate) {
+    } else if (_peerSignalRssi != null) {
       _peerDistanceMeters = estimateDistanceMetersFromRssi(_peerSignalRssi!);
       _peerDistanceSource = 'Bluetooth (Liên tục)';
-    } else if (gpsDist != null) {
-      _peerDistanceMeters = gpsDist;
-      _peerDistanceSource = 'GPS';
     }
+
+    final mapKey = isGenericBle
+        ? (_peerSignalLabel ?? 'BLE Mesh')
+        : displaySosPeerName(cleanSender);
+    final oldSnap = _peerMetricsMap[mapKey];
+    int? snapRssi = oldSnap?.rssi;
+    if (rssi != null && isRssiEstimate) {
+      snapRssi = (snapRssi != null && (rssi - snapRssi).abs() < 3)
+          ? (0.2 * snapRssi + 0.8 * rssi).round()
+          : rssi;
+    }
+    double? snapDist = oldSnap?.distanceMeters;
+    String? snapSrc = oldSnap?.source;
+    if (gpsDist != null && gpsDist >= 20.0) {
+      snapDist = gpsDist;
+      snapSrc = 'GPS';
+    } else if (snapRssi != null) {
+      snapDist = estimateDistanceMetersFromRssi(snapRssi);
+      snapSrc = 'Bluetooth';
+    }
+    _peerMetricsMap[mapKey] = PeerSignalSnapshot(
+      key: mapKey,
+      label: mapKey,
+      rssi: snapRssi,
+      distanceMeters: snapDist,
+      source: snapSrc,
+      lastSeenMs: now,
+      isStation: isSosStationName(cleanSender),
+    );
   }
 
   Future<void> stopAllAlarms() async {

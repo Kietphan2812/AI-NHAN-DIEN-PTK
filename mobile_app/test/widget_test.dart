@@ -648,4 +648,32 @@ void main() {
     );
     await wake.dispose();
   });
+
+  test('SosService enforces Bluetooth RSSI under 20m and tracks per-peer meters', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final sos = SosService();
+    sos.setLocationForTest(13.05154, 109.26344);
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_signal_rssi',
+      'rssi': -85,
+      'name': 'realme a25',
+    });
+    // Indoor < 20m GPS (~1.1m) must NOT overwrite -85 dBm (~10m) Bluetooth estimate!
+    sos.handleIncomingBleEventForTest({
+      'raw': jsonEncode({
+        'i': 'id1',
+        'h': 3,
+        'n': 'realme a25',
+        'p': 1,
+        'la': 13.05154,
+        'ln': 109.26345,
+        't': 1234,
+      }),
+      'rssi': -85,
+    });
+    expect(sos.peerSignalLabel, equals('realme a25'));
+    expect(sos.peerDistanceSource, contains('Bluetooth'));
+    expect(sos.peerDistanceMeters, greaterThan(5.0));
+    expect(sos.activePeerMetrics.any((p) => p.label == 'realme a25'), isTrue);
+  });
 }

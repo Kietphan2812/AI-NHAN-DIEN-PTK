@@ -62,6 +62,7 @@ import kotlin.math.sin
 class MainActivity : FlutterActivity() {
   companion object {
     private const val SOS_PERM_REQ = 4201
+    private const val BT_ENABLE_REQ = 4202
     private const val BLE_MFG_ID = 0x534F // "SO"
     private val RFCOMM_UUID: UUID = UUID.fromString("8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f")
     private const val RFCOMM_SERVICE_NAME = "AIOmniSOS"
@@ -70,6 +71,7 @@ class MainActivity : FlutterActivity() {
   private val mainHandler = Handler(Looper.getMainLooper())
   private var sosEventSink: EventChannel.EventSink? = null
   private var pendingPermResult: MethodChannel.Result? = null
+  private var pendingBtEnableResult: MethodChannel.Result? = null
 
   @Volatile private var sirenRunning = false
   private var sirenThread: Thread? = null
@@ -89,6 +91,8 @@ class MainActivity : FlutterActivity() {
   @Volatile private var bleBroadcastSeq = 0
   @Volatile private var bleSendingNonPing = false
   @Volatile private var lastBleRssiEmitMs = 0L
+  @Volatile private var lastBlePacketAtMs = 0L
+  private val bleSeenDevicesMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private val seenPackets = LinkedHashMap<String, Long>()
   private val chunkBuffers = HashMap<Int, Array<String?>>()
 
@@ -158,6 +162,12 @@ class MainActivity : FlutterActivity() {
       .setMethodCallHandler { call, result ->
         when (call.method) {
           "requestSosPermissions" -> requestSosPermissions(result)
+          "getLocalDeviceName" -> result.success(getLocalBluetoothName())
+          "isBluetoothEnabled" -> {
+            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            result.success(bm?.adapter?.isEnabled == true)
+          }
+          "requestEnableBluetooth" -> requestEnableBluetooth(result)
           "getCurrentLocation" -> getCurrentLocation(result)
           "hasNetwork" -> result.success(hasNetworkConnection())
           "sendDirectSms" -> {
@@ -288,6 +298,61 @@ class MainActivity : FlutterActivity() {
       val res = pendingPermResult
       pendingPermResult = null
       res?.success(hasPermission(Manifest.permission.ACCESS_FINE_LOCATION))
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun getLocalBluetoothName(): String {
+    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter
+    val btName = try {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+      ) {
+        adapter?.name?.trim()
+      } else {
+        null
+      }
+    } catch (_: Exception) {
+      null
+    }
+    if (!btName.isNullOrEmpty() && !btName.equals("Android", ignoreCase = true)) {
+      return btName
+    }
+    val model = (Build.MODEL ?: "").trim()
+    if (model.isNotEmpty()) return model
+    return "SOS-${(Build.FINGERPRINT.hashCode() and 0xFF).toString(16).uppercase()}"
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun requestEnableBluetooth(result: MethodChannel.Result) {
+    val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    val adapter = bm?.adapter
+    if (adapter == null) {
+      result.success(false)
+      return
+    }
+    if (adapter.isEnabled) {
+      result.success(true)
+      return
+    }
+    pendingBtEnableResult = result
+    try {
+      val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+      startActivityForResult(intent, BT_ENABLE_REQ)
+    } catch (_: Exception) {
+      pendingBtEnableResult = null
+      result.success(false)
+    }
+  }
+
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == BT_ENABLE_REQ) {
+      val res = pendingBtEnableResult
+      pendingBtEnableResult = null
+      val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+      res?.success(resultCode == RESULT_OK || bm?.adapter?.isEnabled == true)
     }
   }
 
@@ -604,7 +669,14 @@ class MainActivity : FlutterActivity() {
       val cb = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, scanResult: ScanResult) {
           val mfg = scanResult.scanRecord?.getManufacturerSpecificData(BLE_MFG_ID) ?: return
-          handleIncomingBleChunk(mfg, scanResult.rssi)
+          val peerAddr = try { scanResult.device?.address ?: "" } catch (_: Exception) { "" }
+          val peerName = try {
+            scanResult.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+              ?: scanResult.device?.name?.takeIf { it.isNotBlank() }
+          } catch (_: Exception) {
+            null
+          }
+          handleIncomingBleChunk(mfg, scanResult.rssi, peerAddr, peerName)
         }
       }
       scanCallback = cb
@@ -743,7 +815,7 @@ class MainActivity : FlutterActivity() {
               Thread.sleep((150L + (addr.hashCode().let { if (it < 0) -it else it } % 250)).toLong())
             }
 
-            if (pass % 2 == 0 && rfcommPeers.size < 4 && discoveryReceiver == null && !liveMonitorRunning) {
+            if (pass == 0 && rfcommPeers.size < 4 && discoveryReceiver == null && !liveMonitorRunning) {
               try {
                 if (!adapter.isDiscovering) adapter.startDiscovery()
               } catch (_: Exception) {}
@@ -1091,6 +1163,14 @@ class MainActivity : FlutterActivity() {
         scheduleNextLiveSignalProbe(adapter, 2500L)
         return@Runnable
       }
+      // If active BLE Mesh frames arrived in last 4s, keep radio free for fast 280ms BLE RSSI updates
+      // instead of blocking 2.4GHz with 10-second Classic inquiry.
+      if (System.currentTimeMillis() - lastBlePacketAtMs < 4000L &&
+        rfcommPeers.values.none { it.name.contains("PC", ignoreCase = true) || it.name.equals("SOS", ignoreCase = true) || it.name.contains("ADMIN", ignoreCase = true) }
+      ) {
+        scheduleNextLiveSignalProbe(adapter, 1200L)
+        return@Runnable
+      }
       val sinceWrite = System.currentTimeMillis() - lastRfcommWriteAtMs
       if (sinceWrite < 500L) {
         scheduleNextLiveSignalProbe(adapter, 550L - sinceWrite)
@@ -1239,7 +1319,7 @@ class MainActivity : FlutterActivity() {
     val total = maxOf(1, (bytes.size + chunkSize - 1) / chunkSize).coerceAtMost(9)
     val msgId = ((System.currentTimeMillis() / 100) % 250).toInt() + 1
     val repeats = if (isPing && total == 1) 1 else 2
-    val sleepMs = if (isPing && total == 1) 150L else 200L
+    val sleepMs = if (isPing && total == 1) 100L else 180L
 
     thread(isDaemon = true, name = "BleBroadcast") {
       try {
@@ -1296,7 +1376,13 @@ class MainActivity : FlutterActivity() {
     }
   }
 
-  private fun handleIncomingBleChunk(data: ByteArray, rssi: Int) {
+  @SuppressLint("MissingPermission")
+  private fun handleIncomingBleChunk(
+    data: ByteArray,
+    rssi: Int,
+    peerAddr: String = "",
+    peerName: String? = null,
+  ) {
     if (data.size < 4) return
     val msgId = data[0].toInt() and 0xFF
     val idx = data[1].toInt() and 0xFF
@@ -1304,13 +1390,32 @@ class MainActivity : FlutterActivity() {
     if (idx >= total) return
 
     val now = System.currentTimeMillis()
-    if (now - lastBleRssiEmitMs >= 120L) {
+    lastBlePacketAtMs = now
+    if (peerAddr.isNotEmpty()) {
+      nearbyAutoCandidates[peerAddr.uppercase()] = now
+      val lastDevEmit = bleSeenDevicesMs[peerAddr] ?: 0L
+      if (now - lastDevEmit >= 1200L) {
+        bleSeenDevicesMs[peerAddr] = now
+        emitSosEvent(
+          hashMapOf(
+            "event" to "bt_device",
+            "name" to (peerName ?: "AI Omni SOS"),
+            "address" to peerAddr,
+            "bonded" to false,
+            "rssi" to rssi,
+            "isSosApp" to true,
+          )
+        )
+      }
+    }
+    if (now - lastBleRssiEmitMs >= 80L) {
       lastBleRssiEmitMs = now
       emitSosEvent(
         hashMapOf(
           "event" to "bt_signal_rssi",
           "rssi" to rssi,
-          "name" to "BLE Mesh",
+          "name" to (peerName ?: "BLE Mesh"),
+          if (peerAddr.isNotEmpty()) "address" to peerAddr else "address" to null,
         )
       )
     }
