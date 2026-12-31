@@ -4,10 +4,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Net;
-using System.Runtime.InteropServices;
+using System.Net.NetworkInformation;
+using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -15,10 +17,13 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.Rfcomm;
 using Windows.Devices.Enumeration;
+using Windows.Devices.Geolocation;
 using Windows.Foundation;
 using Windows.Networking.Sockets;
 using Windows.Storage.Streams;
@@ -28,533 +33,86 @@ using Image = System.Windows.Controls.Image;
 
 namespace AiOmniSosPc
 {
-    public class BtDeviceItem
-    {
-        public string Id { get; set; }
-        public string Name { get; set; }
-        public bool Paired { get; set; }
-        public string DisplayLabel
-        {
-            get { return Name + (Paired ? "  [Đã ghép]" : "  [Chưa ghép]"); }
-        }
-    }
-
-    public class WinMmVoiceEngine : IDisposable
-    {
-        [StructLayout(LayoutKind.Sequential)]
-        private struct WAVEFORMATEX
-        {
-            public ushort wFormatTag;
-            public ushort nChannels;
-            public uint nSamplesPerSec;
-            public uint nAvgBytesPerSec;
-            public ushort nBlockAlign;
-            public ushort wBitsPerSample;
-            public ushort cbSize;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct WAVEHDR
-        {
-            public IntPtr lpData;
-            public uint dwBufferLength;
-            public uint dwBytesRecorded;
-            public IntPtr dwUser;
-            public uint dwFlags;
-            public uint dwLoops;
-            public IntPtr lpNext;
-            public IntPtr reserved;
-        }
-
-        private delegate void WaveInProc(IntPtr hwi, uint uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2);
-
-        private const int CALLBACK_FUNCTION = 0x00030000;
-        private const int WIM_DATA = 0x03C0;
-        private const uint WHDR_DONE = 0x00000001;
-
-        [DllImport("winmm.dll")]
-        private static extern int waveOutOpen(out IntPtr phwo, int uDeviceID, ref WAVEFORMATEX lpFormat, IntPtr dwCallback, IntPtr dwInstance, int fdwOpen);
-        [DllImport("winmm.dll")]
-        private static extern int waveOutPrepareHeader(IntPtr hwo, IntPtr lpWaveOutHdr, int uSize);
-        [DllImport("winmm.dll")]
-        private static extern int waveOutUnprepareHeader(IntPtr hwo, IntPtr lpWaveOutHdr, int uSize);
-        [DllImport("winmm.dll")]
-        private static extern int waveOutWrite(IntPtr hwo, IntPtr lpWaveOutHdr, int uSize);
-        [DllImport("winmm.dll")]
-        private static extern int waveOutReset(IntPtr hwo);
-        [DllImport("winmm.dll")]
-        private static extern int waveOutClose(IntPtr hwo);
-
-        [DllImport("winmm.dll")]
-        private static extern int waveInOpen(out IntPtr phwi, int uDeviceID, ref WAVEFORMATEX lpFormat, WaveInProc dwCallback, IntPtr dwInstance, int fdwOpen);
-        [DllImport("winmm.dll")]
-        private static extern int waveInPrepareHeader(IntPtr hwi, IntPtr lpWaveInHdr, int uSize);
-        [DllImport("winmm.dll")]
-        private static extern int waveInUnprepareHeader(IntPtr hwi, IntPtr lpWaveInHdr, int uSize);
-        [DllImport("winmm.dll")]
-        private static extern int waveInAddBuffer(IntPtr hwi, IntPtr lpWaveInHdr, int uSize);
-        [DllImport("winmm.dll")]
-        private static extern int waveInStart(IntPtr hwi);
-        [DllImport("winmm.dll")]
-        private static extern int waveInStop(IntPtr hwi);
-        [DllImport("winmm.dll")]
-        private static extern int waveInReset(IntPtr hwi);
-        [DllImport("winmm.dll")]
-        private static extern int waveInClose(IntPtr hwi);
-
-        private IntPtr _hWaveOut = IntPtr.Zero;
-        private readonly object _outLock = new object();
-        private readonly List<IntPtr> _activeOutHdrs = new List<IntPtr>();
-
-        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-        private class MMDeviceEnumeratorCom { }
-
-        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDeviceEnumerator
-        {
-            int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
-            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
-        }
-
-        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDevice
-        {
-            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
-            int OpenPropertyStore(int stgmAccess, out IntPtr ppProperties);
-            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
-            int GetState(out uint pdwState);
-        }
-
-        [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioClient
-        {
-            int Initialize(int ShareMode, int StreamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, ref Guid AudioSessionGuid);
-            int GetBufferSize(out uint pNumBufferFrames);
-            int GetStreamLatency(out long phnsLatency);
-            int GetCurrentPadding(out uint pNumPaddingFrames);
-            int IsFormatSupported(int ShareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
-            int GetMixFormat(out IntPtr ppDeviceFormat);
-            int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
-            int Start();
-            int Stop();
-            int Reset();
-            int SetEventHandle(IntPtr eventHandle);
-            int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
-        }
-
-        [Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioCaptureClient
-        {
-            int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
-            int ReleaseBuffer(uint NumFramesRead);
-            int GetNextPacketSize(out uint pNumFramesInNextPacket);
-        }
-
-        private volatile bool _capturing = false;
-        private Thread _captureThread;
-        private Thread _senderThread;
-        private readonly object _queueLock = new object();
-        private readonly Queue<byte[]> _pendingFrames = new Queue<byte[]>();
-        private readonly AutoResetEvent _queueSignal = new AutoResetEvent(false);
-        private Action<byte[]> _onCapturedFrame;
-        private volatile int _recentPeakInt16 = 0;
-        public string LastCaptureError { get; private set; }
-        public string LastCaptureInfo { get; private set; }
-        public int ConsumePeakPercent()
-        {
-            int p = _recentPeakInt16;
-            _recentPeakInt16 = 0;
-            return Math.Min(100, (int)Math.Round(p * 100.0 / 32767.0));
-        }
-
-        private static WAVEFORMATEX Create8kMonoFormat()
-        {
-            return new WAVEFORMATEX
-            {
-                wFormatTag = 1,
-                nChannels = 1,
-                nSamplesPerSec = 8000,
-                wBitsPerSample = 16,
-                nBlockAlign = 2,
-                nAvgBytesPerSec = 16000,
-                cbSize = 0
-            };
-        }
-
-        public void PlayPcm(byte[] pcm)
-        {
-            if (pcm == null || pcm.Length == 0) return;
-            lock (_outLock)
-            {
-                if (_hWaveOut == IntPtr.Zero)
-                {
-                    WAVEFORMATEX fmt = Create8kMonoFormat();
-                    int res = waveOutOpen(out _hWaveOut, -1, ref fmt, IntPtr.Zero, IntPtr.Zero, 0);
-                    if (res != 0)
-                    {
-                        _hWaveOut = IntPtr.Zero;
-                        return;
-                    }
-                }
-                CleanupFinishedOutHeaders();
-
-                IntPtr bufPtr = Marshal.AllocHGlobal(pcm.Length);
-                Marshal.Copy(pcm, 0, bufPtr, pcm.Length);
-                var hdr = new WAVEHDR
-                {
-                    lpData = bufPtr,
-                    dwBufferLength = (uint)pcm.Length,
-                    dwFlags = 0
-                };
-                IntPtr hdrPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
-                Marshal.StructureToPtr(hdr, hdrPtr, false);
-
-                if (waveOutPrepareHeader(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR))) == 0)
-                {
-                    waveOutWrite(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
-                    _activeOutHdrs.Add(hdrPtr);
-                }
-                else
-                {
-                    Marshal.FreeHGlobal(bufPtr);
-                    Marshal.FreeHGlobal(hdrPtr);
-                }
-            }
-        }
-
-        private void CleanupFinishedOutHeaders()
-        {
-            for (int i = _activeOutHdrs.Count - 1; i >= 0; i--)
-            {
-                IntPtr hdrPtr = _activeOutHdrs[i];
-                var hdr = (WAVEHDR)Marshal.PtrToStructure(hdrPtr, typeof(WAVEHDR));
-                if ((hdr.dwFlags & WHDR_DONE) != 0)
-                {
-                    waveOutUnprepareHeader(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR)));
-                    if (hdr.lpData != IntPtr.Zero) Marshal.FreeHGlobal(hdr.lpData);
-                    Marshal.FreeHGlobal(hdrPtr);
-                    _activeOutHdrs.RemoveAt(i);
-                }
-            }
-        }
-
-        public void StopPlayback()
-        {
-            lock (_outLock)
-            {
-                if (_hWaveOut != IntPtr.Zero)
-                {
-                    try { waveOutReset(_hWaveOut); } catch { }
-                    CleanupFinishedOutHeaders();
-                    foreach (IntPtr hdrPtr in _activeOutHdrs)
-                    {
-                        var hdr = (WAVEHDR)Marshal.PtrToStructure(hdrPtr, typeof(WAVEHDR));
-                        try { waveOutUnprepareHeader(_hWaveOut, hdrPtr, Marshal.SizeOf(typeof(WAVEHDR))); } catch { }
-                        if (hdr.lpData != IntPtr.Zero) Marshal.FreeHGlobal(hdr.lpData);
-                        Marshal.FreeHGlobal(hdrPtr);
-                    }
-                    _activeOutHdrs.Clear();
-                    try { waveOutClose(_hWaveOut); } catch { }
-                    _hWaveOut = IntPtr.Zero;
-                }
-            }
-        }
-
-        public bool StartCapture(Action<byte[]> onFrame)
-        {
-            if (_capturing) return true;
-            _onCapturedFrame = onFrame;
-            LastCaptureError = null;
-            LastCaptureInfo = null;
-            lock (_queueLock) { _pendingFrames.Clear(); }
-
-            var readyEvent = new ManualResetEventSlim(false);
-            bool initOk = false;
-            _capturing = true;
-
-            _senderThread = new Thread(delegate()
-            {
-                while (_capturing)
-                {
-                    _queueSignal.WaitOne(100);
-                    while (_capturing)
-                    {
-                        byte[] frame = null;
-                        lock (_queueLock)
-                        {
-                            if (_pendingFrames.Count > 0)
-                                frame = _pendingFrames.Dequeue();
-                        }
-                        if (frame == null) break;
-                        try
-                        {
-                            Action<byte[]> cb = _onCapturedFrame;
-                            if (cb != null) cb(frame);
-                        }
-                        catch { }
-                    }
-                }
-            }) { IsBackground = true, Name = "BtVoiceSender" };
-            _senderThread.Start();
-
-            _captureThread = new Thread(delegate()
-            {
-                IAudioClient ac = null;
-                IAudioCaptureClient cc = null;
-                IntPtr pFmt = IntPtr.Zero;
-                try
-                {
-                    var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-                    IMMDevice dev;
-                    int rc = enumerator.GetDefaultAudioEndpoint(1, 0, out dev);
-                    if (rc != 0 || dev == null)
-                    {
-                        rc = enumerator.GetDefaultAudioEndpoint(1, 2, out dev);
-                    }
-                    if (rc != 0 || dev == null)
-                    {
-                        LastCaptureError = "Chưa có micro mặc định trên máy tính (rc=0x" + rc.ToString("X") + ").";
-                        readyEvent.Set();
-                        return;
-                    }
-
-                    Guid iidAC = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
-                    object oAC;
-                    rc = dev.Activate(ref iidAC, 23, IntPtr.Zero, out oAC);
-                    if (rc != 0 || oAC == null)
-                    {
-                        LastCaptureError = "Không kích hoạt được thiết bị micro (rc=0x" + rc.ToString("X") + ").";
-                        readyEvent.Set();
-                        return;
-                    }
-                    ac = (IAudioClient)oAC;
-
-                    rc = ac.GetMixFormat(out pFmt);
-                    if (rc != 0 || pFmt == IntPtr.Zero)
-                    {
-                        LastCaptureError = "Không đọc được định dạng micro (rc=0x" + rc.ToString("X") + ").";
-                        readyEvent.Set();
-                        return;
-                    }
-
-                    ushort fmtTag = (ushort)Marshal.ReadInt16(pFmt, 0);
-                    ushort channels = Math.Max((ushort)1, (ushort)Marshal.ReadInt16(pFmt, 2));
-                    int srcRate = Math.Max(8000, Marshal.ReadInt32(pFmt, 4));
-                    ushort blockAlign = Math.Max((ushort)2, (ushort)Marshal.ReadInt16(pFmt, 12));
-                    ushort bits = Math.Max((ushort)8, (ushort)Marshal.ReadInt16(pFmt, 14));
-                    bool isFloat = (fmtTag == 3) || (fmtTag == 0xFFFE && Marshal.ReadInt32(pFmt, 24) == 3);
-
-                    Guid sg = Guid.Empty;
-                    rc = ac.Initialize(0, 0, 1000000, 0, pFmt, ref sg);
-                    if (rc != 0)
-                    {
-                        LastCaptureError = "Micro đang bị chiếm hoặc không hỗ trợ WASAPI shared (rc=0x" + rc.ToString("X") + ").";
-                        readyEvent.Set();
-                        return;
-                    }
-
-                    Guid iidCC = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
-                    object oCC;
-                    rc = ac.GetService(ref iidCC, out oCC);
-                    if (rc != 0 || oCC == null)
-                    {
-                        LastCaptureError = "Không tạo được luồng thu WASAPI (rc=0x" + rc.ToString("X") + ").";
-                        readyEvent.Set();
-                        return;
-                    }
-                    cc = (IAudioCaptureClient)oCC;
-
-                    rc = ac.Start();
-                    if (rc != 0)
-                    {
-                        LastCaptureError = "Không bắt đầu thu micro được (rc=0x" + rc.ToString("X") + ").";
-                        readyEvent.Set();
-                        return;
-                    }
-
-                    LastCaptureInfo = string.Format("WASAPI {0}Hz {1}ch {2}-bit", srcRate, channels, bits);
-                    initOk = true;
-                    readyEvent.Set();
-
-                    byte[] chunk = new byte[1600]; // 100ms @ 8kHz mono PCM16
-                    int chunkPos = 0;
-                    double ratio = 8000.0 / srcRate;
-                    double acc = 0.0;
-                    double bucketSum = 0.0;
-                    int bucketCount = 0;
-
-                    while (_capturing)
-                    {
-                        uint pkt = 0;
-                        if (cc.GetNextPacketSize(out pkt) != 0 || pkt == 0)
-                        {
-                            Thread.Sleep(15);
-                            continue;
-                        }
-                        while (_capturing && cc.GetNextPacketSize(out pkt) == 0 && pkt > 0)
-                        {
-                            IntPtr pData;
-                            uint nFrames, flags;
-                            ulong dp, qp;
-                            if (cc.GetBuffer(out pData, out nFrames, out flags, out dp, out qp) != 0)
-                                break;
-                            try
-                            {
-                                bool silent = (flags & 2) != 0 || pData == IntPtr.Zero;
-                                int byteCount = (int)nFrames * blockAlign;
-                                byte[] raw = silent ? null : new byte[byteCount];
-                                if (!silent) Marshal.Copy(pData, raw, 0, byteCount);
-
-                                for (int f = 0; f < (int)nFrames; f++)
-                                {
-                                    float mono = 0f;
-                                    if (!silent)
-                                    {
-                                        int fOff = f * blockAlign;
-                                        for (int c = 0; c < channels; c++)
-                                        {
-                                            int cOff = fOff + c * (bits / 8);
-                                            if (isFloat && bits == 32 && cOff + 4 <= raw.Length)
-                                                mono += BitConverter.ToSingle(raw, cOff);
-                                            else if (bits == 16 && cOff + 2 <= raw.Length)
-                                                mono += BitConverter.ToInt16(raw, cOff) / 32768f;
-                                            else if (bits == 32 && cOff + 4 <= raw.Length)
-                                                mono += BitConverter.ToInt32(raw, cOff) / 2147483648f;
-                                        }
-                                        mono /= channels;
-                                    }
-
-                                    bucketSum += mono;
-                                    bucketCount++;
-                                    acc += ratio;
-                                    while (acc >= 1.0)
-                                    {
-                                        acc -= 1.0;
-                                        double avg = bucketCount > 0 ? (bucketSum / bucketCount) : 0.0;
-                                        double boosted = avg * 2.8;
-                                        int sVal = (int)Math.Round(boosted * 32767.0);
-                                        if (sVal > 32767) sVal = 32767;
-                                        if (sVal < -32768) sVal = -32768;
-                                        int absVal = Math.Abs(sVal);
-                                        if (absVal > _recentPeakInt16) _recentPeakInt16 = absVal;
-                                        chunk[chunkPos++] = (byte)(sVal & 0xFF);
-                                        chunk[chunkPos++] = (byte)((sVal >> 8) & 0xFF);
-                                        if (chunkPos >= chunk.Length)
-                                        {
-                                            byte[] ready = new byte[chunk.Length];
-                                            Array.Copy(chunk, 0, ready, 0, chunk.Length);
-                                            lock (_queueLock)
-                                            {
-                                                while (_pendingFrames.Count >= 8) _pendingFrames.Dequeue();
-                                                _pendingFrames.Enqueue(ready);
-                                            }
-                                            _queueSignal.Set();
-                                            chunkPos = 0;
-                                        }
-                                        bucketSum = 0.0;
-                                        bucketCount = 0;
-                                    }
-                                }
-                            }
-                            finally
-                            {
-                                try { cc.ReleaseBuffer(nFrames); } catch { }
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (!initOk) LastCaptureError = "Lỗi thu micro PC: " + ex.Message;
-                    readyEvent.Set();
-                }
-                finally
-                {
-                    try { if (ac != null) ac.Stop(); } catch { }
-                    if (pFmt != IntPtr.Zero) try { Marshal.FreeCoTaskMem(pFmt); } catch { }
-                    try { if (cc != null) Marshal.ReleaseComObject(cc); } catch { }
-                    try { if (ac != null) Marshal.ReleaseComObject(ac); } catch { }
-                }
-            }) { IsBackground = true, Name = "WasapiMicCapture" };
-            _captureThread.SetApartmentState(ApartmentState.MTA);
-            _captureThread.Start();
-
-            readyEvent.Wait(1200);
-            if (!initOk)
-            {
-                StopCapture();
-                return false;
-            }
-            return true;
-        }
-
-        public void StopCapture()
-        {
-            _capturing = false;
-            try { _queueSignal.Set(); } catch { }
-            try { if (_captureThread != null && _captureThread.IsAlive) _captureThread.Join(300); } catch { }
-            try { if (_senderThread != null && _senderThread.IsAlive) _senderThread.Join(300); } catch { }
-            _captureThread = null;
-            _senderThread = null;
-            lock (_queueLock) { _pendingFrames.Clear(); }
-        }
-
-        public void Dispose()
-        {
-            StopCapture();
-            StopPlayback();
-        }
-    }
-
     public class MainWindow : Window
     {
-        [DllImport("BluetoothApis.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool BluetoothEnableDiscovery(IntPtr hRadio, [MarshalAs(UnmanagedType.Bool)] bool fEnabled);
-
         private static readonly Guid RfcommUuid = new Guid("8f4f2a10-6b9e-4c45-9c12-7a8b9c0d1e2f");
+        private const ushort BleMfgSosId = 0x534F;
 
         private class PeerConn
         {
             public string Key;
             public string Name;
+            public string Address;
             public StreamSocket Socket;
             public DataWriter Writer;
+            public DataReader Reader;
             public readonly object WriteLock = new object();
         }
 
-        private RfcommServiceProvider _provider;
+        private RfcommServiceProvider _rfcommProvider;
         private StreamSocketListener _listener;
+        private BluetoothLEAdvertisementWatcher _bleWatcher;
         private readonly List<PeerConn> _peers = new List<PeerConn>();
         private readonly object _sockLock = new object();
-        private readonly Dictionary<string, long> _autoCooldownMs = new Dictionary<string, long>();
         private volatile bool _peerConnected = false;
         private volatile bool _closing = false;
+        private volatile bool _autoScanBusy = false;
+        private volatile bool _meshEnabled = true;
 
         private readonly WinMmVoiceEngine _voice = new WinMmVoiceEngine();
-        private volatile int _callState = 0; // 0=idle, 1=outgoing, 2=ringing, 3=inCall
-        private volatile bool _pttSpeaking = false;
-        private string _callPeerName = "Điện thoại";
-
         private readonly Dictionary<string, string[]> _imgChunks = new Dictionary<string, string[]>();
+        private readonly Dictionary<string, string> _bleReassembly = new Dictionary<string, string>();
+        private int _callState = 0; // 0=idle, 1=outgoing, 2=incoming, 3=active
+        private string _callPeerName = "Điện thoại";
+        private bool _pttSpeaking = false;
 
-        private TextBlock _statusBadgeText;
+        // SOS Survival State (matching mobile SosService)
+        private bool _sosActive = false;
+        private string _mySosCode = null;
+        private double? _myOriginLat = null;
+        private double? _myOriginLng = null;
+        private double? _myLat = null;
+        private double? _myLng = null;
+
+        // UI Controls — Header
+        private Border _netBadge;
+        private TextBlock _netBadgeText;
         private Border _statusBadge;
-        private TextBlock _pcNameText;
-        private Button _btnScan;
-        private Button _btnConnect;
-        private Button _btnDisconnect;
-        private ListBox _deviceList;
-        private TextBlock _gpsTitleText;
-        private TextBlock _gpsCoordsText;
-        private Button _btnOpenMap;
+        private TextBlock _statusBadgeText;
         private CheckBox _chkSound;
 
+        // UI Controls — Left SOS Survival Panel
+        private Border _sosActiveBanner;
+        private TextBlock _sosActiveBannerText;
+        private Button _btnActivateSos;
+        private Button _btnStopSos;
+        private Border _mySosCodeCard;
+        private TextBlock _mySosCodeText;
+        private TextBlock _mySosPointXText;
+        private StackPanel _beaconListStack;
+        private TextBlock _beaconEmptyText;
+        private Button _btnSyncBeacons;
+        private Button _btnSiren;
+        private Button _btnMeshToggle;
+        private TextBlock _gpsText;
+        private Button _btnRefreshGps;
+
+        // UI Controls — Right Bluetooth Offline & Chat Panel
+        private Button _btnScan;
+        private TextBlock _meterTitleText;
+        private TextBlock _meterSubText;
+        private TextBlock _meterBigDistText;
+        private Border _meterProgressFill;
+        private StackPanel _meterPeerPills;
+        private Border _connBar;
+        private TextBlock _connBarText;
+        private Button _btnDisconnect;
+        private StackPanel _deviceCardsStack;
+        private TextBlock _deviceEmptyText;
         private Border _callBanner;
         private TextBlock _callBannerText;
         private Button _btnCallAccept;
         private Button _btnCallEnd;
-
         private ScrollViewer _chatScroll;
         private StackPanel _chatStack;
         private TextBox _inputBox;
@@ -562,26 +120,32 @@ namespace AiOmniSosPc
         private Button _btnPtt;
         private Button _btnPhoto;
         private Button _btnSend;
-        private Button _btnSos;
 
         private readonly List<BtDeviceItem> _devices = new List<BtDeviceItem>();
-        private readonly Dictionary<string, string> _lockedBeaconOrigins = new Dictionary<string, string>();
-        private string _lastLat = null;
-        private string _lastLng = null;
+        private readonly Dictionary<string, BtDeviceItem> _bleSosDevices = new Dictionary<string, BtDeviceItem>();
+        private readonly Dictionary<string, SosBeaconItem> _beacons = new Dictionary<string, SosBeaconItem>();
+        private DispatcherTimer _uiTimer;
 
         public MainWindow()
         {
-            Title = "AI Omni SOS • Bluetooth Rescue PC";
-            Width = 1000;
-            Height = 680;
-            MinWidth = 800;
-            MinHeight = 540;
+            Title = "AI Omni • SOS Sinh Tồn & Cứu Hộ (PC)";
+            Width = 1140;
+            Height = 760;
+            MinWidth = 940;
+            MinHeight = 620;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = HexBrush("#090E17");
 
             BuildUi();
-            Loaded += delegate { StartBluetoothAsync(); };
-            Closed += delegate { ShutdownBluetooth(); };
+            Loaded += delegate
+            {
+                StartBluetoothAsync();
+                StartBleWatcher();
+                RefreshPcGpsAsync(true);
+                FetchServerBeaconsAsync(true);
+                StartUiRefreshTimer();
+            };
+            Closed += delegate { ShutdownAll(); };
         }
 
         private static T AwaitOp<T>(IAsyncOperation<T> op)
@@ -627,6 +191,7 @@ namespace AiOmniSosPc
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(60) });
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
+            // 1. Header Bar (matching mobile top bar)
             var header = new Border
             {
                 Background = HexBrush("#11192B"),
@@ -655,27 +220,44 @@ namespace AiOmniSosPc
             };
             titleStack.Children.Add(logoPill);
 
-            var titleCol = new StackPanel();
+            var titleCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             titleCol.Children.Add(new TextBlock
             {
-                Text = "AI Omni • Trạm Cứu Hộ, Gọi Thoại & Ảnh Bluetooth PC",
+                Text = "SOS Sinh Tồn & Cứu Hộ (PC)",
                 Foreground = Brushes.White,
                 FontWeight = FontWeights.Bold,
-                FontSize = 15
+                FontSize = 16
             });
-            _pcNameText = new TextBlock
+            titleCol.Children.Add(new TextBlock
             {
-                Text = "SOS • Trạm Cứu Hộ Nhóm Bluetooth (tự động ghép tối đa 4+ máy)",
-                Foreground = HexBrush("#EF4444"),
-                FontWeight = FontWeights.Bold,
+                Text = "Đồng bộ giao diện & tính năng SOS điện thoại • Bluetooth Mesh & Server",
+                Foreground = HexBrush("#94A3B8"),
                 FontSize = 11.5
-            };
-            titleCol.Children.Add(_pcNameText);
+            });
             titleStack.Children.Add(titleCol);
             headerGrid.Children.Add(titleStack);
 
             var rightHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(rightHeader, 1);
+
+            _netBadge = new Border
+            {
+                Background = HexBrush("#064E3B"),
+                BorderBrush = HexBrush("#10B981"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(11, 5, 11, 5),
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            _netBadgeText = new TextBlock
+            {
+                Text = "Có mạng",
+                Foreground = HexBrush("#6EE7B7"),
+                FontSize = 12,
+                FontWeight = FontWeights.Bold
+            };
+            _netBadge.Child = _netBadgeText;
+            rightHeader.Children.Add(_netBadge);
 
             _chkSound = new CheckBox
             {
@@ -683,7 +265,7 @@ namespace AiOmniSosPc
                 IsChecked = true,
                 Foreground = HexBrush("#CBD5E1"),
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 12, 0),
+                Margin = new Thickness(0, 0, 10, 0),
                 FontSize = 12
             };
             rightHeader.Children.Add(_chkSound);
@@ -699,7 +281,7 @@ namespace AiOmniSosPc
             };
             _statusBadgeText = new TextBlock
             {
-                Text = "Chờ kết nối Bluetooth",
+                Text = "Chờ kết nối BT",
                 Foreground = HexBrush("#7DD3FC"),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold
@@ -707,146 +289,418 @@ namespace AiOmniSosPc
             _statusBadge.Child = _statusBadgeText;
             rightHeader.Children.Add(_statusBadge);
 
-            var btnSettings = MakeButton("Cài đặt BT", "#1E293B", "#E2E8F0", 92, 32);
-            btnSettings.Click += delegate
-            {
-                try { Process.Start("ms-settings:bluetooth"); } catch { }
-            };
+            var btnSettings = MakeButton("Cài đặt BT", "#1E293B", "#E2E8F0", 90, 32);
+            btnSettings.Click += delegate { try { Process.Start("ms-settings:bluetooth"); } catch { } };
             rightHeader.Children.Add(btnSettings);
 
             headerGrid.Children.Add(rightHeader);
             header.Child = headerGrid;
             root.Children.Add(header);
 
-            var body = new Grid();
-            Grid.SetRow(body, 1);
-            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(290) });
+            // 2. Main 2-Column Body
+            var body = new Grid { Margin = new Thickness(14, 12, 14, 12) };
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(430) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(body, 1);
 
-            var sidebar = new Border
+            // ================= LEFT COLUMN: MOBILE SOS SURVIVAL CONTROLS & BEACONS =================
+            var leftScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var leftStack = new StackPanel();
+
+            // Active SOS Banner
+            _sosActiveBanner = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = HexBrush("#2A0E14"),
+                BorderBrush = HexBrush("#EF4444"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            _sosActiveBannerText = new TextBlock
+            {
+                Text = "SOS ĐÃ KÍCH HOẠT: Còi hú BẬT • Bluetooth Mesh BẬT",
+                Foreground = HexBrush("#FECACA"),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap
+            };
+            _sosActiveBanner.Child = _sosActiveBannerText;
+            leftStack.Children.Add(_sosActiveBanner);
+
+            // Big Red SOS Activate + Stop/Safe Row
+            var sosActionGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            sosActionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            sosActionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _btnActivateSos = MakeButton("⚠  KÍCH HOẠT SOS KHẨN CẤP", "#DC2626", "#FFFFFF", double.NaN, 48);
+            _btnActivateSos.FontWeight = FontWeights.Bold;
+            _btnActivateSos.FontSize = 14;
+            _btnActivateSos.Click += delegate { ActivateSosEmergency(); };
+            sosActionGrid.Children.Add(_btnActivateSos);
+
+            _btnStopSos = MakeButton("Tắt / An toàn", "#334155", "#E2E8F0", 122, 48);
+            _btnStopSos.FontWeight = FontWeights.Bold;
+            _btnStopSos.Margin = new Thickness(8, 0, 0, 0);
+            _btnStopSos.Visibility = Visibility.Collapsed;
+            _btnStopSos.Click += delegate { StopSosEmergency(); };
+            Grid.SetColumn(_btnStopSos, 1);
+            sosActionGrid.Children.Add(_btnStopSos);
+            leftStack.Children.Add(sosActionGrid);
+
+            // My SOS Code + Locked Point X Card
+            _mySosCodeCard = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = HexBrush("#2A0E14"),
+                BorderBrush = HexBrush("#DC2626"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var codeCol = new StackPanel();
+            _mySosCodeText = new TextBlock
+            {
+                Text = "Mã SOS của bạn: ---",
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.Bold,
+                FontSize = 13.5
+            };
+            _mySosPointXText = new TextBlock
+            {
+                Text = "Điểm X đã khóa: Chưa có tọa độ",
+                Foreground = HexBrush("#FCA5A5"),
+                FontSize = 12,
+                Margin = new Thickness(0, 3, 0, 0)
+            };
+            codeCol.Children.Add(_mySosCodeText);
+            codeCol.Children.Add(_mySosPointXText);
+            _mySosCodeCard.Child = codeCol;
+            leftStack.Children.Add(_mySosCodeCard);
+
+            // Saved SOS Beacons Card ("Điểm SOS đã lưu (X gốc & Y mới nhất)")
+            var beaconsCard = new Border
             {
                 Background = HexBrush("#0E1525"),
                 BorderBrush = HexBrush("#1E293B"),
-                BorderThickness = new Thickness(0, 0, 1, 0),
-                Padding = new Thickness(14)
-            };
-            var sideGrid = new Grid();
-            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var scanCol = new StackPanel();
-            _btnScan = MakeButton("Quét thiết bị Bluetooth", "#10B981", "#052E16", double.NaN, 38);
-            _btnScan.FontWeight = FontWeights.Bold;
-            _btnScan.Click += delegate { TriggerScan(); };
-            scanCol.Children.Add(_btnScan);
-            scanCol.Children.Add(new TextBlock
-            {
-                Text = "Thiết bị xung quanh / đã ghép đôi:",
-                Foreground = HexBrush("#94A3B8"),
-                FontSize = 11.5,
-                Margin = new Thickness(0, 12, 0, 6)
-            });
-            sideGrid.Children.Add(scanCol);
-
-            _deviceList = new ListBox
-            {
-                Background = HexBrush("#131C31"),
-                BorderBrush = HexBrush("#1E293B"),
                 BorderThickness = new Thickness(1),
-                Foreground = Brushes.White,
-                FontSize = 12.5,
-                Padding = new Thickness(4)
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 10)
             };
-            Grid.SetRow(_deviceList, 1);
-            sideGrid.Children.Add(_deviceList);
+            var beaconsCol = new StackPanel();
+            var beaconsHdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            beaconsHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            beaconsHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var bottomSide = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-            Grid.SetRow(bottomSide, 2);
+            var bTitleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            bTitleRow.Children.Add(new TextBlock
+            {
+                Text = "SOS",
+                Foreground = HexBrush("#EF4444"),
+                FontWeight = FontWeights.ExtraBold,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            bTitleRow.Children.Add(new TextBlock
+            {
+                Text = "Điểm SOS đã lưu (X gốc & Y mới nhất)",
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.Bold,
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            beaconsHdr.Children.Add(bTitleRow);
 
-            var connRow = new Grid();
-            connRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            connRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
-            connRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+            _btnSyncBeacons = MakeButton("Đồng bộ", "#1E293B", "#CBD5E1", 76, 28);
+            _btnSyncBeacons.FontSize = 11.5;
+            _btnSyncBeacons.Click += delegate { FetchServerBeaconsAsync(false); };
+            Grid.SetColumn(_btnSyncBeacons, 1);
+            beaconsHdr.Children.Add(_btnSyncBeacons);
+            beaconsCol.Children.Add(beaconsHdr);
 
-            _btnConnect = MakeButton("Kết nối máy đã chọn", "#0284C7", "#FFFFFF", double.NaN, 36);
-            _btnConnect.FontWeight = FontWeights.Bold;
-            _btnConnect.Click += delegate { TriggerConnect(); };
-            connRow.Children.Add(_btnConnect);
+            _beaconEmptyText = new TextBlock
+            {
+                Text = "Chưa có điểm SOS nào. Máy PC tự cập nhật ngay khi có tín hiệu Bluetooth hoặc từ Server.",
+                Foreground = HexBrush("#64748B"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 4)
+            };
+            beaconsCol.Children.Add(_beaconEmptyText);
 
-            _btnDisconnect = MakeButton("Ngắt", "#334155", "#FCA5A5", 84, 36);
-            _btnDisconnect.IsEnabled = false;
-            _btnDisconnect.Click += delegate { DisconnectPeer("Đã ngắt kết nối Bluetooth."); };
-            Grid.SetColumn(_btnDisconnect, 2);
-            connRow.Children.Add(_btnDisconnect);
-            bottomSide.Children.Add(connRow);
+            var beaconScroll = new ScrollViewer { MaxHeight = 250, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            _beaconListStack = new StackPanel();
+            beaconScroll.Content = _beaconListStack;
+            beaconsCol.Children.Add(beaconScroll);
 
+            beaconsCard.Child = beaconsCol;
+            leftStack.Children.Add(beaconsCard);
+
+            // Quick Survival Tools Row ("Còi hú" + "Bluetooth Mesh: BẬT")
+            var toolsRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            _btnSiren = MakeButton("Còi hú: TẮT", "#1E293B", "#E2E8F0", 130, 36);
+            _btnSiren.FontWeight = FontWeights.Bold;
+            _btnSiren.Margin = new Thickness(0, 0, 8, 0);
+            _btnSiren.Click += delegate { ToggleSiren(); };
+            toolsRow.Children.Add(_btnSiren);
+
+            _btnMeshToggle = MakeButton("Bluetooth Mesh: BẬT", "#0C2D48", "#7DD3FC", 170, 36);
+            _btnMeshToggle.FontWeight = FontWeights.Bold;
+            _btnMeshToggle.Click += delegate { ToggleMesh(); };
+            toolsRow.Children.Add(_btnMeshToggle);
+            leftStack.Children.Add(toolsRow);
+
+            // GPS Card ("GPS: ... | Cập nhật GPS")
             var gpsCard = new Border
             {
-                Background = HexBrush("#131C31"),
+                Background = HexBrush("#0E1525"),
                 BorderBrush = HexBrush("#1E293B"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(11),
-                Margin = new Thickness(0, 12, 0, 0)
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 9, 12, 9)
             };
-            var gpsStack = new StackPanel();
-            _gpsTitleText = new TextBlock
+            var gpsGrid = new Grid();
+            gpsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            gpsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _gpsText = new TextBlock
             {
-                Text = "Vị trí GPS đồng đội",
-                Foreground = HexBrush("#38BDF8"),
-                FontWeight = FontWeights.Bold,
-                FontSize = 12
-            };
-            _gpsCoordsText = new TextBlock
-            {
-                Text = "Chưa có tọa độ GPS gửi tới.",
-                Foreground = HexBrush("#CBD5E1"),
-                FontSize = 11.5,
-                Margin = new Thickness(0, 4, 0, 8),
+                Text = "GPS PC: Đang lấy tọa độ...",
+                Foreground = HexBrush("#BAE6FD"),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
             };
-            _btnOpenMap = MakeButton("Mở bản đồ Google Maps", "#1E293B", "#7DD3FC", double.NaN, 30);
-            _btnOpenMap.IsEnabled = false;
-            _btnOpenMap.Click += delegate
+            gpsGrid.Children.Add(_gpsText);
+            _btnRefreshGps = MakeButton("Cập nhật GPS", "#1E293B", "#7DD3FC", 104, 30);
+            _btnRefreshGps.FontSize = 11.5;
+            _btnRefreshGps.Click += delegate { RefreshPcGpsAsync(false); };
+            Grid.SetColumn(_btnRefreshGps, 1);
+            gpsGrid.Children.Add(_btnRefreshGps);
+            gpsCard.Child = gpsGrid;
+            leftStack.Children.Add(gpsCard);
+
+            leftScroll.Content = leftStack;
+            body.Children.Add(leftScroll);
+
+            // ================= RIGHT COLUMN: BLUETOOTH OFFLINE, METER, FILTERED APP SOS, CHAT =================
+            var rightGrid = new Grid();
+            Grid.SetColumn(rightGrid, 2);
+            rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rightGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            rightGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            // Section Title + Quét Bluetooth
+            var btHeader = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            btHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btHeader.Children.Add(new TextBlock
             {
-                if (!string.IsNullOrEmpty(_lastLat) && !string.IsNullOrEmpty(_lastLng))
-                {
-                    try { Process.Start("https://maps.google.com/?q=" + _lastLat + "," + _lastLng); } catch { }
-                }
+                Text = "Nhắn tin Bluetooth Offline (Rừng / Hang động)",
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.Bold,
+                FontSize = 14,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            _btnScan = MakeButton("Quét Bluetooth", "#10B981", "#052E16", 132, 32);
+            _btnScan.FontWeight = FontWeights.Bold;
+            _btnScan.Click += delegate { TriggerScan(); };
+            Grid.SetColumn(_btnScan, 1);
+            btHeader.Children.Add(_btnScan);
+            rightGrid.Children.Add(btHeader);
+
+            // Continuous RSSI & Distance Meter Card (exact match to mobile screenshot!)
+            var meterCard = new Border
+            {
+                Background = HexBrush("#082221"),
+                BorderBrush = HexBrush("#10B981"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 8)
             };
-            gpsStack.Children.Add(_gpsTitleText);
-            gpsStack.Children.Add(_gpsCoordsText);
-            gpsStack.Children.Add(_btnOpenMap);
-            var btnSyncServer = MakeButton("Tải điểm SOS Server", "#0F172A", "#FCA5A5", double.NaN, 28);
-            btnSyncServer.Margin = new Thickness(0, 6, 0, 0);
-            btnSyncServer.Click += delegate { FetchServerBeaconsAsync(); };
-            gpsStack.Children.Add(btnSyncServer);
-            gpsCard.Child = gpsStack;
-            bottomSide.Children.Add(gpsCard);
+            var meterCol = new StackPanel();
+            var meterTop = new Grid();
+            meterTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            meterTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _meterTitleText = new TextBlock
+            {
+                Text = "Chưa đo được sóng đồng đội • Đang nghe BLE...",
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.Bold,
+                FontSize = 13
+            };
+            meterTop.Children.Add(_meterTitleText);
+            var continuousTag = new TextBlock
+            {
+                Text = "Đo liên tục: BẬT",
+                Foreground = HexBrush("#6EE7B7"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 11.5
+            };
+            Grid.SetColumn(continuousTag, 1);
+            meterTop.Children.Add(continuousTag);
+            meterCol.Children.Add(meterTop);
 
-            sideGrid.Children.Add(bottomSide);
-            sidebar.Child = sideGrid;
-            body.Children.Add(sidebar);
+            var meterMid = new Grid { Margin = new Thickness(0, 8, 0, 6) };
+            meterMid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            meterMid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            meterMid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            // Right Chat + Call + Photo Panel
-            var chatGrid = new Grid { Margin = new Thickness(16, 12, 16, 14) };
-            Grid.SetColumn(chatGrid, 1);
-            chatGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            chatGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            chatGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            chatGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var barCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var barTrack = new Border
+            {
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                Background = HexBrush("#1E293B"),
+                ClipToBounds = true
+            };
+            _meterProgressFill = new Border
+            {
+                Height = 8,
+                Width = 0,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                CornerRadius = new CornerRadius(4),
+                Background = HexBrush("#10B981")
+            };
+            barTrack.Child = _meterProgressFill;
+            barCol.Children.Add(barTrack);
 
-            // Incoming / Active Call Banner
+            _meterSubText = new TextBlock
+            {
+                Text = "Sóng: --% (-- dBm) • Bluetooth (Liên tục)",
+                Foreground = HexBrush("#CBD5E1"),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            barCol.Children.Add(_meterSubText);
+            meterMid.Children.Add(barCol);
+
+            var bigDistBox = new Border
+            {
+                Background = HexBrush("#06332D"),
+                BorderBrush = HexBrush("#10B981"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 6, 14, 6),
+                MinWidth = 104
+            };
+            var bigDistStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            _meterBigDistText = new TextBlock
+            {
+                Text = "-- m",
+                Foreground = HexBrush("#6EE7B7"),
+                FontWeight = FontWeights.ExtraBold,
+                FontSize = 20,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            bigDistStack.Children.Add(_meterBigDistText);
+            bigDistStack.Children.Add(new TextBlock
+            {
+                Text = "Số mét thực tế",
+                Foreground = HexBrush("#94A3B8"),
+                FontSize = 10.5,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            bigDistBox.Child = bigDistStack;
+            Grid.SetColumn(bigDistBox, 2);
+            meterMid.Children.Add(bigDistBox);
+            meterCol.Children.Add(meterMid);
+
+            _meterPeerPills = new StackPanel { Orientation = Orientation.Horizontal };
+            meterCol.Children.Add(_meterPeerPills);
+
+            meterCard.Child = meterCol;
+            Grid.SetRow(meterCard, 1);
+            rightGrid.Children.Add(meterCard);
+
+            // Connected Status Bar ("Đã kết nối: ... | Ngắt")
+            _connBar = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = HexBrush("#064E3B"),
+                BorderBrush = HexBrush("#10B981"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 6, 12, 6),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            var connBarGrid = new Grid();
+            connBarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            connBarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _connBarText = new TextBlock
+            {
+                Text = "Đã kết nối",
+                Foreground = HexBrush("#A7F3D0"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            connBarGrid.Children.Add(_connBarText);
+            _btnDisconnect = MakeButton("Ngắt", "#7F1D1D", "#FECACA", 68, 26);
+            _btnDisconnect.FontSize = 11.5;
+            _btnDisconnect.Click += delegate { DisconnectPeer("Đã ngắt kết nối Bluetooth."); };
+            Grid.SetColumn(_btnDisconnect, 1);
+            connBarGrid.Children.Add(_btnDisconnect);
+            _connBar.Child = connBarGrid;
+            Grid.SetRow(_connBar, 2);
+            rightGrid.Children.Add(_connBar);
+
+            // Filtered App SOS Devices Card ("Thiết bị nhóm SOS xung quanh (tự động ghép khi mở SOS)")
+            var devCard = new Border
+            {
+                Background = HexBrush("#0E1525"),
+                BorderBrush = HexBrush("#1E293B"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            var devCol = new StackPanel();
+            devCol.Children.Add(new TextBlock
+            {
+                Text = "Thiết bị nhóm SOS xung quanh (chỉ hiện máy đang mở app AI Omni SOS):",
+                Foreground = HexBrush("#94A3B8"),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            _deviceEmptyText = new TextBlock
+            {
+                Text = "Đang tự động tìm các điện thoại đang mở app AI Omni SOS...",
+                Foreground = HexBrush("#64748B"),
+                FontSize = 11.5
+            };
+            devCol.Children.Add(_deviceEmptyText);
+            var devScroll = new ScrollViewer { MaxHeight = 126, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            _deviceCardsStack = new StackPanel();
+            devScroll.Content = _deviceCardsStack;
+            devCol.Children.Add(devScroll);
+            devCard.Child = devCol;
+            Grid.SetRow(devCard, 3);
+            rightGrid.Children.Add(devCard);
+
+            // Chat + Call Banner
+            var chatWrap = new Grid();
+            Grid.SetRow(chatWrap, 4);
+            chatWrap.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            chatWrap.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
             _callBanner = new Border
             {
                 Visibility = Visibility.Collapsed,
                 Background = HexBrush("#1E3A8A"),
                 BorderBrush = HexBrush("#60A5FA"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12, 8, 12, 8),
-                Margin = new Thickness(0, 0, 0, 10)
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 8)
             };
             var callGrid = new Grid();
             callGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -856,49 +710,46 @@ namespace AiOmniSosPc
             {
                 Foreground = Brushes.White,
                 FontWeight = FontWeights.Bold,
-                FontSize = 13,
+                FontSize = 12.5,
                 VerticalAlignment = VerticalAlignment.Center
             };
             callGrid.Children.Add(_callBannerText);
-            _btnCallAccept = MakeButton("Nghe máy", "#10B981", "#052E16", 92, 30);
+            _btnCallAccept = MakeButton("Nghe máy", "#10B981", "#052E16", 86, 28);
             _btnCallAccept.FontWeight = FontWeights.Bold;
             _btnCallAccept.Margin = new Thickness(8, 0, 6, 0);
             _btnCallAccept.Click += delegate { AcceptVoiceCall(); };
             Grid.SetColumn(_btnCallAccept, 1);
             callGrid.Children.Add(_btnCallAccept);
-
-            _btnCallEnd = MakeButton("Kết thúc", "#EF4444", "#FFFFFF", 90, 30);
+            _btnCallEnd = MakeButton("Kết thúc", "#EF4444", "#FFFFFF", 84, 28);
             _btnCallEnd.FontWeight = FontWeights.Bold;
             _btnCallEnd.Click += delegate { EndVoiceCall(true); };
             Grid.SetColumn(_btnCallEnd, 2);
             callGrid.Children.Add(_btnCallEnd);
             _callBanner.Child = callGrid;
-            chatGrid.Children.Add(_callBanner);
+            chatWrap.Children.Add(_callBanner);
 
-            var chatBoxBorder = new Border
+            var chatBorder = new Border
             {
                 Background = HexBrush("#0E1525"),
                 BorderBrush = HexBrush("#1E293B"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(14),
-                Padding = new Thickness(12)
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10)
             };
-            Grid.SetRow(chatBoxBorder, 1);
+            Grid.SetRow(chatBorder, 1);
             _chatScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _chatStack = new StackPanel();
             _chatScroll.Content = _chatStack;
-            chatBoxBorder.Child = _chatScroll;
-            chatGrid.Children.Add(chatBoxBorder);
+            chatBorder.Child = _chatScroll;
+            chatWrap.Children.Add(chatBorder);
+            rightGrid.Children.Add(chatWrap);
 
-            // Row 2: Voice Call + Walkie-Talkie PTT + Photo buttons
-            var mediaRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0, 10, 0, 0)
-            };
-            Grid.SetRow(mediaRow, 2);
+            // Bottom Media + Chat Composer
+            var bottomCol = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+            Grid.SetRow(bottomCol, 5);
 
-            _btnCallToggle = MakeButton("Gọi thoại BT", "#0F766E", "#FFFFFF", 125, 34);
+            var mediaRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            _btnCallToggle = MakeButton("Gọi BT", "#0F766E", "#FFFFFF", 104, 32);
             _btnCallToggle.FontWeight = FontWeights.Bold;
             _btnCallToggle.IsEnabled = false;
             _btnCallToggle.Click += delegate
@@ -908,7 +759,7 @@ namespace AiOmniSosPc
             };
             mediaRow.Children.Add(_btnCallToggle);
 
-            _btnPtt = MakeButton("Giữ để nói (Bộ đàm)", "#1E293B", "#7DD3FC", 170, 34);
+            _btnPtt = MakeButton("Giữ để nói", "#1E293B", "#7DD3FC", 124, 32);
             _btnPtt.FontWeight = FontWeights.Bold;
             _btnPtt.Margin = new Thickness(8, 0, 8, 0);
             _btnPtt.IsEnabled = false;
@@ -917,22 +768,17 @@ namespace AiOmniSosPc
             _btnPtt.LostMouseCapture += delegate { if (_pttSpeaking) StopPtt(); };
             mediaRow.Children.Add(_btnPtt);
 
-            _btnPhoto = MakeButton("Gửi ảnh qua BT", "#1D4ED8", "#FFFFFF", 136, 34);
+            _btnPhoto = MakeButton("Gửi ảnh", "#1D4ED8", "#FFFFFF", 104, 32);
             _btnPhoto.FontWeight = FontWeights.Bold;
             _btnPhoto.IsEnabled = false;
             _btnPhoto.Click += delegate { PickAndSendPhoto(); };
             mediaRow.Children.Add(_btnPhoto);
-            chatGrid.Children.Add(mediaRow);
+            bottomCol.Children.Add(mediaRow);
 
-            // Row 3: Text Composer + SOS
-            var composerGrid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
-            Grid.SetRow(composerGrid, 3);
+            var composerGrid = new Grid();
             composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
-            composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(98) });
-            composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
-            composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
-
+            composerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
             _inputBox = new TextBox
             {
                 Background = HexBrush("#131C31"),
@@ -940,8 +786,8 @@ namespace AiOmniSosPc
                 CaretBrush = Brushes.White,
                 BorderBrush = HexBrush("#334155"),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(12, 10, 12, 10),
-                FontSize = 13.5,
+                Padding = new Thickness(12, 8, 12, 8),
+                FontSize = 13,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
             _inputBox.KeyDown += delegate(object s, KeyEventArgs e)
@@ -954,25 +800,19 @@ namespace AiOmniSosPc
             };
             composerGrid.Children.Add(_inputBox);
 
-            _btnSend = MakeButton("Gửi tin", "#0284C7", "#FFFFFF", 98, 42);
+            _btnSend = MakeButton("Gửi tin", "#0284C7", "#FFFFFF", 96, 38);
             _btnSend.FontWeight = FontWeights.Bold;
             _btnSend.Click += delegate { SendCurrentInput(false); };
             Grid.SetColumn(_btnSend, 2);
             composerGrid.Children.Add(_btnSend);
+            bottomCol.Children.Add(composerGrid);
 
-            _btnSos = MakeButton("PHÁT SOS", "#DC2626", "#FFFFFF", 116, 42);
-            _btnSos.FontWeight = FontWeights.Bold;
-            _btnSos.Click += delegate { SendCurrentInput(true); };
-            Grid.SetColumn(_btnSos, 4);
-            composerGrid.Children.Add(_btnSos);
-
-            chatGrid.Children.Add(composerGrid);
-            body.Children.Add(chatGrid);
-
+            rightGrid.Children.Add(bottomCol);
+            body.Children.Add(rightGrid);
             root.Children.Add(body);
             Content = root;
 
-            AddSystemMessage("Đang khởi động máy chủ Bluetooth RFCOMM trên " + Environment.MachineName + "...");
+            AddSystemMessage("Đang khởi động máy chủ Bluetooth RFCOMM & BLE trên " + Environment.MachineName + "...");
         }
 
         private Button MakeButton(string text, string bgHex, string fgHex, double width, double height)
@@ -986,75 +826,538 @@ namespace AiOmniSosPc
                 Height = height,
                 Cursor = Cursors.Hand,
                 FontSize = 12.5,
-                Padding = new Thickness(12, 0, 12, 0)
+                Padding = new Thickness(10, 0, 10, 0)
             };
             if (!double.IsNaN(width)) btn.Width = width;
             return btn;
         }
 
+        // ================= SOS EMERGENCY ACTIVATION & BEACONS =================
+
+        private void ActivateSosEmergency()
+        {
+            _sosActive = true;
+            if (string.IsNullOrEmpty(_mySosCode))
+            {
+                var rnd = new Random();
+                _mySosCode = "SOS-" + rnd.Next(100000, 999999);
+            }
+            if (!_myOriginLat.HasValue && _myLat.HasValue)
+            {
+                _myOriginLat = _myLat;
+                _myOriginLng = _myLng;
+            }
+
+            _sosActiveBanner.Visibility = Visibility.Visible;
+            _btnStopSos.Visibility = Visibility.Visible;
+            _mySosCodeCard.Visibility = Visibility.Visible;
+            _mySosCodeText.Text = "Mã SOS của bạn: " + _mySosCode;
+            _mySosPointXText.Text = _myOriginLat.HasValue
+                ? ("Điểm X đã khóa: " + _myOriginLat.Value.ToString("0.00000", CultureInfo.InvariantCulture) + ", " + _myOriginLng.Value.ToString("0.00000", CultureInfo.InvariantCulture))
+                : "Điểm X đã khóa: Đang chờ GPS PC...";
+
+            if (!SosSirenPlayer.IsPlaying)
+            {
+                SosSirenPlayer.Start();
+                UpdateSirenUi();
+            }
+
+            var myBeacon = new SosBeaconItem
+            {
+                SosCode = _mySosCode,
+                SenderName = Environment.MachineName + " (Máy này)",
+                Source = "Máy này",
+                OriginLat = _myOriginLat,
+                OriginLng = _myOriginLng,
+                CurrentLat = _myLat,
+                CurrentLng = _myLng,
+                Status = "active",
+                UpdatedAt = DateTime.Now
+            };
+            UpsertBeacon(myBeacon);
+
+            string ox = _myOriginLat.HasValue ? _myOriginLat.Value.ToString("0.000000", CultureInfo.InvariantCulture) : null;
+            string oy = _myOriginLng.HasValue ? _myOriginLng.Value.ToString("0.000000", CultureInfo.InvariantCulture) : null;
+            if (_peerConnected)
+            {
+                var pkt = new Dictionary<string, object>
+                {
+                    { "n", Environment.MachineName },
+                    { "s", 1 },
+                    { "c", _mySosCode },
+                    { "m", "KÍCH HOẠT SOS KHẨN CẤP từ " + Environment.MachineName + "!" },
+                    { "t", (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds }
+                };
+                if (ox != null && oy != null)
+                {
+                    pkt["ox"] = ox;
+                    pkt["oy"] = oy;
+                    pkt["la"] = ox;
+                    pkt["ln"] = oy;
+                }
+                SendPacketAsync(pkt, null);
+            }
+
+            PostBeaconToServerAsync(myBeacon);
+            AddBubble("Tôi (" + _mySosCode + ")", "ĐÃ KÍCH HOẠT SOS KHẨN CẤP! Điểm X đã khóa.", true, true, ox, oy, null);
+        }
+
+        private void StopSosEmergency()
+        {
+            _sosActive = false;
+            _sosActiveBanner.Visibility = Visibility.Collapsed;
+            _btnStopSos.Visibility = Visibility.Collapsed;
+            SosSirenPlayer.Stop();
+            UpdateSirenUi();
+
+            if (!string.IsNullOrEmpty(_mySosCode) && _beacons.ContainsKey(_mySosCode))
+            {
+                _beacons[_mySosCode].Status = "safe";
+                _beacons[_mySosCode].UpdatedAt = DateTime.Now;
+                PostBeaconToServerAsync(_beacons[_mySosCode]);
+                RefreshBeaconListUi();
+            }
+
+            if (_peerConnected && !string.IsNullOrEmpty(_mySosCode))
+            {
+                SendBtText("[" + _mySosCode + "] Đã chuyển sang trạng thái AN TOÀN.", false, true);
+            }
+            AddSystemMessage("Đã tắt trạng thái SOS khẩn cấp (An toàn).");
+        }
+
+        private void ToggleSiren()
+        {
+            if (SosSirenPlayer.IsPlaying) SosSirenPlayer.Stop();
+            else SosSirenPlayer.Start();
+            UpdateSirenUi();
+        }
+
+        private void UpdateSirenUi()
+        {
+            bool on = SosSirenPlayer.IsPlaying;
+            _btnSiren.Content = on ? "Còi hú: ĐANG BẬT" : "Còi hú: TẮT";
+            _btnSiren.Background = HexBrush(on ? "#DC2626" : "#1E293B");
+            _btnSiren.Foreground = Brushes.White;
+        }
+
+        private void ToggleMesh()
+        {
+            _meshEnabled = !_meshEnabled;
+            _btnMeshToggle.Content = _meshEnabled ? "Bluetooth Mesh: BẬT" : "Bluetooth Mesh: TẮT";
+            _btnMeshToggle.Background = HexBrush(_meshEnabled ? "#0C2D48" : "#1E293B");
+            _btnMeshToggle.Foreground = HexBrush(_meshEnabled ? "#7DD3FC" : "#94A3B8");
+            if (_meshEnabled) StartBleWatcher();
+            else StopBleWatcher();
+        }
+
+        private void UpsertBeacon(SosBeaconItem incoming)
+        {
+            if (incoming == null || string.IsNullOrEmpty(incoming.SosCode)) return;
+            SosBeaconItem existing;
+            if (_beacons.TryGetValue(incoming.SosCode, out existing))
+            {
+                if (!existing.OriginLat.HasValue && incoming.OriginLat.HasValue)
+                {
+                    existing.OriginLat = incoming.OriginLat;
+                    existing.OriginLng = incoming.OriginLng;
+                }
+                if (incoming.CurrentLat.HasValue)
+                {
+                    existing.CurrentLat = incoming.CurrentLat;
+                    existing.CurrentLng = incoming.CurrentLng;
+                }
+                if (!string.IsNullOrEmpty(incoming.SenderName)) existing.SenderName = incoming.SenderName;
+                if (!string.IsNullOrEmpty(incoming.Status)) existing.Status = incoming.Status;
+                if (incoming.LastRssi.HasValue) existing.LastRssi = incoming.LastRssi;
+                if (incoming.DistanceMeters.HasValue) existing.DistanceMeters = incoming.DistanceMeters;
+                if (!string.IsNullOrEmpty(incoming.Source)) existing.Source = incoming.Source;
+                existing.UpdatedAt = incoming.UpdatedAt;
+            }
+            else
+            {
+                _beacons[incoming.SosCode] = incoming;
+            }
+            RefreshBeaconListUi();
+        }
+
+        private void RefreshBeaconListUi()
+        {
+            _beaconListStack.Children.Clear();
+            var list = new List<SosBeaconItem>(_beacons.Values);
+            list.Sort((a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt));
+            _beaconEmptyText.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            foreach (var b in list)
+            {
+                bool active = b.Status == "active";
+                var card = new Border
+                {
+                    Background = HexBrush(active ? "#241118" : "#131C31"),
+                    BorderBrush = HexBrush(active ? "#991B1B" : "#1E293B"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 7)
+                };
+                var g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var info = new StackPanel();
+                info.Children.Add(new TextBlock
+                {
+                    Text = b.SosCode + " • " + (b.SenderName ?? "Đồng đội") + (string.IsNullOrEmpty(b.Source) ? "" : " (" + b.Source + ")"),
+                    Foreground = active ? HexBrush("#FCA5A5") : Brushes.White,
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 12.5,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                string xLine = b.OriginLat.HasValue
+                    ? ("Điểm X gốc: " + b.OriginLat.Value.ToString("0.00000", CultureInfo.InvariantCulture) + ", " + b.OriginLng.Value.ToString("0.00000", CultureInfo.InvariantCulture))
+                    : "Điểm X gốc: Chưa có";
+                info.Children.Add(new TextBlock
+                {
+                    Text = xLine,
+                    Foreground = HexBrush("#CBD5E1"),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+                string timeDist = "Nhận lúc " + b.UpdatedAt.ToString("HH:mm:ss") +
+                    (b.DistanceMeters.HasValue ? (" • Cách ~" + b.DistanceMeters.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m") : "");
+                info.Children.Add(new TextBlock
+                {
+                    Text = timeDist,
+                    Foreground = HexBrush("#7DD3FC"),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+                g.Children.Add(info);
+
+                var btnMap = MakeButton("Bản đồ 3D", "#0284C7", "#FFFFFF", 84, 30);
+                btnMap.FontWeight = FontWeights.Bold;
+                btnMap.FontSize = 11.5;
+                btnMap.Margin = new Thickness(8, 0, 0, 0);
+                var captured = b;
+                btnMap.Click += delegate { SosMapHtml.Open3DSatelliteMap(captured, _myLat, _myLng); };
+                Grid.SetColumn(btnMap, 1);
+                g.Children.Add(btnMap);
+
+                card.Child = g;
+                _beaconListStack.Children.Add(card);
+            }
+        }
+
+        // ================= GPS PC (WINDOWS GEOLOCATOR + IP FALLBACK) =================
+
+        private void RefreshPcGpsAsync(bool silent)
+        {
+            if (!silent) _gpsText.Text = "GPS PC: Đang cập nhật vị trí...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                double? lat = null;
+                double? lng = null;
+                string src = "Windows GPS";
+                try
+                {
+                    var loc = new Geolocator { DesiredAccuracy = PositionAccuracy.High };
+                    var pos = AwaitOp(loc.GetGeopositionAsync());
+                    lat = pos.Coordinate.Point.Position.Latitude;
+                    lng = pos.Coordinate.Point.Position.Longitude;
+                }
+                catch
+                {
+                    try
+                    {
+                        src = "Vị trí mạng";
+                        using (var wc = new WebClient { Encoding = Encoding.UTF8 })
+                        {
+                            string js = wc.DownloadString("http://ip-api.com/json/?fields=status,lat,lon");
+                            var ser = new JavaScriptSerializer();
+                            var d = ser.Deserialize<Dictionary<string, object>>(js);
+                            if (d != null && d.ContainsKey("lat") && d.ContainsKey("lon"))
+                            {
+                                lat = Convert.ToDouble(d["lat"], CultureInfo.InvariantCulture);
+                                lng = Convert.ToDouble(d["lon"], CultureInfo.InvariantCulture);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (lat.HasValue && lng.HasValue)
+                    {
+                        _myLat = lat;
+                        _myLng = lng;
+                        if (_sosActive && !_myOriginLat.HasValue)
+                        {
+                            _myOriginLat = lat;
+                            _myOriginLng = lng;
+                            _mySosPointXText.Text = "Điểm X đã khóa: " + lat.Value.ToString("0.00000", CultureInfo.InvariantCulture) + ", " + lng.Value.ToString("0.00000", CultureInfo.InvariantCulture);
+                        }
+                        _gpsText.Text = "GPS (" + src + "): " + lat.Value.ToString("0.00000", CultureInfo.InvariantCulture) + ", " + lng.Value.ToString("0.00000", CultureInfo.InvariantCulture);
+                    }
+                    else
+                    {
+                        _gpsText.Text = "GPS PC: Chưa lấy được (hãy bật Location trong Windows).";
+                    }
+                }));
+            });
+        }
+
+        // ================= BLE CONTINUOUS WATCHER (RSSI ~M + OFFLINE BEACON) =================
+
+        private void StartBleWatcher()
+        {
+            if (_bleWatcher != null || !_meshEnabled) return;
+            try
+            {
+                _bleWatcher = new BluetoothLEAdvertisementWatcher
+                {
+                    ScanningMode = BluetoothLEScanningMode.Active
+                };
+                _bleWatcher.Received += OnBleAdvertisementReceived;
+                _bleWatcher.Start();
+            }
+            catch { }
+        }
+
+        private void StopBleWatcher()
+        {
+            try
+            {
+                if (_bleWatcher != null)
+                {
+                    _bleWatcher.Stop();
+                    _bleWatcher = null;
+                }
+            }
+            catch { }
+        }
+
+        private void OnBleAdvertisementReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
+        {
+            if (_closing || !_meshEnabled) return;
+            int rssi = args.RawSignalStrengthInDBm;
+            if (rssi >= 0 || rssi < -115) return;
+
+            bool isSosMfg = false;
+            byte[] mfgBytes = null;
+            foreach (var mfg in args.Advertisement.ManufacturerData)
+            {
+                if (mfg.CompanyId == BleMfgSosId)
+                {
+                    isSosMfg = true;
+                    var dr = DataReader.FromBuffer(mfg.Data);
+                    mfgBytes = new byte[mfg.Data.Length];
+                    dr.ReadBytes(mfgBytes);
+                    break;
+                }
+            }
+
+            if (!isSosMfg) return;
+
+            string addr = FormatBtAddr(args.BluetoothAddress);
+            string localName = args.Advertisement.LocalName;
+            if (string.IsNullOrWhiteSpace(localName)) localName = "Máy SOS (" + addr.Substring(Math.Max(0, addr.Length - 5)) + ")";
+            double dist = SosDistanceHelper.EstimateMeters(rssi);
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                BtDeviceItem item;
+                if (!_bleSosDevices.TryGetValue(addr, out item))
+                {
+                    item = new BtDeviceItem
+                    {
+                        Id = addr,
+                        Address = addr,
+                        Name = localName,
+                        IsSosApp = true
+                    };
+                    _bleSosDevices[addr] = item;
+                }
+                else if (!string.IsNullOrWhiteSpace(args.Advertisement.LocalName))
+                {
+                    item.Name = args.Advertisement.LocalName;
+                }
+                item.Rssi = rssi;
+                item.DistanceMeters = dist;
+                item.LastSeenMs = nowMs;
+
+                if (mfgBytes != null && mfgBytes.Length > 0)
+                {
+                    TryParseBleSosPayload(mfgBytes, item.Name, rssi, dist);
+                }
+                RefreshMeterUi();
+            }));
+        }
+
+        private void TryParseBleSosPayload(byte[] raw, string senderFallback, int rssi, double dist)
+        {
+            try
+            {
+                string txt = Encoding.UTF8.GetString(raw).Trim('\0', ' ');
+                if (string.IsNullOrEmpty(txt)) return;
+                if (txt.StartsWith("B|"))
+                {
+                    var p = txt.Split('|');
+                    if (p.Length >= 5)
+                    {
+                        double ox, oy;
+                        if (double.TryParse(p[2], NumberStyles.Float, CultureInfo.InvariantCulture, out ox) &&
+                            double.TryParse(p[3], NumberStyles.Float, CultureInfo.InvariantCulture, out oy))
+                        {
+                            UpsertBeacon(new SosBeaconItem
+                            {
+                                SosCode = p[1],
+                                SenderName = p.Length >= 6 && !string.IsNullOrEmpty(p[5]) ? p[5] : senderFallback,
+                                Source = "BLE Offline",
+                                OriginLat = ox,
+                                OriginLng = oy,
+                                CurrentLat = ox,
+                                CurrentLng = oy,
+                                Status = p[4] == "1" ? "active" : "safe",
+                                LastRssi = rssi,
+                                DistanceMeters = dist,
+                                UpdatedAt = DateTime.Now
+                            });
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static string FormatBtAddr(ulong addr)
+        {
+            return string.Format("{0:X2}:{1:X2}:{2:X2}:{3:X2}:{4:X2}:{5:X2}",
+                (addr >> 40) & 0xFF, (addr >> 32) & 0xFF, (addr >> 24) & 0xFF,
+                (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF);
+        }
+
+        // ================= UI REFRESH TIMER (1S CONTINUOUS METER + NETWORK) =================
+
+        private void StartUiRefreshTimer()
+        {
+            _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _uiTimer.Tick += delegate
+            {
+                bool online = NetworkInterface.GetIsNetworkAvailable();
+                _netBadge.Background = HexBrush(online ? "#064E3B" : "#451A03");
+                _netBadge.BorderBrush = HexBrush(online ? "#10B981" : "#F59E0B");
+                _netBadgeText.Text = online ? "Có mạng" : "Offline";
+                _netBadgeText.Foreground = HexBrush(online ? "#6EE7B7" : "#FCD34D");
+                RefreshMeterUi();
+            };
+            _uiTimer.Start();
+        }
+
+        private void RefreshMeterUi()
+        {
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            BtDeviceItem best = null;
+            var activePeers = new List<BtDeviceItem>();
+            foreach (var kv in _bleSosDevices)
+            {
+                if (nowMs - kv.Value.LastSeenMs <= 12000)
+                {
+                    activePeers.Add(kv.Value);
+                    if (best == null || kv.Value.Rssi > best.Rssi) best = kv.Value;
+                }
+            }
+
+            if (best == null)
+            {
+                _meterTitleText.Text = _peerConnected ? "Đang kết nối nhóm SOS • Đo BLE liên tục" : "Chưa đo được sóng BLE • Đang quét...";
+                _meterSubText.Text = "Sóng: --% (-- dBm) • Bluetooth (Liên tục)";
+                _meterBigDistText.Text = "-- m";
+                _meterProgressFill.Width = 0;
+                _meterPeerPills.Children.Clear();
+                return;
+            }
+
+            int pct = SosDistanceHelper.SignalPercent(best.Rssi);
+            double meters = best.DistanceMeters ?? SosDistanceHelper.EstimateMeters(best.Rssi);
+            _meterTitleText.Text = "Máy " + best.Name + " • " + SosDistanceHelper.SignalLabel(best.Rssi);
+            _meterSubText.Text = "Sóng: " + pct + "% (" + best.Rssi + " dBm) • Bluetooth (Liên tục)";
+            _meterBigDistText.Text = "~" + meters.ToString("0.1", CultureInfo.InvariantCulture) + " m";
+            _meterProgressFill.Width = Math.Max(12, pct * 3.6);
+            string color = pct >= 60 ? "#10B981" : (pct >= 30 ? "#F59E0B" : "#EF4444");
+            _meterProgressFill.Background = HexBrush(color);
+
+            _meterPeerPills.Children.Clear();
+            foreach (var p in activePeers)
+            {
+                double pm = p.DistanceMeters ?? SosDistanceHelper.EstimateMeters(p.Rssi);
+                var pill = new Border
+                {
+                    Background = HexBrush("#0F172A"),
+                    BorderBrush = HexBrush("#38BDF8"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    Margin = new Thickness(0, 4, 6, 0)
+                };
+                pill.Child = new TextBlock
+                {
+                    Text = p.Name + ": ~" + pm.ToString("0.1", CultureInfo.InvariantCulture) + " m",
+                    Foreground = HexBrush("#BAE6FD"),
+                    FontSize = 11,
+                    FontWeight = FontWeights.Bold
+                };
+                _meterPeerPills.Children.Add(pill);
+            }
+        }
+
+        // ================= RFCOMM SERVER & STRICT SOS DEVICE FILTERING =================
+
         private void StartBluetoothAsync()
         {
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { BluetoothEnableDiscovery(IntPtr.Zero, true); } catch { }
                 try
                 {
-                    var adapter = AwaitOp(BluetoothAdapter.GetDefaultAsync());
-                    bool hasBle = adapter != null && adapter.IsLowEnergySupported;
-
                     var svcId = RfcommServiceId.FromUuid(RfcommUuid);
-                    _provider = AwaitOp(RfcommServiceProvider.CreateAsync(svcId));
+                    _rfcommProvider = AwaitOp(RfcommServiceProvider.CreateAsync(svcId));
                     _listener = new StreamSocketListener();
-                    _listener.ConnectionReceived += delegate(StreamSocketListener s, StreamSocketListenerConnectionReceivedEventArgs args)
+                    _listener.ConnectionReceived += delegate(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
                     {
-                        if (_closing) return;
-                        string rAddr = "";
-                        try { rAddr = args.Socket.Information.RemoteAddress.CanonicalName ?? ""; } catch { }
-                        AttachPeerSocket(args.Socket, "Điện thoại", rAddr);
-                        SendBtText("SOS PC da san sang ket noi nhom!", false, false);
+                        string remoteName = "Điện thoại";
+                        string remoteAddr = "";
+                        try
+                        {
+                            remoteAddr = args.Socket.Information.RemoteAddress != null
+                                ? args.Socket.Information.RemoteAddress.CanonicalName
+                                : "";
+                            var btDev = AwaitOp(BluetoothDevice.FromHostNameAsync(args.Socket.Information.RemoteAddress));
+                            if (btDev != null && !string.IsNullOrWhiteSpace(btDev.Name))
+                                remoteName = btDev.Name;
+                        }
+                        catch { }
+                        AttachPeerSocket(args.Socket, remoteName, remoteAddr);
                     };
-                    AwaitAction(_listener.BindServiceNameAsync(_provider.ServiceId.AsString(), SocketProtectionLevel.PlainSocket));
-                    _provider.StartAdvertising(_listener, true);
+                    AwaitAction(_listener.BindServiceNameAsync(
+                        _rfcommProvider.ServiceId.AsString(),
+                        SocketProtectionLevel.PlainSocket));
+                    _rfcommProvider.StartAdvertising(_listener, true);
 
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        _pcNameText.Text = "SOS • Trạm Cứu Hộ Nhóm Bluetooth (" + (hasBle ? "BLE + RFCOMM" : "Classic RFCOMM • Gọi thoại & Ảnh") + ")";
-                        _pcNameText.Foreground = HexBrush("#EF4444");
-                        AddSystemMessage("Sẵn sàng! Đang tự động quét và kết nối nhóm SOS (tối đa 4+ máy) mà không cần bấm thủ công.");
+                        AddSystemMessage("Sẵn sàng! Đang tự động quét & ghép máy đang mở app AI Omni SOS.");
+                        AutoScanAndConnectGroup();
                     }));
-
-                    int autoPass = 0;
-                    while (!_closing)
-                    {
-                        try
-                        {
-                            if (autoPass % 4 == 0)
-                            {
-                                try { BluetoothEnableDiscovery(IntPtr.Zero, true); } catch { }
-                            }
-                            if (CountPeers() < 4 && _callState == 0)
-                            {
-                                AutoScanAndConnectGroup(autoPass % 2 == 0);
-                            }
-                            autoPass++;
-                            Thread.Sleep(10000);
-                        }
-                        catch { Thread.Sleep(5000); }
-                    }
                 }
                 catch (Exception ex)
                 {
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        AddSystemMessage("Lỗi khởi tạo Bluetooth PC: " + ex.Message + " (Hãy bật Bluetooth trong Windows Settings).");
+                        _statusBadgeText.Text = "Bluetooth PC chưa bật";
+                        AddSystemMessage("Không bật được máy chủ Bluetooth: " + ex.Message);
                     }));
                 }
             });
-        }
-
-        private int CountPeers()
-        {
-            lock (_sockLock) { return _peers.Count; }
         }
 
         private bool HasPeerKey(string key, string remoteAddr)
@@ -1063,282 +1366,90 @@ namespace AiOmniSosPc
             {
                 foreach (var p in _peers)
                 {
-                    if (!string.IsNullOrEmpty(key) && p.Key == key) return true;
-                    if (!string.IsNullOrEmpty(remoteAddr))
-                    {
-                        try
-                        {
-                            if (p.Socket.Information.RemoteAddress.CanonicalName == remoteAddr) return true;
-                        }
-                        catch { }
-                    }
+                    if (!string.IsNullOrEmpty(key) && string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (!string.IsNullOrEmpty(remoteAddr) && string.Equals(p.Key, remoteAddr, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (!string.IsNullOrEmpty(remoteAddr) && !string.IsNullOrEmpty(p.Address) && string.Equals(p.Address, remoteAddr, StringComparison.OrdinalIgnoreCase)) return true;
                 }
-                return false;
             }
+            return false;
         }
 
-        private void AutoScanAndConnectGroup(bool includeUnpaired)
+        private void AutoScanAndConnectGroup()
         {
-            try
-            {
-                var found = new List<BtDeviceItem>();
-                var seen = new HashSet<string>();
-                bool[] modes = includeUnpaired ? new bool[] { true, false } : new bool[] { true };
-                foreach (bool paired in modes)
-                {
-                    string sel = BluetoothDevice.GetDeviceSelectorFromPairingState(paired);
-                    var devs = AwaitOp(DeviceInformation.FindAllAsync(sel));
-                    foreach (var d in devs)
-                    {
-                        if (!seen.Add(d.Id)) continue;
-                        string nm = string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name;
-                        found.Add(new BtDeviceItem { Id = d.Id, Name = nm, Paired = paired });
-                    }
-                }
-
-                Dispatcher.BeginInvoke(new Action(delegate
-                {
-                    _devices.Clear();
-                    _deviceList.Items.Clear();
-                    foreach (var item in found)
-                    {
-                        _devices.Add(item);
-                        _deviceList.Items.Add(item.DisplayLabel);
-                    }
-                    if (_devices.Count > 0 && _deviceList.SelectedIndex < 0) _deviceList.SelectedIndex = 0;
-                }));
-
-                long nowMs = DateTime.UtcNow.Ticks / 10000;
-                var svcId = RfcommServiceId.FromUuid(RfcommUuid);
-                foreach (var item in found)
-                {
-                    if (_closing || CountPeers() >= 6) break;
-                    if (HasPeerKey(item.Id, null)) continue;
-                    lock (_sockLock)
-                    {
-                        long lastTry;
-                        if (_autoCooldownMs.TryGetValue(item.Id, out lastTry) && (nowMs - lastTry) < 35000) continue;
-                        _autoCooldownMs[item.Id] = nowMs;
-                    }
-                    try
-                    {
-                        var btDev = AwaitOp(BluetoothDevice.FromIdAsync(item.Id));
-                        string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
-                        if (HasPeerKey(item.Id, canonAddr)) continue;
-                        var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
-                        if (res.Services.Count == 0 || HasPeerKey(item.Id, canonAddr)) continue;
-                        var service = res.Services[0];
-                        var sock = new StreamSocket();
-                        AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
-                        if (HasPeerKey(item.Id, canonAddr))
-                        {
-                            try { sock.Dispose(); } catch { }
-                            continue;
-                        }
-                        string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? item.Name : btDev.Name;
-                        AttachPeerSocket(sock, peerName, item.Id);
-                        SendBtText("SOS PC da tu dong ket noi vao nhom!", false, false);
-                    }
-                    catch { }
-                }
-            }
-            catch { }
-        }
-
-        private void RefreshGroupBadgeUi(string logLine)
-        {
-            List<string> names = new List<string>();
-            lock (_sockLock)
-            {
-                foreach (var p in _peers) names.Add(p.Name);
-            }
-            bool any = names.Count > 0;
-            Dispatcher.BeginInvoke(new Action(delegate
-            {
-                _btnConnect.IsEnabled = true;
-                _btnConnect.Content = "Kết nối máy đã chọn";
-                _btnDisconnect.IsEnabled = any;
-                _btnCallToggle.IsEnabled = any;
-                _btnPtt.IsEnabled = any;
-                _btnPhoto.IsEnabled = any;
-                if (any)
-                {
-                    _statusBadge.Background = HexBrush("#064E3B");
-                    _statusBadge.BorderBrush = HexBrush("#10B981");
-                    _statusBadgeText.Text = names.Count > 1
-                        ? "Nhóm SOS: " + names.Count + " máy"
-                        : "Đã nối: " + names[0];
-                    _statusBadgeText.Foreground = HexBrush("#6EE7B7");
-                }
-                else
-                {
-                    _statusBadge.Background = HexBrush("#1E293B");
-                    _statusBadge.BorderBrush = HexBrush("#38BDF8");
-                    _statusBadgeText.Text = "Chờ kết nối Bluetooth";
-                    _statusBadgeText.Foreground = HexBrush("#7DD3FC");
-                }
-                if (!string.IsNullOrEmpty(logLine)) AddSystemMessage(logLine);
-            }));
-        }
-
-        private void AttachPeerSocket(StreamSocket socket, string label, string deviceKey)
-        {
-            string rAddr = "";
-            try { rAddr = socket.Information.RemoteAddress.CanonicalName ?? ""; } catch { }
-            string key = !string.IsNullOrEmpty(deviceKey) ? deviceKey : (!string.IsNullOrEmpty(rAddr) ? rAddr : ("PEER_" + DateTime.UtcNow.Ticks));
-
-            PeerConn conn;
-            lock (_sockLock)
-            {
-                foreach (var existing in _peers)
-                {
-                    bool sameKey = !string.IsNullOrEmpty(deviceKey) && existing.Key == deviceKey;
-                    bool sameAddr = !string.IsNullOrEmpty(rAddr) && existing.Socket != null;
-                    if (sameAddr)
-                    {
-                        try { sameAddr = existing.Socket.Information.RemoteAddress.CanonicalName == rAddr; }
-                        catch { sameAddr = false; }
-                    }
-                    if (sameKey || sameAddr)
-                    {
-                        try { socket.Dispose(); } catch { }
-                        RefreshGroupBadgeUi(null);
-                        return;
-                    }
-                }
-                var writer = new DataWriter(socket.OutputStream);
-                writer.UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8;
-                conn = new PeerConn { Key = key, Name = label, Socket = socket, Writer = writer };
-                _peers.Add(conn);
-                _peerConnected = true;
-            }
-
-            RefreshGroupBadgeUi("Đã ghép vào nhóm SOS (" + CountPeers() + " máy): " + label + "!");
-
+            if (_autoScanBusy || _closing) return;
+            _autoScanBusy = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string pending = "";
                 try
                 {
-                    var input = socket.InputStream;
-                    while (!_closing)
+                    var verified = new List<BtDeviceItem>();
+                    var seen = new HashSet<string>();
+                    var svcId = RfcommServiceId.FromUuid(RfcommUuid);
+                    bool[] modes = new bool[] { true, false };
+                    foreach (bool paired in modes)
                     {
-                        var buf = new Windows.Storage.Streams.Buffer(4096);
-                        var res = AwaitReadOp(input.ReadAsync(buf, 4096, InputStreamOptions.Partial));
-                        if (res == null || res.Length == 0) break;
-
-                        byte[] rawBytes;
-                        using (var dr = DataReader.FromBuffer(res))
+                        if (_closing) break;
+                        string sel = BluetoothDevice.GetDeviceSelectorFromPairingState(paired);
+                        var devs = AwaitOp(DeviceInformation.FindAllAsync(sel));
+                        foreach (var d in devs)
                         {
-                            rawBytes = new byte[res.Length];
-                            dr.ReadBytes(rawBytes);
-                        }
-                        pending += System.Text.Encoding.UTF8.GetString(rawBytes);
-                        while (pending.Contains("\n"))
-                        {
-                            int nl = pending.IndexOf('\n');
-                            string line = pending.Substring(0, nl).Trim();
-                            pending = pending.Substring(nl + 1);
-                            if (line.Length > 0)
+                            if (_closing || !seen.Add(d.Id)) continue;
+                            try
                             {
-                                ProcessRawLineFast(line);
+                                var btDev = AwaitOp(BluetoothDevice.FromIdAsync(d.Id));
+                                if (btDev == null) continue;
+                                var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
+                                if (res.Services.Count == 0) continue; // Strict filter: only AI Omni SOS app devices!
+
+                                string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
+                                string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? d.Name : btDev.Name;
+                                bool already = HasPeerKey(d.Id, canonAddr);
+                                verified.Add(new BtDeviceItem
+                                {
+                                    Id = d.Id,
+                                    Name = peerName,
+                                    Address = canonAddr,
+                                    Paired = paired,
+                                    Connected = already,
+                                    IsSosApp = true
+                                });
+
+                                if (!already)
+                                {
+                                    var service = res.Services[0];
+                                    var sock = new StreamSocket();
+                                    AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
+                                    AttachPeerSocket(sock, peerName, canonAddr);
+                                    verified[verified.Count - 1].Connected = true;
+                                }
                             }
+                            catch { }
                         }
                     }
-                }
-                catch { }
-                finally
-                {
-                    RemoveSinglePeer(conn, label + " đã rời nhóm Bluetooth.");
-                }
-            });
-        }
-
-        private void RemoveSinglePeer(PeerConn conn, string reason)
-        {
-            bool removed = false;
-            bool emptyAfter = true;
-            lock (_sockLock)
-            {
-                removed = _peers.Remove(conn);
-                emptyAfter = _peers.Count == 0;
-                _peerConnected = !emptyAfter;
-            }
-            if (removed)
-            {
-                try { if (conn.Writer != null) { conn.Writer.DetachStream(); conn.Writer.Dispose(); } } catch { }
-                try { if (conn.Socket != null) conn.Socket.Dispose(); } catch { }
-                if (emptyAfter) EndVoiceCall(false);
-                if (!_closing) RefreshGroupBadgeUi(reason);
-            }
-        }
-
-        private void ProcessRawLineFast(string line)
-        {
-            // Fast path: audio PCM frames play directly on worker thread without UI Dispatcher lag
-            if (line.Contains("\"tp\":\"aud\"") || line.Contains("\"tp\": \"aud\""))
-            {
-                try
-                {
-                    var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
-                    var obj = ser.Deserialize<Dictionary<string, object>>(line);
-                    if (obj != null && obj.ContainsKey("tp") && Convert.ToString(obj["tp"]) == "aud" && obj.ContainsKey("d"))
+                    Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        byte[] pcm = Convert.FromBase64String(Convert.ToString(obj["d"]));
-                        _voice.PlayPcm(pcm);
-                        return;
-                    }
+                        _devices.Clear();
+                        _devices.AddRange(verified);
+                        RefreshDeviceCardsUi();
+                    }));
                 }
                 catch { }
-            }
-            string captured = line;
-            Dispatcher.BeginInvoke(new Action(delegate { HandleIncomingBtJson(captured); }));
-        }
-
-        private void DisconnectPeer(string reason)
-        {
-            EndVoiceCall(false);
-            List<PeerConn> snapshot;
-            bool wasConnected;
-            lock (_sockLock)
-            {
-                wasConnected = _peers.Count > 0;
-                snapshot = new List<PeerConn>(_peers);
-                _peers.Clear();
-                _peerConnected = false;
-            }
-            foreach (var p in snapshot)
-            {
-                try { if (p.Writer != null) { p.Writer.DetachStream(); p.Writer.Dispose(); } } catch { }
-                try { if (p.Socket != null) p.Socket.Dispose(); } catch { }
-            }
-            if (wasConnected && !_closing)
-            {
-                RefreshGroupBadgeUi(reason);
-            }
-        }
-
-        private void ShutdownBluetooth()
-        {
-            _closing = true;
-            try { _voice.Dispose(); } catch { }
-            try { BluetoothEnableDiscovery(IntPtr.Zero, false); } catch { }
-            DisconnectPeer(null);
-            try { if (_provider != null) _provider.StopAdvertising(); } catch { }
-            try { if (_listener != null) _listener.Dispose(); } catch { }
+                finally { _autoScanBusy = false; }
+            });
         }
 
         private void TriggerScan()
         {
             _btnScan.IsEnabled = false;
-            _btnScan.Content = "Đang quét (~10s)...";
-            AddSystemMessage("Đang quét thiết bị Bluetooth xung quanh & đã ghép đôi...");
+            _btnScan.Content = "Đang quét...";
+            AddSystemMessage("Đang lọc thiết bị đang mở app AI Omni SOS xung quanh...");
             ThreadPool.QueueUserWorkItem(delegate
             {
-                var found = new List<BtDeviceItem>();
+                var verified = new List<BtDeviceItem>();
                 var seen = new HashSet<string>();
                 try
                 {
+                    var svcId = RfcommServiceId.FromUuid(RfcommUuid);
                     bool[] modes = new bool[] { true, false };
                     foreach (bool paired in modes)
                     {
@@ -1347,110 +1458,306 @@ namespace AiOmniSosPc
                         foreach (var d in devs)
                         {
                             if (!seen.Add(d.Id)) continue;
-                            string nm = string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name;
-                            found.Add(new BtDeviceItem { Id = d.Id, Name = nm, Paired = paired });
+                            try
+                            {
+                                var btDev = AwaitOp(BluetoothDevice.FromIdAsync(d.Id));
+                                if (btDev == null) continue;
+                                var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
+                                if (res.Services.Count == 0) continue; // Hide non-SOS devices (TVs, headsets, etc.)
+
+                                string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
+                                string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? d.Name : btDev.Name;
+                                verified.Add(new BtDeviceItem
+                                {
+                                    Id = d.Id,
+                                    Name = peerName,
+                                    Address = canonAddr,
+                                    Paired = paired,
+                                    Connected = HasPeerKey(d.Id, canonAddr),
+                                    IsSosApp = true
+                                });
+                            }
+                            catch { }
                         }
                     }
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
                         _devices.Clear();
-                        _deviceList.Items.Clear();
-                        foreach (var item in found)
-                        {
-                            _devices.Add(item);
-                            _deviceList.Items.Add(item.DisplayLabel);
-                        }
-                        if (_devices.Count > 0)
-                        {
-                            _deviceList.SelectedIndex = 0;
-                            AddSystemMessage("Tìm thấy " + _devices.Count + " thiết bị Bluetooth.");
-                        }
-                        else
-                        {
-                            AddSystemMessage("Chưa thấy thiết bị nào. Hãy mở Bluetooth trên điện thoại hoặc bấm 'Cài đặt BT' để ghép đôi.");
-                        }
+                        _devices.AddRange(verified);
+                        RefreshDeviceCardsUi();
                         _btnScan.IsEnabled = true;
-                        _btnScan.Content = "Quét thiết bị Bluetooth";
+                        _btnScan.Content = "Quét Bluetooth";
                     }));
                 }
-                catch (Exception ex)
+                catch
                 {
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        AddSystemMessage("Lỗi quét Bluetooth: " + ex.Message);
                         _btnScan.IsEnabled = true;
-                        _btnScan.Content = "Quét thiết bị Bluetooth";
+                        _btnScan.Content = "Quét Bluetooth";
                     }));
                 }
             });
         }
 
-        private void TriggerConnect()
+        private void RefreshDeviceCardsUi()
         {
-            int idx = _deviceList.SelectedIndex;
-            if (idx < 0 || idx >= _devices.Count)
+            _deviceCardsStack.Children.Clear();
+            _deviceEmptyText.Visibility = _devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var dev in _devices)
             {
-                AddSystemMessage("Hãy bấm chọn 1 thiết bị trong danh sách bên trái trước khi bấm Kết nối.");
-                return;
-            }
-            var dev = _devices[idx];
-            _btnConnect.IsEnabled = false;
-            _btnConnect.Content = "Đang nối...";
-            AddSystemMessage("Đang kết nối tới " + dev.Name + "...");
+                bool isConn = dev.Connected || HasPeerKey(dev.Id, dev.Address);
+                var card = new Border
+                {
+                    Background = HexBrush(isConn ? "#0B2938" : "#11223A"),
+                    BorderBrush = HexBrush(isConn ? "#10B981" : "#0284C7"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = new Thickness(0, 0, 0, 6)
+                };
+                var g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+                var badge = new Border
+                {
+                    Background = HexBrush("#0284C7"),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                badge.Child = new TextBlock { Text = "APP SOS", Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = 10 };
+                g.Children.Add(badge);
+
+                var nameTxt = new TextBlock
+                {
+                    Text = dev.Name,
+                    Foreground = Brushes.White,
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 12.5,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(nameTxt, 1);
+                g.Children.Add(nameTxt);
+
+                var btn = MakeButton(isConn ? "Đã nối" : "Kết nối", isConn ? "#334155" : "#0284C7", isConn ? "#94A3B8" : "#FFFFFF", 78, 28);
+                btn.IsEnabled = !isConn;
+                var captured = dev;
+                btn.Click += delegate { ConnectSpecificDevice(captured); };
+                Grid.SetColumn(btn, 2);
+                g.Children.Add(btn);
+
+                card.Child = g;
+                _deviceCardsStack.Children.Add(card);
+            }
+        }
+
+        private void ConnectSpecificDevice(BtDeviceItem dev)
+        {
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
                     var btDev = AwaitOp(BluetoothDevice.FromIdAsync(dev.Id));
-                    string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : "";
-                    if (HasPeerKey(dev.Id, canonAddr))
-                    {
-                        Dispatcher.BeginInvoke(new Action(delegate
-                        {
-                            _btnConnect.IsEnabled = true;
-                            _btnConnect.Content = "Kết nối máy đã chọn";
-                            AddSystemMessage(dev.Name + " đã ở sẵn trong nhóm SOS rồi.");
-                        }));
-                        return;
-                    }
                     var svcId = RfcommServiceId.FromUuid(RfcommUuid);
                     var res = AwaitOp(btDev.GetRfcommServicesForIdAsync(svcId, BluetoothCacheMode.Uncached));
-                    if (res.Services.Count == 0)
-                    {
-                        Dispatcher.BeginInvoke(new Action(delegate
-                        {
-                            _btnConnect.IsEnabled = true;
-                            _btnConnect.Content = "Kết nối máy đã chọn";
-                            AddSystemMessage("Không tìm thấy dịch vụ AI Omni SOS trên " + dev.Name + ". Hãy bật 'Bluetooth Mesh' trong app điện thoại trước!");
-                        }));
-                        return;
-                    }
+                    if (res.Services.Count == 0) return;
                     var service = res.Services[0];
                     var sock = new StreamSocket();
                     AwaitAction(sock.ConnectAsync(service.ConnectionHostName, service.ConnectionServiceName, SocketProtectionLevel.PlainSocket));
-                    string peerName = string.IsNullOrWhiteSpace(btDev.Name) ? dev.Name : btDev.Name;
-                    AttachPeerSocket(sock, peerName, dev.Id);
-                    SendBtText("SOS PC da ket noi voi ban!", false, false);
+                    string canonAddr = btDev.HostName != null ? btDev.HostName.CanonicalName : dev.Address;
+                    AttachPeerSocket(sock, dev.Name, canonAddr);
                 }
-                catch (Exception ex)
+                catch { }
+            });
+        }
+
+        private void AttachPeerSocket(StreamSocket socket, string label, string deviceKey)
+        {
+            string key = string.IsNullOrWhiteSpace(deviceKey) ? label : deviceKey;
+            string remoteAddr = "";
+            try { remoteAddr = socket.Information.RemoteAddress != null ? socket.Information.RemoteAddress.CanonicalName : ""; } catch { }
+
+            var conn = new PeerConn
+            {
+                Key = key,
+                Name = label,
+                Address = remoteAddr,
+                Socket = socket,
+                Writer = new DataWriter(socket.OutputStream) { UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8 },
+                Reader = new DataReader(socket.InputStream) { UnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding.Utf8, InputStreamOptions = InputStreamOptions.Partial }
+            };
+
+            lock (_sockLock)
+            {
+                if (HasPeerKey(key, remoteAddr))
                 {
-                    bool alreadyUp = HasPeerKey(dev.Id, null) || (ex.Message != null && ex.Message.Contains("Only one usage"));
-                    Dispatcher.BeginInvoke(new Action(delegate
+                    try { socket.Dispose(); } catch { }
+                    Dispatcher.BeginInvoke(new Action(delegate { RefreshGroupBadgeUi(null); }));
+                    return;
+                }
+                _peers.Add(conn);
+                _peerConnected = _peers.Count > 0;
+            }
+
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                RefreshGroupBadgeUi("Đã ghép vào nhóm SOS: " + label);
+                RefreshDeviceCardsUi();
+            }));
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var pending = new StringBuilder();
+                try
+                {
+                    while (_peers.Contains(conn) && !_closing)
                     {
-                        _btnConnect.IsEnabled = true;
-                        _btnConnect.Content = "Kết nối máy đã chọn";
-                        if (alreadyUp)
+                        uint readCount = AwaitOp(conn.Reader.LoadAsync(8192));
+                        if (readCount == 0)
                         {
-                            RefreshGroupBadgeUi(dev.Name + " đã tự kết nối sẵn vào nhóm.");
+                            RemoveSinglePeer(conn, label + " đã rời nhóm Bluetooth.");
+                            break;
                         }
-                        else
+                        byte[] bytes = new byte[readCount];
+                        conn.Reader.ReadBytes(bytes);
+                        string chunk = Encoding.UTF8.GetString(bytes);
+                        pending.Append(chunk);
+                        string all = pending.ToString();
+                        int nl;
+                        while ((nl = all.IndexOf('\n')) >= 0)
                         {
-                            AddSystemMessage("Không kết nối được: " + ex.Message);
+                            string line = all.Substring(0, nl).Trim();
+                            all = all.Substring(nl + 1);
+                            if (line.Length > 0) ProcessRawLineFast(line);
                         }
-                    }));
+                        pending.Clear();
+                        pending.Append(all);
+                    }
+                }
+                catch
+                {
+                    RemoveSinglePeer(conn, label + " đã ngắt kết nối.");
                 }
             });
+        }
+
+        private void RefreshGroupBadgeUi(string logLine)
+        {
+            int count;
+            var names = new List<string>();
+            lock (_sockLock)
+            {
+                count = _peers.Count;
+                foreach (var p in _peers) names.Add(p.Name);
+            }
+            _peerConnected = count > 0;
+            if (count > 0)
+            {
+                _statusBadge.Background = HexBrush("#064E3B");
+                _statusBadge.BorderBrush = HexBrush("#10B981");
+                _statusBadgeText.Text = "Nhóm SOS: " + count + " máy";
+                _statusBadgeText.Foreground = HexBrush("#6EE7B7");
+                _connBar.Visibility = Visibility.Visible;
+                _connBarText.Text = "Đã kết nối: " + string.Join(", ", names.ToArray());
+                _btnCallToggle.IsEnabled = true;
+                _btnPtt.IsEnabled = true;
+                _btnPhoto.IsEnabled = true;
+            }
+            else
+            {
+                _statusBadge.Background = HexBrush("#1E293B");
+                _statusBadge.BorderBrush = HexBrush("#38BDF8");
+                _statusBadgeText.Text = "Chờ kết nối BT";
+                _statusBadgeText.Foreground = HexBrush("#7DD3FC");
+                _connBar.Visibility = Visibility.Collapsed;
+                _btnCallToggle.IsEnabled = false;
+                _btnPtt.IsEnabled = false;
+                _btnPhoto.IsEnabled = false;
+            }
+            if (!string.IsNullOrEmpty(logLine)) AddSystemMessage(logLine);
+        }
+
+        private void RemoveSinglePeer(PeerConn conn, string reason)
+        {
+            bool removed = false;
+            lock (_sockLock)
+            {
+                removed = _peers.Remove(conn);
+                _peerConnected = _peers.Count > 0;
+            }
+            try { if (conn.Writer != null) conn.Writer.Dispose(); } catch { }
+            try { if (conn.Reader != null) conn.Reader.Dispose(); } catch { }
+            try { if (conn.Socket != null) conn.Socket.Dispose(); } catch { }
+            if (removed && !_closing)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (_peers.Count == 0 && _callState != 0) EndVoiceCall(false);
+                    RefreshGroupBadgeUi(reason);
+                    RefreshDeviceCardsUi();
+                }));
+            }
+        }
+
+        private void DisconnectPeer(string reason)
+        {
+            List<PeerConn> all;
+            lock (_sockLock)
+            {
+                all = new List<PeerConn>(_peers);
+                _peers.Clear();
+                _peerConnected = false;
+            }
+            foreach (var p in all)
+            {
+                try { if (p.Writer != null) p.Writer.Dispose(); } catch { }
+                try { if (p.Reader != null) p.Reader.Dispose(); } catch { }
+                try { if (p.Socket != null) p.Socket.Dispose(); } catch { }
+            }
+            if (!_closing)
+            {
+                if (_callState != 0) EndVoiceCall(false);
+                RefreshGroupBadgeUi(reason);
+                RefreshDeviceCardsUi();
+            }
+        }
+
+        private void ShutdownAll()
+        {
+            _closing = true;
+            try { if (_uiTimer != null) _uiTimer.Stop(); } catch { }
+            SosSirenPlayer.Stop();
+            StopBleWatcher();
+            _voice.Dispose();
+            DisconnectPeer(null);
+            try { if (_rfcommProvider != null) _rfcommProvider.StopAdvertising(); } catch { }
+            try { if (_listener != null) _listener.Dispose(); } catch { }
+        }
+
+        // ================= AUDIO / PHOTO / JSON PACKET HANDLING =================
+
+        private void ProcessRawLineFast(string line)
+        {
+            if (line.Contains("\"tp\":\"aud\"") || line.Contains("\"tp\": \"aud\""))
+            {
+                try
+                {
+                    var ser = new JavaScriptSerializer();
+                    var data = ser.Deserialize<Dictionary<string, object>>(line);
+                    if (data != null && data.ContainsKey("d"))
+                    {
+                        byte[] pcm = Convert.FromBase64String(Convert.ToString(data["d"]));
+                        _voice.PlayPcm(pcm);
+                    }
+                }
+                catch { }
+                return;
+            }
+            Dispatcher.BeginInvoke(new Action(delegate { HandleIncomingBtJson(line); }));
         }
 
         private void WriteRawLineSync(string jsonLine)
@@ -1471,10 +1778,7 @@ namespace AiOmniSosPc
                         AwaitStoreOp(p.Writer.StoreAsync());
                     }
                 }
-                catch
-                {
-                    RemoveSinglePeer(p, p.Name + " mất kết nối khi gửi.");
-                }
+                catch { RemoveSinglePeer(p, p.Name + " mất kết nối khi gửi."); }
             }
         }
 
@@ -1492,7 +1796,6 @@ namespace AiOmniSosPc
                 catch (Exception ex)
                 {
                     Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi gửi Bluetooth: " + ex.Message); }));
-                    DisconnectPeer("Mất kết nối khi gửi dữ liệu.");
                 }
             });
         }
@@ -1500,12 +1803,8 @@ namespace AiOmniSosPc
         private void SendCurrentInput(bool isSos)
         {
             string text = (_inputBox.Text ?? "").Trim();
-            if (isSos && string.IsNullOrEmpty(text))
-            {
-                text = "SOS KHẨN CẤP! Máy tính cần liên hệ cứu hộ ngay!";
-            }
             if (string.IsNullOrEmpty(text)) return;
-            if (!isSos) _inputBox.Clear();
+            _inputBox.Clear();
             SendBtText(text, isSos, true);
         }
 
@@ -1535,86 +1834,49 @@ namespace AiOmniSosPc
             _callState = 1;
             _callPeerName = "Điện thoại";
             UpdateCallUi();
-            var pkt = new Dictionary<string, object>
-            {
-                { "n", "May tinh PC" },
-                { "tp", "call_req" }
-            };
-            SendPacketAsync(pkt, null);
+            SendPacketAsync(new Dictionary<string, object> { { "n", "SOS" }, { "tp", "call_req" } }, null);
         }
 
         private void AcceptVoiceCall()
         {
             if (!_peerConnected) return;
-            var pkt = new Dictionary<string, object>
-            {
-                { "n", "May tinh PC" },
-                { "tp", "call_acc" }
-            };
-            SendPacketAsync(pkt, delegate
-            {
-                BeginVoiceStream();
-            });
+            SendPacketAsync(new Dictionary<string, object> { { "n", "SOS" }, { "tp", "call_acc" } }, delegate { BeginVoiceStream(); });
         }
 
         private void BeginVoiceStream()
         {
-            bool ok = _voice.StartCapture(SendCapturedAudioFrame);
-            if (!ok)
-            {
-                AddSystemMessage(_voice.LastCaptureError ?? "Không mở được micro máy tính để gọi thoại.");
-                EndVoiceCall(true);
-                return;
-            }
             _callState = 3;
             UpdateCallUi();
-            AddSystemMessage("Đang gọi thoại Bluetooth 2 chiều với " + _callPeerName + " (Micro: " + (_voice.LastCaptureInfo ?? "OK") + ").");
+            if (!_voice.StartCapture(SendCapturedAudioFrame))
+            {
+                AddSystemMessage("Không mở được micro PC: " + (_voice.LastCaptureError ?? "Chưa cấp quyền"));
+            }
         }
 
         private void EndVoiceCall(bool notifyPeer)
         {
-            int prev = _callState;
             _callState = 0;
             _pttSpeaking = false;
-            try { _voice.StopCapture(); } catch { }
-            try { _voice.StopPlayback(); } catch { }
-
-            if (notifyPeer && _peerConnected && prev != 0)
+            _voice.StopCapture();
+            _voice.StopPlayback();
+            UpdateCallUi();
+            if (notifyPeer && _peerConnected)
             {
-                var pkt = new Dictionary<string, object>
-                {
-                    { "n", "May tinh PC" },
-                    { "tp", "call_end" }
-                };
-                SendPacketAsync(pkt, null);
-            }
-            if (!_closing)
-            {
-                Dispatcher.BeginInvoke(new Action(UpdateCallUi));
+                SendPacketAsync(new Dictionary<string, object> { { "n", "SOS" }, { "tp", "call_end" } }, null);
             }
         }
-
-        private volatile int _txAudioFrames = 0;
-        private volatile string _txAudioLastError = null;
 
         private void StartPtt()
         {
             if (!_peerConnected || _pttSpeaking) return;
-            _txAudioFrames = 0;
-            _txAudioLastError = null;
-            _voice.ConsumePeakPercent();
-            _pttSpeaking = _voice.StartCapture(SendCapturedAudioFrame);
-            if (_pttSpeaking)
+            _pttSpeaking = true;
+            _btnPtt.Background = HexBrush("#DC2626");
+            _btnPtt.Foreground = Brushes.White;
+            _btnPtt.Content = "Đang nói... (Thả ra)";
+            if (!_voice.StartCapture(SendCapturedAudioFrame))
             {
-                try { _btnPtt.CaptureMouse(); } catch { }
-                _btnPtt.Background = HexBrush("#DC2626");
-                _btnPtt.Foreground = Brushes.White;
-                _btnPtt.Content = "Đang nói... (Thả để dừng)";
-                AddSystemMessage("Đang phát bộ đàm (" + (_voice.LastCaptureInfo ?? "WASAPI") + ")...");
-            }
-            else
-            {
-                AddSystemMessage(_voice.LastCaptureError ?? "Không mở được micro máy tính.");
+                AddSystemMessage("Không thu được micro PC: " + (_voice.LastCaptureError ?? "Lỗi micro"));
+                StopPtt();
             }
         }
 
@@ -1622,42 +1884,23 @@ namespace AiOmniSosPc
         {
             if (!_pttSpeaking) return;
             _pttSpeaking = false;
-            try { if (_btnPtt.IsMouseCaptured) _btnPtt.ReleaseMouseCapture(); } catch { }
-            if (_callState != 3)
-            {
-                try { _voice.StopCapture(); } catch { }
-            }
+            _voice.StopCapture();
             _btnPtt.Background = HexBrush("#1E293B");
             _btnPtt.Foreground = HexBrush("#7DD3FC");
-            _btnPtt.Content = "Giữ để nói (Bộ đàm)";
-            int sent = _txAudioFrames;
-            int peakPct = _voice.ConsumePeakPercent();
-            string err = _txAudioLastError;
-            if (!string.IsNullOrEmpty(err))
-                AddSystemMessage("Lỗi gửi âm thanh bộ đàm: " + err);
-            else
-                AddSystemMessage(string.Format("Đã dừng bộ đàm (đã gửi {0} gói âm thanh, mức mic {1}%).", sent, peakPct));
+            _btnPtt.Content = "Giữ để nói";
         }
 
         private void SendCapturedAudioFrame(byte[] pcm)
         {
-            if (!_peerConnected) return;
-            try
+            if (!_peerConnected || pcm == null || pcm.Length == 0) return;
+            var pkt = new Dictionary<string, object>
             {
-                var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
-                var pkt = new Dictionary<string, object>
-                {
-                    { "n", "May tinh PC" },
-                    { "tp", "aud" },
-                    { "d", Convert.ToBase64String(pcm) }
-                };
-                WriteRawLineSync(ser.Serialize(pkt));
-                Interlocked.Increment(ref _txAudioFrames);
-            }
-            catch (Exception ex)
-            {
-                _txAudioLastError = ex.Message;
-            }
+                { "n", "SOS" },
+                { "tp", "aud" },
+                { "d", Convert.ToBase64String(pcm) }
+            };
+            var ser = new JavaScriptSerializer();
+            WriteRawLineSync(ser.Serialize(pkt));
         }
 
         private void UpdateCallUi()
@@ -1665,39 +1908,32 @@ namespace AiOmniSosPc
             if (_callState == 0)
             {
                 _callBanner.Visibility = Visibility.Collapsed;
-                _btnCallToggle.Content = "Gọi thoại BT";
+                _btnCallToggle.Content = "Gọi BT";
                 _btnCallToggle.Background = HexBrush("#0F766E");
+            }
+            else if (_callState == 1)
+            {
+                _callBanner.Visibility = Visibility.Visible;
+                _callBannerText.Text = "Đang gọi tới " + _callPeerName + "...";
+                _btnCallAccept.Visibility = Visibility.Collapsed;
+                _btnCallToggle.Content = "Hủy gọi";
+                _btnCallToggle.Background = HexBrush("#DC2626");
+            }
+            else if (_callState == 2)
+            {
+                _callBanner.Visibility = Visibility.Visible;
+                _callBannerText.Text = _callPeerName + " đang gọi Bluetooth!";
+                _btnCallAccept.Visibility = Visibility.Visible;
+                _btnCallToggle.Content = "Kết thúc";
+                _btnCallToggle.Background = HexBrush("#DC2626");
             }
             else
             {
                 _callBanner.Visibility = Visibility.Visible;
-                _btnCallToggle.Content = "Tắt cuộc gọi";
+                _callBannerText.Text = "Đang đàm thoại Bluetooth với " + _callPeerName;
+                _btnCallAccept.Visibility = Visibility.Collapsed;
+                _btnCallToggle.Content = "Kết thúc";
                 _btnCallToggle.Background = HexBrush("#DC2626");
-
-                if (_callState == 2)
-                {
-                    _callBanner.Background = HexBrush("#065F46");
-                    _callBanner.BorderBrush = HexBrush("#34D399");
-                    _callBannerText.Text = _callPeerName + " đang gọi thoại Bluetooth tới...";
-                    _btnCallAccept.Visibility = Visibility.Visible;
-                    _btnCallEnd.Content = "Từ chối";
-                }
-                else if (_callState == 1)
-                {
-                    _callBanner.Background = HexBrush("#1E3A8A");
-                    _callBanner.BorderBrush = HexBrush("#60A5FA");
-                    _callBannerText.Text = "Đang đổ chuông tới " + _callPeerName + "...";
-                    _btnCallAccept.Visibility = Visibility.Collapsed;
-                    _btnCallEnd.Content = "Hủy gọi";
-                }
-                else
-                {
-                    _callBanner.Background = HexBrush("#1E3A8A");
-                    _callBanner.BorderBrush = HexBrush("#34D399");
-                    _callBannerText.Text = "Đang gọi thoại Bluetooth trực tiếp với " + _callPeerName;
-                    _btnCallAccept.Visibility = Visibility.Collapsed;
-                    _btnCallEnd.Content = "Kết thúc";
-                }
             }
         }
 
@@ -1707,98 +1943,87 @@ namespace AiOmniSosPc
             var dlg = new OpenFileDialog
             {
                 Title = "Chọn ảnh gửi qua Bluetooth",
-                Filter = "Ảnh (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp"
+                Filter = "Ảnh (*.jpg;*.jpeg;*.png;*.bmp)|*.jpg;*.jpeg;*.png;*.bmp"
             };
             if (dlg.ShowDialog() != true) return;
-
+            string filePath = dlg.FileName;
             _btnPhoto.IsEnabled = false;
             _btnPhoto.Content = "Đang gửi...";
-            string filePath = dlg.FileName;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    byte[] jpegBytes = CompressImageToJpeg(filePath, 640, 65L);
-                    const int chunkSize = 5400;
-                    int total = (jpegBytes.Length + chunkSize - 1) / chunkSize;
-                    string imgId = DateTime.UtcNow.Ticks.ToString("x");
-                    var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
-
-                    for (int idx = 0; idx < total; idx++)
+                    byte[] jpgBytes;
+                    using (var src = System.Drawing.Image.FromFile(filePath))
                     {
-                        int start = idx * chunkSize;
-                        int len = Math.Min(chunkSize, jpegBytes.Length - start);
+                        int maxDim = 960;
+                        int w = src.Width;
+                        int h = src.Height;
+                        if (w > maxDim || h > maxDim)
+                        {
+                            double scale = Math.Min((double)maxDim / w, (double)maxDim / h);
+                            w = Math.Max(1, (int)(w * scale));
+                            h = Math.Max(1, (int)(h * scale));
+                        }
+                        using (var bmp = new Bitmap(w, h))
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(src, 0, 0, w, h);
+                            using (var ms = new MemoryStream())
+                            {
+                                ImageCodecInfo jpgEnc = null;
+                                foreach (var c in ImageCodecInfo.GetImageEncoders())
+                                    if (c.MimeType == "image/jpeg") { jpgEnc = c; break; }
+                                var ep = new EncoderParameters(1);
+                                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 62L);
+                                if (jpgEnc != null) bmp.Save(ms, jpgEnc, ep);
+                                else bmp.Save(ms, ImageFormat.Jpeg);
+                                jpgBytes = ms.ToArray();
+                            }
+                        }
+                    }
+
+                    const int chunkSize = 2048;
+                    int total = (jpgBytes.Length + chunkSize - 1) / chunkSize;
+                    string imgId = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+                    var ser = new JavaScriptSerializer();
+                    for (int i = 0; i < total; i++)
+                    {
+                        int len = Math.Min(chunkSize, jpgBytes.Length - i * chunkSize);
                         byte[] slice = new byte[len];
-                        Array.Copy(jpegBytes, start, slice, 0, len);
+                        System.Buffer.BlockCopy(jpgBytes, i * chunkSize, slice, 0, len);
                         var pkt = new Dictionary<string, object>
                         {
-                            { "n", "May tinh PC" },
+                            { "n", "SOS" },
                             { "tp", "img" },
                             { "id", imgId },
-                            { "idx", idx },
+                            { "idx", i },
                             { "tot", total },
                             { "d", Convert.ToBase64String(slice) }
                         };
                         WriteRawLineSync(ser.Serialize(pkt));
-                        if (idx + 1 < total) Thread.Sleep(25);
+                        Thread.Sleep(18);
                     }
 
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        AddBubble("Tôi (PC)", "Đã gửi ảnh (" + (jpegBytes.Length / 1024) + " KB)", true, false, null, null, jpegBytes);
                         _btnPhoto.IsEnabled = _peerConnected;
-                        _btnPhoto.Content = "Gửi ảnh qua BT";
+                        _btnPhoto.Content = "Gửi ảnh";
+                        AddBubble("Tôi (PC)", "Đã gửi ảnh (" + (jpgBytes.Length / 1024) + " KB)", true, false, null, null, jpgBytes);
                     }));
                 }
                 catch (Exception ex)
                 {
                     Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        AddSystemMessage("Lỗi gửi ảnh: " + ex.Message);
                         _btnPhoto.IsEnabled = _peerConnected;
-                        _btnPhoto.Content = "Gửi ảnh qua BT";
+                        _btnPhoto.Content = "Gửi ảnh";
+                        AddSystemMessage("Lỗi gửi ảnh: " + ex.Message);
                     }));
                 }
             });
-        }
-
-        private static byte[] CompressImageToJpeg(string path, int maxDim, long quality)
-        {
-            using (var src = System.Drawing.Image.FromFile(path))
-            {
-                double scale = Math.Min(1.0, (double)maxDim / Math.Max(src.Width, src.Height));
-                int w = Math.Max(1, (int)Math.Round(src.Width * scale));
-                int h = Math.Max(1, (int)Math.Round(src.Height * scale));
-                using (var bmp = new Bitmap(w, h))
-                using (var g = Graphics.FromImage(bmp))
-                using (var ms = new MemoryStream())
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(src, 0, 0, w, h);
-
-                    ImageCodecInfo jpgEncoder = null;
-                    foreach (ImageCodecInfo codec in ImageCodecInfo.GetImageDecoders())
-                    {
-                        if (codec.FormatID == ImageFormat.Jpeg.Guid)
-                        {
-                            jpgEncoder = codec;
-                            break;
-                        }
-                    }
-                    if (jpgEncoder != null)
-                    {
-                        var ep = new EncoderParameters(1);
-                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-                        bmp.Save(ms, jpgEncoder, ep);
-                    }
-                    else
-                    {
-                        bmp.Save(ms, ImageFormat.Jpeg);
-                    }
-                    return ms.ToArray();
-                }
-            }
         }
 
         private void HandleIncomingBtJson(string raw)
@@ -1822,10 +2047,7 @@ namespace AiOmniSosPc
                     _callPeerName = sender;
                     _callState = 2;
                     UpdateCallUi();
-                    if (_chkSound.IsChecked == true)
-                    {
-                        try { SystemSounds.Exclamation.Play(); } catch { }
-                    }
+                    if (_chkSound.IsChecked == true) try { SystemSounds.Exclamation.Play(); } catch { }
                     return;
                 }
                 if (tp == "call_acc")
@@ -1855,29 +2077,20 @@ namespace AiOmniSosPc
                         _imgChunks[imgId] = slots;
                     }
                     slots[idx] = chunk;
-                    bool complete = true;
+                    for (int i = 0; i < tot; i++) if (slots[i] == null) return;
+
+                    _imgChunks.Remove(imgId);
+                    var ms = new MemoryStream();
                     for (int i = 0; i < tot; i++)
                     {
-                        if (slots[i] == null) { complete = false; break; }
+                        byte[] part = Convert.FromBase64String(slots[i]);
+                        ms.Write(part, 0, part.Length);
                     }
-                    if (complete)
-                    {
-                        _imgChunks.Remove(imgId);
-                        var ms = new MemoryStream();
-                        for (int i = 0; i < tot; i++)
-                        {
-                            byte[] part = Convert.FromBase64String(slots[i]);
-                            ms.Write(part, 0, part.Length);
-                        }
-                        byte[] imgBytes = ms.ToArray();
-                        string iLat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
-                        string iLng = data.ContainsKey("ln") ? Convert.ToString(data["ln"]) : null;
-                        if (_chkSound.IsChecked == true)
-                        {
-                            try { SystemSounds.Asterisk.Play(); } catch { }
-                        }
-                        AddBubble(sender, "Đã gửi ảnh (" + (imgBytes.Length / 1024) + " KB)", false, false, iLat, iLng, imgBytes);
-                    }
+                    byte[] imgBytes = ms.ToArray();
+                    string iLat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
+                    string iLng = data.ContainsKey("ln") ? Convert.ToString(data["ln"]) : null;
+                    if (_chkSound.IsChecked == true) try { SystemSounds.Asterisk.Play(); } catch { }
+                    AddBubble(sender, "Đã gửi ảnh (" + (imgBytes.Length / 1024) + " KB)", false, false, iLat, iLng, imgBytes);
                     return;
                 }
 
@@ -1889,50 +2102,32 @@ namespace AiOmniSosPc
                 string lat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
                 string lng = data.ContainsKey("ln") ? Convert.ToString(data["ln"]) : null;
 
-                string lockedOrigin = null;
                 if (!string.IsNullOrEmpty(sosCode))
                 {
-                    if (!_lockedBeaconOrigins.TryGetValue(sosCode, out lockedOrigin))
+                    double? oLat = TryParseDouble(ox) ?? TryParseDouble(lat);
+                    double? oLng = TryParseDouble(oy) ?? TryParseDouble(lng);
+                    double? cLat = TryParseDouble(lat);
+                    double? cLng = TryParseDouble(lng);
+                    UpsertBeacon(new SosBeaconItem
                     {
-                        string useX = !string.IsNullOrEmpty(ox) ? ox : lat;
-                        string useY = !string.IsNullOrEmpty(oy) ? oy : lng;
-                        if (!string.IsNullOrEmpty(useX) && !string.IsNullOrEmpty(useY))
-                        {
-                            lockedOrigin = useX + ", " + useY;
-                            _lockedBeaconOrigins[sosCode] = lockedOrigin;
-                        }
-                    }
-                }
-
-                string navLat = !string.IsNullOrEmpty(ox) ? ox : lat;
-                string navLng = !string.IsNullOrEmpty(oy) ? oy : lng;
-                if (!string.IsNullOrEmpty(navLat) && !string.IsNullOrEmpty(navLng))
-                {
-                    _lastLat = navLat;
-                    _lastLng = navLng;
-                    _gpsTitleText.Text = (!string.IsNullOrEmpty(sosCode) ? (sosCode + " • ") : "GPS từ ") + sender;
-                    _gpsCoordsText.Text = (lockedOrigin != null ? ("Điểm X gốc: " + lockedOrigin + "\n") : "") +
-                        (!string.IsNullOrEmpty(lat) ? ("Vị trí hiện tại: " + lat + ", " + lng + "\n") : "") +
-                        "Cập nhật lúc " + DateTime.Now.ToString("HH:mm:ss");
-                    _btnOpenMap.IsEnabled = true;
+                        SosCode = sosCode,
+                        SenderName = sender,
+                        Source = "BT Offline",
+                        OriginLat = oLat,
+                        OriginLng = oLng,
+                        CurrentLat = cLat,
+                        CurrentLng = cLng,
+                        Status = isSos ? "active" : "safe",
+                        UpdatedAt = DateTime.Now
+                    });
                 }
 
                 if (_chkSound.IsChecked == true)
                 {
-                    try
-                    {
-                        if (isSos) SystemSounds.Hand.Play();
-                        else SystemSounds.Asterisk.Play();
-                    }
-                    catch { }
+                    try { if (isSos) SystemSounds.Hand.Play(); else SystemSounds.Asterisk.Play(); } catch { }
                 }
-
                 if (isSos && string.IsNullOrEmpty(msg)) msg = "TÍN HIỆU SOS KHẨN CẤP!";
-                if (!string.IsNullOrEmpty(sosCode) && !msg.Contains(sosCode))
-                {
-                    msg = "[" + sosCode + "] " + msg + (lockedOrigin != null ? ("\nĐiểm X gốc: " + lockedOrigin) : "");
-                }
-                AddBubble(sender, msg, false, isSos, navLat, navLng, null);
+                AddBubble(sender, msg, false, isSos, lat ?? ox, lng ?? oy, null);
             }
             catch
             {
@@ -1940,15 +2135,23 @@ namespace AiOmniSosPc
             }
         }
 
-        private void FetchServerBeaconsAsync()
+        private static double? TryParseDouble(string s)
         {
-            AddSystemMessage("Đang tải danh sách Điểm SOS (X gốc & Y mới nhất) từ Server...");
+            if (string.IsNullOrWhiteSpace(s)) return null;
+            double v;
+            if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) return v;
+            return null;
+        }
+
+        private void FetchServerBeaconsAsync(bool silent)
+        {
+            if (!silent) AddSystemMessage("Đang đồng bộ Điểm SOS (X gốc & Y mới nhất) từ Server...");
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
                     ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                    using (var wc = new WebClient { Encoding = System.Text.Encoding.UTF8 })
+                    using (var wc = new WebClient { Encoding = Encoding.UTF8 })
                     {
                         string json = wc.DownloadString("https://ai-nhan-dien-ptk.onrender.com/api/sos-beacons");
                         var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
@@ -1956,45 +2159,57 @@ namespace AiOmniSosPc
                         var list = root != null && root.ContainsKey("beacons") ? root["beacons"] as System.Collections.ArrayList : null;
                         Dispatcher.BeginInvoke(new Action(delegate
                         {
-                            if (list == null || list.Count == 0)
-                            {
-                                AddSystemMessage("Chưa có điểm SOS nào lưu trên Server.");
-                                return;
-                            }
-                            int shown = 0;
+                            if (list == null) return;
                             foreach (var obj in list)
                             {
                                 var b = obj as Dictionary<string, object>;
                                 if (b == null) continue;
-                                string code = b.ContainsKey("sosCode") ? Convert.ToString(b["sosCode"]) : "SOS";
-                                string name = b.ContainsKey("senderName") ? Convert.ToString(b["senderName"]) : "Đồng đội";
-                                string status = b.ContainsKey("status") ? Convert.ToString(b["status"]) : "active";
-                                string olat = b.ContainsKey("originLat") && b["originLat"] != null ? Convert.ToString(b["originLat"]) : null;
-                                string olng = b.ContainsKey("originLng") && b["originLng"] != null ? Convert.ToString(b["originLng"]) : null;
-                                string clat = b.ContainsKey("currentLat") && b["currentLat"] != null ? Convert.ToString(b["currentLat"]) : null;
-                                string clng = b.ContainsKey("currentLng") && b["currentLng"] != null ? Convert.ToString(b["currentLng"]) : null;
-                                string text = "[" + code + " • " + (status == "active" ? "ĐANG CỨU HỘ" : "Đã an toàn") + "] " +
-                                    (olat != null ? ("Điểm X gốc: " + olat + ", " + olng) : "Chưa có X") +
-                                    (clat != null ? ("\nVị trí Y mới nhất: " + clat + ", " + clng) : "");
-                                AddBubble(name + " (Server)", text, false, status == "active", olat ?? clat, olng ?? clng, null);
-                                if (shown == 0 && olat != null && olng != null)
+                                UpsertBeacon(new SosBeaconItem
                                 {
-                                    _lastLat = olat;
-                                    _lastLng = olng;
-                                    _gpsTitleText.Text = code + " • Điểm X gốc";
-                                    _gpsCoordsText.Text = olat + ", " + olng;
-                                    _btnOpenMap.IsEnabled = true;
-                                }
-                                shown++;
-                                if (shown >= 5) break;
+                                    SosCode = b.ContainsKey("sosCode") ? Convert.ToString(b["sosCode"]) : "SOS",
+                                    SenderName = b.ContainsKey("senderName") ? Convert.ToString(b["senderName"]) : "Đồng đội",
+                                    Source = "Server",
+                                    Status = b.ContainsKey("status") ? Convert.ToString(b["status"]) : "active",
+                                    OriginLat = b.ContainsKey("originLat") && b["originLat"] != null ? (double?)Convert.ToDouble(b["originLat"], CultureInfo.InvariantCulture) : null,
+                                    OriginLng = b.ContainsKey("originLng") && b["originLng"] != null ? (double?)Convert.ToDouble(b["originLng"], CultureInfo.InvariantCulture) : null,
+                                    CurrentLat = b.ContainsKey("currentLat") && b["currentLat"] != null ? (double?)Convert.ToDouble(b["currentLat"], CultureInfo.InvariantCulture) : null,
+                                    CurrentLng = b.ContainsKey("currentLng") && b["currentLng"] != null ? (double?)Convert.ToDouble(b["currentLng"], CultureInfo.InvariantCulture) : null,
+                                    UpdatedAt = DateTime.Now
+                                });
                             }
                         }));
                     }
                 }
-                catch (Exception ex)
+                catch { }
+            });
+        }
+
+        private void PostBeaconToServerAsync(SosBeaconItem b)
+        {
+            if (b == null) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
                 {
-                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi tải điểm SOS từ Server: " + ex.Message); }));
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    using (var wc = new WebClient { Encoding = Encoding.UTF8 })
+                    {
+                        wc.Headers[HttpRequestHeader.ContentType] = "application/json";
+                        var payload = new Dictionary<string, object>
+                        {
+                            { "sosCode", b.SosCode },
+                            { "senderName", Environment.MachineName },
+                            { "originLat", b.OriginLat },
+                            { "originLng", b.OriginLng },
+                            { "currentLat", b.CurrentLat },
+                            { "currentLng", b.CurrentLng },
+                            { "status", b.Status ?? "active" }
+                        };
+                        var ser = new JavaScriptSerializer();
+                        wc.UploadString("https://ai-nhan-dien-ptk.onrender.com/api/sos-beacons", "POST", ser.Serialize(payload));
+                    }
                 }
+                catch { }
             });
         }
 
@@ -2008,7 +2223,7 @@ namespace AiOmniSosPc
                 HorizontalAlignment = HorizontalAlignment.Center,
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 6, 0, 6)
+                Margin = new Thickness(0, 5, 0, 5)
             };
             _chatStack.Children.Add(tb);
             _chatScroll.ScrollToEnd();
@@ -2016,19 +2231,16 @@ namespace AiOmniSosPc
 
         private void AddBubble(string sender, string text, bool isMine, bool isSos, string lat, string lng, byte[] imgBytes)
         {
-            string bgHex = isSos ? "#7F1D1D" : (isMine ? "#0369A1" : "#1E293B");
-            string borderHex = isSos ? "#EF4444" : (isMine ? "#38BDF8" : "#334155");
-
             var card = new Border
             {
-                Background = HexBrush(bgHex),
-                BorderBrush = HexBrush(borderHex),
+                Background = HexBrush(isSos ? "#7F1D1D" : (isMine ? "#0369A1" : "#1E293B")),
+                BorderBrush = HexBrush(isSos ? "#EF4444" : (isMine ? "#38BDF8" : "#334155")),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12, 8, 12, 8),
-                Margin = new Thickness(isMine ? 80 : 0, 4, isMine ? 0 : 80, 4),
+                Padding = new Thickness(11, 8, 11, 8),
+                Margin = new Thickness(isMine ? 60 : 0, 4, isMine ? 0 : 60, 4),
                 HorizontalAlignment = isMine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-                MaxWidth = 460
+                MaxWidth = 420
             };
 
             var col = new StackPanel();
@@ -2055,14 +2267,14 @@ namespace AiOmniSosPc
                     var imgCtrl = new Image
                     {
                         Source = bmp,
-                        MaxHeight = 200,
+                        MaxHeight = 180,
                         Stretch = Stretch.Uniform,
                         Margin = new Thickness(0, 4, 0, 6),
                         Cursor = Cursors.Hand
                     };
                     imgCtrl.MouseLeftButtonUp += delegate
                     {
-                        var win = new Window
+                        new Window
                         {
                             Title = "Xem ảnh Bluetooth",
                             Width = 720,
@@ -2071,8 +2283,7 @@ namespace AiOmniSosPc
                             WindowStartupLocation = WindowStartupLocation.CenterOwner,
                             Owner = this,
                             Content = new Image { Source = bmp, Stretch = Stretch.Uniform }
-                        };
-                        win.ShowDialog();
+                        }.ShowDialog();
                     };
                     col.Children.Add(imgCtrl);
                 }
@@ -2083,7 +2294,7 @@ namespace AiOmniSosPc
             {
                 Text = text,
                 Foreground = Brushes.White,
-                FontSize = 13.5,
+                FontSize = 13,
                 TextWrapping = TextWrapping.Wrap
             });
             if (!string.IsNullOrEmpty(lat) && !string.IsNullOrEmpty(lng))
