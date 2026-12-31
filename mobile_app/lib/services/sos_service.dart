@@ -758,6 +758,11 @@ class SosService extends ChangeNotifier {
   }
 
   Future<bool> checkHasNetwork() async {
+    if (kIsWeb) {
+      _hasNetwork = true;
+      notifyListeners();
+      return true;
+    }
     try {
       final ok = await _channel.invokeMethod<bool>('hasNetwork');
       _hasNetwork = ok ?? false;

@@ -1054,7 +1054,21 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                     ),
                   ],
                   const SizedBox(height: 12),
-                  if (!sos.bluetoothEnabled)
+                  if (kIsWeb)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0E1525),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFF1E293B)),
+                      ),
+                      child: const Text(
+                        'Chế độ Web: Đồng bộ Điểm SOS, Kích hoạt SOS, Camera AI, Chọn vùng & Giọng nói hoạt động trực tuyến. Để test Bluetooth Offline với điện thoại tắt Wi-Fi/4G, hãy dùng app PC (AI Omni SOS PC.exe).',
+                        style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.35),
+                      ),
+                    )
+                  else if (!sos.bluetoothEnabled)
                     Container(
                       margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(14),
