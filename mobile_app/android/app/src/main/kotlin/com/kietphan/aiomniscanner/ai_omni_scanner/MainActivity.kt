@@ -122,6 +122,8 @@ class MainActivity : FlutterActivity() {
   private var autoGroupThread: Thread? = null
   private var autoGroupReceiver: BroadcastReceiver? = null
   private var discoveryReceiver: BroadcastReceiver? = null
+  private var scanTimeoutRunnable: Runnable? = null
+  private val pendingSdpVerify = java.util.concurrent.ConcurrentHashMap<String, BluetoothDevice>()
   private var liveMonitorRunning = false
   private var liveMonitorAddress: String = ""
   private var liveMonitorReceiver: BroadcastReceiver? = null
@@ -1034,6 +1036,20 @@ class MainActivity : FlutterActivity() {
   }
 
   @SuppressLint("MissingPermission")
+  private fun isNonSosAccessoryClass(device: BluetoothDevice): Boolean {
+    return try {
+      val major = device.bluetoothClass?.majorDeviceClass ?: return false
+      major == android.bluetooth.BluetoothClass.Device.Major.AUDIO_VIDEO ||
+        major == android.bluetooth.BluetoothClass.Device.Major.WEARABLE ||
+        major == android.bluetooth.BluetoothClass.Device.Major.PERIPHERAL ||
+        major == android.bluetooth.BluetoothClass.Device.Major.IMAGING ||
+        major == android.bluetooth.BluetoothClass.Device.Major.TOY
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  @SuppressLint("MissingPermission")
   private fun emitIfSosAppDevice(device: BluetoothDevice, rssi: Int?) {
     val addr = (device.address ?: "").uppercase()
     if (addr.isEmpty()) return
@@ -1046,6 +1062,7 @@ class MainActivity : FlutterActivity() {
 
     if (isVerified) {
       verifiedSosAddresses[addr] = System.currentTimeMillis()
+      pendingSdpVerify.remove(addr)
       emitSosEvent(
         hashMapOf(
           "event" to "bt_device",
@@ -1059,13 +1076,38 @@ class MainActivity : FlutterActivity() {
       return
     }
 
-    val now = System.currentTimeMillis()
-    val lastSdp = sdpFetchCooldownMs[addr] ?: 0L
-    if (now - lastSdp >= 20_000L) {
-      sdpFetchCooldownMs[addr] = now
+    if (!isNonSosAccessoryClass(device)) {
+      pendingSdpVerify[addr] = device
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun verifyPendingSosDevicesAsync(adapter: BluetoothAdapter) {
+    if (pendingSdpVerify.isEmpty()) return
+    val snapshot = pendingSdpVerify.values.toList()
+    pendingSdpVerify.clear()
+    thread(isDaemon = true, name = "SosSdpVerify") {
       try {
-        device.fetchUuidsWithSdp()
+        if (adapter.isDiscovering) adapter.cancelDiscovery()
       } catch (_: Exception) {}
+      Thread.sleep(250)
+      for (dev in snapshot) {
+        val addr = (dev.address ?: "").uppercase()
+        if (addr.isEmpty()) continue
+        if (verifiedSosAddresses.containsKey(addr) || deviceHasSosServiceUuid(dev)) {
+          emitIfSosAppDevice(dev, null)
+          continue
+        }
+        val now = System.currentTimeMillis()
+        val lastSdp = sdpFetchCooldownMs[addr] ?: 0L
+        if (now - lastSdp >= 15_000L) {
+          sdpFetchCooldownMs[addr] = now
+          try {
+            dev.fetchUuidsWithSdp()
+            Thread.sleep(450)
+          } catch (_: Exception) {}
+        }
+      }
     }
   }
 
@@ -1085,7 +1127,20 @@ class MainActivity : FlutterActivity() {
       return
     }
 
+    stopLiveSignalMonitor()
     stopBluetoothDiscovery()
+    pendingSdpVerify.clear()
+
+    // Emit currently connected peers immediately
+    for (peer in rfcommPeers.values.toList()) {
+      if (peer.socket.isConnected) {
+        try {
+          val dev = adapter.getRemoteDevice(peer.address)
+          emitIfSosAppDevice(dev, null)
+        } catch (_: Exception) {}
+      }
+    }
+
     try {
       for (dev in adapter.bondedDevices.orEmpty()) {
         emitIfSosAppDevice(dev, null)
@@ -1133,7 +1188,10 @@ class MainActivity : FlutterActivity() {
             }
           }
           BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+            scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            scanTimeoutRunnable = null
             emitSosEvent(hashMapOf("event" to "bt_scan_done"))
+            verifyPendingSosDevicesAsync(adapter)
           }
         }
       }
@@ -1154,6 +1212,20 @@ class MainActivity : FlutterActivity() {
       adapter.startDiscovery()
     } catch (_: Exception) {
       false
+    }
+    if (started) {
+      val timeout = Runnable {
+        try {
+          if (adapter.isDiscovering) adapter.cancelDiscovery()
+        } catch (_: Exception) {}
+        emitSosEvent(hashMapOf("event" to "bt_scan_done"))
+        verifyPendingSosDevicesAsync(adapter)
+      }
+      scanTimeoutRunnable = timeout
+      mainHandler.postDelayed(timeout, 5500L)
+    } else {
+      emitSosEvent(hashMapOf("event" to "bt_scan_done"))
+      verifyPendingSosDevicesAsync(adapter)
     }
     result.success(started)
   }
@@ -1284,6 +1356,8 @@ class MainActivity : FlutterActivity() {
 
   @SuppressLint("MissingPermission")
   private fun stopBluetoothDiscovery() {
+    scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    scanTimeoutRunnable = null
     try {
       val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
       if (bm?.adapter?.isDiscovering == true) {

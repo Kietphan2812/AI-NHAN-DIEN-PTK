@@ -1526,19 +1526,30 @@ class SosService extends ChangeNotifier {
     return ok;
   }
 
+  Timer? _scanSafetyTimer;
+
   Future<bool> scanBluetoothDevices() async {
     await requestPermissions();
     _discoveredDevices.clear();
     _scanningDevices = true;
+    _scanSafetyTimer?.cancel();
+    _scanSafetyTimer = Timer(const Duration(seconds: 9), () {
+      if (_scanningDevices) {
+        _scanningDevices = false;
+        notifyListeners();
+      }
+    });
     notifyListeners();
     try {
       final ok = await _channel.invokeMethod<bool>('scanBluetoothDevices');
       if (ok != true) {
+        _scanSafetyTimer?.cancel();
         _scanningDevices = false;
         notifyListeners();
       }
       return ok == true;
     } catch (e) {
+      _scanSafetyTimer?.cancel();
       _scanningDevices = false;
       notifyListeners();
       debugPrint('BT scan error: $e');
@@ -1639,6 +1650,7 @@ class SosService extends ChangeNotifier {
     }
 
     if (kind == 'bt_scan_done') {
+      _scanSafetyTimer?.cancel();
       _scanningDevices = false;
       notifyListeners();
       return;
