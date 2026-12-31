@@ -1355,28 +1355,30 @@ namespace AiOmniSosPc
 
                 int pct = primary.LastRssi.HasValue
                     ? SosDistanceHelper.SignalPercent(primary.LastRssi.Value)
-                    : (primary.LastRttMs <= 40 ? 90 : (primary.LastRttMs <= 120 ? 74 : 52));
+                    : (gpsDist.HasValue ? (gpsDist.Value <= 15 ? 85 : (gpsDist.Value <= 50 ? 60 : 35)) : 0);
                 string distText = primary.LastRssi.HasValue
                     ? ("~" + SosDistanceHelper.EstimateMeters(primary.LastRssi.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m")
                     : (gpsDist.HasValue
                         ? ("~" + gpsDist.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m")
-                        : "< 15 m");
+                        : "-- m");
                 string modeNote = primary.LastRssi.HasValue
-                    ? ("Sóng: " + pct + "% (" + primary.LastRssi.Value + " dBm) • Classic BT")
+                    ? ("Sóng: " + pct + "% (" + primary.LastRssi.Value + " dBm) • Bluetooth (Trực tiếp)")
                     : (gpsDist.HasValue
-                        ? ("Sóng: " + pct + "% • Theo GPS & Classic BT (" + Math.Round(primary.LastRttMs) + " ms)")
-                        : ("Sóng: " + pct + "% • Classic BT trực tiếp (" + Math.Round(primary.LastRttMs) + " ms)"));
+                        ? ("Sóng: " + pct + "% • Theo GPS")
+                        : "Đang chờ RSSI dBm từ điện thoại (Classic BT)...");
 
-                _meterTitleText.Text = "Máy " + primary.Name + " • " + (pct >= 65 ? "Tín hiệu mạnh" : "Tín hiệu trung bình");
+                _meterTitleText.Text = primary.LastRssi.HasValue
+                    ? ("Máy " + primary.Name + " • " + SosDistanceHelper.SignalLabel(primary.LastRssi.Value))
+                    : ("Máy " + primary.Name + " • Đã kết nối");
                 _meterSubText.Text = modeNote;
                 _meterBigDistText.Text = distText;
-                _meterProgressFill.Width = Math.Max(12, pct * 3.6);
-                _meterProgressFill.Background = HexBrush(pct >= 60 ? "#10B981" : "#F59E0B");
+                _meterProgressFill.Width = pct > 0 ? Math.Max(12, pct * 3.6) : 0;
+                _meterProgressFill.Background = HexBrush(pct >= 60 ? "#10B981" : (pct >= 30 ? "#F59E0B" : "#EF4444"));
 
                 _meterPeerPills.Children.Clear();
                 foreach (var rp in rfcommPeers)
                 {
-                    string pDist = "< 15 m";
+                    string pDist = "-- m";
                     if (rp.LastRssi.HasValue) pDist = "~" + SosDistanceHelper.EstimateMeters(rp.LastRssi.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m";
                     else if (_myLat.HasValue && _myLng.HasValue && rp.LastLat.HasValue && rp.LastLng.HasValue)
                         pDist = "~" + SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, rp.LastLat.Value, rp.LastLng.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m";
@@ -2139,9 +2141,29 @@ namespace AiOmniSosPc
                     AddBubble("Điện thoại", raw, false, false, null, null, null);
                     return;
                 }
+                string sender = data.ContainsKey("n") ? Convert.ToString(data["n"]) : "Đồng đội";
+                int? liveRssi = data.ContainsKey("r") && data["r"] != null ? (int?)Convert.ToInt32(data["r"]) : null;
+                double? liveLat = data.ContainsKey("la") ? TryParseDouble(Convert.ToString(data["la"])) : null;
+                double? liveLng = data.ContainsKey("ln") ? TryParseDouble(Convert.ToString(data["ln"])) : null;
+                if (liveRssi.HasValue || (liveLat.HasValue && liveLng.HasValue))
+                {
+                    lock (_sockLock)
+                    {
+                        foreach (var p in _peers)
+                        {
+                            if (string.Equals(p.Name, sender, StringComparison.OrdinalIgnoreCase) || _peers.Count == 1)
+                            {
+                                if (liveRssi.HasValue) p.LastRssi = liveRssi;
+                                if (liveLat.HasValue && liveLng.HasValue) { p.LastLat = liveLat; p.LastLng = liveLng; }
+                                p.LastTrafficMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                            }
+                        }
+                    }
+                    RefreshMeterUi();
+                }
+
                 if (data.ContainsKey("p") && Convert.ToInt32(data["p"]) == 1) return;
 
-                string sender = data.ContainsKey("n") ? Convert.ToString(data["n"]) : "Đồng đội";
                 string tp = data.ContainsKey("tp") ? Convert.ToString(data["tp"]) : "";
 
                 if (tp == "call_req")

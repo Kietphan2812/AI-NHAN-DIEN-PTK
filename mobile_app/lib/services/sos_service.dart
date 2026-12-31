@@ -518,6 +518,25 @@ class SosService extends ChangeNotifier {
   int? _peerLastSeenMs;
   int? get peerLastSeenMs => _peerLastSeenMs;
 
+  int _lastTelemetrySentMs = 0;
+
+  void _maybeSendRssiTelemetry(int rssi) {
+    if (!_bleMeshActive || _connectedDeviceName == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastTelemetrySentMs < 900) return;
+    _lastTelemetrySentMs = now;
+    final pkt = jsonEncode({
+      'n': _config.senderName,
+      'p': 1,
+      'r': rssi,
+      if (_lastLat != null) 'la': double.parse(_lastLat!.toStringAsFixed(5)),
+      if (_lastLng != null) 'ln': double.parse(_lastLng!.toStringAsFixed(5)),
+    });
+    unawaited(
+      _channel.invokeMethod<bool>('sendBluetoothRaw', {'payload': pkt}),
+    );
+  }
+
   bool _liveSignalMonitoring = false;
   bool get liveSignalMonitoring => _liveSignalMonitoring;
 
@@ -1613,6 +1632,7 @@ class SosService extends ChangeNotifier {
       if (_connectedDeviceAddress?.toUpperCase() == address.toUpperCase() &&
           rssi != null) {
         _updatePeerMetrics(sender: dev.name, rssi: rssi, isRssiEstimate: true);
+        _maybeSendRssiTelemetry(rssi);
       }
       notifyListeners();
       return;
@@ -1629,6 +1649,7 @@ class SosService extends ChangeNotifier {
       if (rssi != null) {
         final label = event['name']?.toString() ?? _connectedDeviceName ?? 'Bluetooth';
         _updatePeerMetrics(sender: label, rssi: rssi, isRssiEstimate: true);
+        _maybeSendRssiTelemetry(rssi);
         notifyListeners();
       }
       return;
