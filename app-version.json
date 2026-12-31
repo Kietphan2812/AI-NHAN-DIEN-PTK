@@ -1,8 +1,8 @@
 {
-  "versionCode": 28,
-  "versionName": "1.0.27",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.27/app-release.apk",
-  "releaseNotes": "Sửa dứt điểm lỗi ReceivePort nút Kêu PTK/Kiệt (Stream has already been listened to), giữ đầy đủ tự động kết nối nhóm SOS 4+ máy & nhãn SOS màu đỏ.",
+  "versionCode": 29,
+  "versionName": "1.0.28",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.28/app-release.apk",
+  "releaseNotes": "Chia tên riêng từng máy (không trùng Người dùng A), bắt buộc bật Bluetooth khi vào SOS, tô sáng nổi bật các máy đang mở SOS, tách ô Số mét thực tế nhảy nhanh tức thì và tối ưu nối PC.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
