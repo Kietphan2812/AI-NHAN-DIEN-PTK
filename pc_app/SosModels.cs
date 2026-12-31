@@ -70,5 +70,17 @@ namespace AiOmniSosPc
             if (rssi >= -83) return "Tín hiệu trung bình";
             return "Yếu / Sắp mất sóng";
         }
+
+        public static double HaversineMeters(double lat1, double lng1, double lat2, double lng2)
+        {
+            const double R = 6371000.0;
+            double dLat = (lat2 - lat1) * Math.PI / 180.0;
+            double dLng = (lng2 - lng1) * Math.PI / 180.0;
+            double a = Math.Sin(dLat / 2.0) * Math.Sin(dLat / 2.0) +
+                       Math.Cos(lat1 * Math.PI / 180.0) * Math.Cos(lat2 * Math.PI / 180.0) *
+                       Math.Sin(dLng / 2.0) * Math.Sin(dLng / 2.0);
+            double c = 2.0 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1.0 - a));
+            return Math.Round(R * c, 1);
+        }
     }
 }

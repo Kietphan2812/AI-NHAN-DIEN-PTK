@@ -46,6 +46,11 @@ namespace AiOmniSosPc
             public StreamSocket Socket;
             public DataWriter Writer;
             public DataReader Reader;
+            public double? LastLat;
+            public double? LastLng;
+            public int? LastRssi;
+            public long LastTrafficMs;
+            public double LastRttMs = 15.0;
             public readonly object WriteLock = new object();
         }
 
@@ -1022,8 +1027,18 @@ namespace AiOmniSosPc
                     FontSize = 11.5,
                     Margin = new Thickness(0, 2, 0, 0)
                 });
+                double? effectiveDist = b.DistanceMeters;
+                if (!effectiveDist.HasValue && _myLat.HasValue && _myLng.HasValue)
+                {
+                    double? tLat = b.CurrentLat ?? b.OriginLat;
+                    double? tLng = b.CurrentLng ?? b.OriginLng;
+                    if (tLat.HasValue && tLng.HasValue)
+                    {
+                        effectiveDist = SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, tLat.Value, tLng.Value);
+                    }
+                }
                 string timeDist = "Nhận lúc " + b.UpdatedAt.ToString("HH:mm:ss") +
-                    (b.DistanceMeters.HasValue ? (" • Cách ~" + b.DistanceMeters.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m") : "");
+                    (effectiveDist.HasValue ? (" • Cách ~" + effectiveDist.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m") : "");
                 info.Children.Add(new TextBlock
                 {
                     Text = timeDist,
@@ -1239,6 +1254,8 @@ namespace AiOmniSosPc
 
         // ================= UI REFRESH TIMER (1S CONTINUOUS METER + NETWORK) =================
 
+        private int _pingTick = 0;
+
         private void StartUiRefreshTimer()
         {
             _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -1249,9 +1266,46 @@ namespace AiOmniSosPc
                 _netBadge.BorderBrush = HexBrush(online ? "#10B981" : "#F59E0B");
                 _netBadgeText.Text = online ? "Có mạng" : "Offline";
                 _netBadgeText.Foreground = HexBrush(online ? "#6EE7B7" : "#FCD34D");
+                _pingTick++;
+                if (_pingTick % 2 == 0 && _peerConnected)
+                {
+                    SendRfcommKeepaliveAsync();
+                }
                 RefreshMeterUi();
             };
             _uiTimer.Start();
+        }
+
+        private void SendRfcommKeepaliveAsync()
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<PeerConn> snapshot;
+                lock (_sockLock)
+                {
+                    if (_peers.Count == 0) return;
+                    snapshot = new List<PeerConn>(_peers);
+                }
+                foreach (var p in snapshot)
+                {
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        lock (p.WriteLock)
+                        {
+                            p.Writer.WriteString("{\"n\":\"SOS\",\"p\":1}\n");
+                            AwaitStoreOp(p.Writer.StoreAsync());
+                        }
+                        sw.Stop();
+                        p.LastRttMs = sw.Elapsed.TotalMilliseconds;
+                        p.LastTrafficMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    }
+                    catch
+                    {
+                        RemoveSinglePeer(p, p.Name + " mất kết nối Bluetooth.");
+                    }
+                }
+            });
         }
 
         private void RefreshMeterUi()
@@ -1268,47 +1322,95 @@ namespace AiOmniSosPc
                 }
             }
 
-            if (best == null)
+            if (best != null)
             {
-                _meterTitleText.Text = _peerConnected ? "Đang kết nối nhóm SOS • Đo BLE liên tục" : "Chưa đo được sóng BLE • Đang quét...";
-                _meterSubText.Text = "Sóng: --% (-- dBm) • Bluetooth (Liên tục)";
-                _meterBigDistText.Text = "-- m";
-                _meterProgressFill.Width = 0;
+                int pct = SosDistanceHelper.SignalPercent(best.Rssi);
+                double meters = best.DistanceMeters ?? SosDistanceHelper.EstimateMeters(best.Rssi);
+                _meterTitleText.Text = "Máy " + best.Name + " • " + SosDistanceHelper.SignalLabel(best.Rssi);
+                _meterSubText.Text = "Sóng: " + pct + "% (" + best.Rssi + " dBm) • Bluetooth LE (Liên tục)";
+                _meterBigDistText.Text = "~" + meters.ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                _meterProgressFill.Width = Math.Max(12, pct * 3.6);
+                string color = pct >= 60 ? "#10B981" : (pct >= 30 ? "#F59E0B" : "#EF4444");
+                _meterProgressFill.Background = HexBrush(color);
+
                 _meterPeerPills.Children.Clear();
+                foreach (var p in activePeers)
+                {
+                    double pm = p.DistanceMeters ?? SosDistanceHelper.EstimateMeters(p.Rssi);
+                    AddMeterPill(p.Name + ": ~" + pm.ToString("0.1", CultureInfo.InvariantCulture) + " m");
+                }
                 return;
             }
 
-            int pct = SosDistanceHelper.SignalPercent(best.Rssi);
-            double meters = best.DistanceMeters ?? SosDistanceHelper.EstimateMeters(best.Rssi);
-            _meterTitleText.Text = "Máy " + best.Name + " • " + SosDistanceHelper.SignalLabel(best.Rssi);
-            _meterSubText.Text = "Sóng: " + pct + "% (" + best.Rssi + " dBm) • Bluetooth (Liên tục)";
-            _meterBigDistText.Text = "~" + meters.ToString("0.1", CultureInfo.InvariantCulture) + " m";
-            _meterProgressFill.Width = Math.Max(12, pct * 3.6);
-            string color = pct >= 60 ? "#10B981" : (pct >= 30 ? "#F59E0B" : "#EF4444");
-            _meterProgressFill.Background = HexBrush(color);
-
-            _meterPeerPills.Children.Clear();
-            foreach (var p in activePeers)
+            List<PeerConn> rfcommPeers;
+            lock (_sockLock) { rfcommPeers = new List<PeerConn>(_peers); }
+            if (rfcommPeers.Count > 0)
             {
-                double pm = p.DistanceMeters ?? SosDistanceHelper.EstimateMeters(p.Rssi);
-                var pill = new Border
+                PeerConn primary = rfcommPeers[0];
+                double? gpsDist = null;
+                if (_myLat.HasValue && _myLng.HasValue && primary.LastLat.HasValue && primary.LastLng.HasValue)
                 {
-                    Background = HexBrush("#0F172A"),
-                    BorderBrush = HexBrush("#38BDF8"),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(8, 3, 8, 3),
-                    Margin = new Thickness(0, 4, 6, 0)
-                };
-                pill.Child = new TextBlock
+                    gpsDist = SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, primary.LastLat.Value, primary.LastLng.Value);
+                }
+
+                int pct = primary.LastRssi.HasValue
+                    ? SosDistanceHelper.SignalPercent(primary.LastRssi.Value)
+                    : (primary.LastRttMs <= 40 ? 90 : (primary.LastRttMs <= 120 ? 74 : 52));
+                string distText = primary.LastRssi.HasValue
+                    ? ("~" + SosDistanceHelper.EstimateMeters(primary.LastRssi.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m")
+                    : (gpsDist.HasValue
+                        ? ("~" + gpsDist.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m")
+                        : "< 15 m");
+                string modeNote = primary.LastRssi.HasValue
+                    ? ("Sóng: " + pct + "% (" + primary.LastRssi.Value + " dBm) • Classic BT")
+                    : (gpsDist.HasValue
+                        ? ("Sóng: " + pct + "% • Theo GPS & Classic BT (" + Math.Round(primary.LastRttMs) + " ms)")
+                        : ("Sóng: " + pct + "% • Classic BT trực tiếp (" + Math.Round(primary.LastRttMs) + " ms)"));
+
+                _meterTitleText.Text = "Máy " + primary.Name + " • " + (pct >= 65 ? "Tín hiệu mạnh" : "Tín hiệu trung bình");
+                _meterSubText.Text = modeNote;
+                _meterBigDistText.Text = distText;
+                _meterProgressFill.Width = Math.Max(12, pct * 3.6);
+                _meterProgressFill.Background = HexBrush(pct >= 60 ? "#10B981" : "#F59E0B");
+
+                _meterPeerPills.Children.Clear();
+                foreach (var rp in rfcommPeers)
                 {
-                    Text = p.Name + ": ~" + pm.ToString("0.1", CultureInfo.InvariantCulture) + " m",
-                    Foreground = HexBrush("#BAE6FD"),
-                    FontSize = 11,
-                    FontWeight = FontWeights.Bold
-                };
-                _meterPeerPills.Children.Add(pill);
+                    string pDist = "< 15 m";
+                    if (rp.LastRssi.HasValue) pDist = "~" + SosDistanceHelper.EstimateMeters(rp.LastRssi.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                    else if (_myLat.HasValue && _myLng.HasValue && rp.LastLat.HasValue && rp.LastLng.HasValue)
+                        pDist = "~" + SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, rp.LastLat.Value, rp.LastLng.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                    AddMeterPill(rp.Name + ": " + pDist);
+                }
+                return;
             }
+
+            _meterTitleText.Text = "Chưa kết nối đồng đội • Đang quét Bluetooth...";
+            _meterSubText.Text = "Sóng: --% (-- dBm) • Bluetooth (Liên tục)";
+            _meterBigDistText.Text = "-- m";
+            _meterProgressFill.Width = 0;
+            _meterPeerPills.Children.Clear();
+        }
+
+        private void AddMeterPill(string text)
+        {
+            var pill = new Border
+            {
+                Background = HexBrush("#0F172A"),
+                BorderBrush = HexBrush("#38BDF8"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 3, 8, 3),
+                Margin = new Thickness(0, 4, 6, 0)
+            };
+            pill.Child = new TextBlock
+            {
+                Text = text,
+                Foreground = HexBrush("#BAE6FD"),
+                FontSize = 11,
+                FontWeight = FontWeights.Bold
+            };
+            _meterPeerPills.Children.Add(pill);
         }
 
         // ================= RFCOMM SERVER & STRICT SOS DEVICE FILTERING =================
@@ -2101,6 +2203,26 @@ namespace AiOmniSosPc
                 string msg = data.ContainsKey("m") ? Convert.ToString(data["m"]) : "";
                 string lat = data.ContainsKey("la") ? Convert.ToString(data["la"]) : null;
                 string lng = data.ContainsKey("ln") ? Convert.ToString(data["ln"]) : null;
+                int? pktRssi = data.ContainsKey("r") && data["r"] != null ? (int?)Convert.ToInt32(data["r"]) : null;
+
+                double? pLat = TryParseDouble(lat) ?? TryParseDouble(ox);
+                double? pLng = TryParseDouble(lng) ?? TryParseDouble(oy);
+                lock (_sockLock)
+                {
+                    foreach (var p in _peers)
+                    {
+                        if (string.Equals(p.Name, sender, StringComparison.OrdinalIgnoreCase) || _peers.Count == 1)
+                        {
+                            if (pLat.HasValue && pLng.HasValue)
+                            {
+                                p.LastLat = pLat;
+                                p.LastLng = pLng;
+                            }
+                            if (pktRssi.HasValue) p.LastRssi = pktRssi;
+                            p.LastTrafficMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        }
+                    }
+                }
 
                 if (!string.IsNullOrEmpty(sosCode))
                 {
