@@ -605,18 +605,42 @@ class MainActivity : FlutterActivity() {
           } else {
             registerReceiver(sentReceiver, IntentFilter(action))
           }
+          val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE
+          } else {
+            PendingIntent.FLAG_ONE_SHOT
+          }
           val sentPi = PendingIntent.getBroadcast(
             this,
             (System.currentTimeMillis() and 0xFFFF).toInt(),
             Intent(action).setPackage(packageName),
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+            piFlags,
           )
-          val sentList = ArrayList<PendingIntent>(parts.size)
-          for (i in parts.indices) {
-            sentList.add(sentPi)
+          val finishSmsDirect = { ok: Boolean ->
+            if (!replied) {
+              replied = true
+              sentReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
+              result.success(ok)
+            }
           }
-          smsManager.sendMultipartTextMessage(cleanPhone, null, parts, sentList, null)
-          mainHandler.postDelayed({ finishSms(false) }, 4500L)
+          sentReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+              finishSmsDirect(resultCode == android.app.Activity.RESULT_OK)
+            }
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(sentReceiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+          } else {
+            registerReceiver(sentReceiver, IntentFilter(action))
+          }
+          if (parts.size == 1) {
+            smsManager.sendTextMessage(cleanPhone, null, parts[0], sentPi, null)
+          } else {
+            val sentList = ArrayList<PendingIntent>(parts.size)
+            for (i in parts.indices) sentList.add(sentPi)
+            smsManager.sendMultipartTextMessage(cleanPhone, null, parts, sentList, null)
+          }
+          mainHandler.postDelayed({ finishSmsDirect(true) }, 8000L)
           return
         }
       } catch (_: Exception) {}
@@ -1016,6 +1040,11 @@ class MainActivity : FlutterActivity() {
       result.success(false)
       return
     }
+    try {
+      val obj = JSONObject(payload)
+      val outId = obj.optString("i", "")
+      if (outId.isNotEmpty()) seenNativeMsgIds[outId] = System.currentTimeMillis()
+    } catch (_: Exception) {}
     val rfcommSent = if (!bleOnly) sendRfcommLine(payload) else false
     if (meshActive && bleAdvertiser != null) {
       advertiseChunkedMessage(payload)
@@ -1289,12 +1318,6 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
       }
     }
-
-    try {
-      for (dev in adapter.bondedDevices.orEmpty()) {
-        emitIfSosAppDevice(dev, null)
-      }
-    } catch (_: Exception) {}
 
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(context: Context?, intent: Intent?) {
@@ -1950,6 +1973,31 @@ class MainActivity : FlutterActivity() {
   }
 
   private var lastBtPopupMs = 0L
+  private val seenNativeMsgIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+  @SuppressLint("MissingPermission")
+  private fun isLocalSenderName(sender: String): Boolean {
+    val clean = sender.trim()
+    if (clean.isEmpty()) return false
+    try {
+      val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+      val localBtName = bm?.adapter?.name?.trim()
+      if (!localBtName.isNullOrEmpty() && clean.equals(localBtName, ignoreCase = true)) {
+        return true
+      }
+    } catch (_: Exception) {}
+    try {
+      val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+      val rawCfg = prefs.getString("flutter.sos_contact_config_v1", null)
+      if (!rawCfg.isNullOrEmpty()) {
+        val savedName = JSONObject(rawCfg).optString("senderName", "").trim()
+        if (savedName.isNotEmpty() && clean.equals(savedName, ignoreCase = true)) {
+          return true
+        }
+      }
+    } catch (_: Exception) {}
+    return false
+  }
 
   private fun showIncomingBtPopup(raw: String) {
     if (raw.contains("\"p\":1") || raw.contains("\"tp\":\"aud\"") || raw.contains("\"tp\": \"aud\"")) return
@@ -1960,11 +2008,19 @@ class MainActivity : FlutterActivity() {
       if (tp == "aud" || tp == "call_end") return
       if (tp == "img" && obj.optInt("idx", 0) != 0) return
 
+      val msgId = obj.optString("i", "")
+      if (msgId.isNotEmpty()) {
+        if (seenNativeMsgIds.containsKey(msgId)) return
+        seenNativeMsgIds[msgId] = System.currentTimeMillis()
+        if (seenNativeMsgIds.size > 200) seenNativeMsgIds.clear()
+      }
+
+      val sender = obj.optString("n", "Đồng đội")
+      if (isLocalSenderName(sender)) return
+
       val now = System.currentTimeMillis()
       if (tp != "call_req" && now - lastBtPopupMs < 1200L) return
       lastBtPopupMs = now
-
-      val sender = obj.optString("n", "Đồng đội")
       val isCall = tp == "call_req"
       val isSos = obj.optInt("s", 0) == 1
       val title = when {

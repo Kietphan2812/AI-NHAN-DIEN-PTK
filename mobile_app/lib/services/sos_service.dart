@@ -269,6 +269,7 @@ class BluetoothPeerDevice {
     this.bonded = false,
     this.rssi,
     this.isSosApp = false,
+    this.lastSeenMs = 0,
   });
 
   final String name;
@@ -276,6 +277,7 @@ class BluetoothPeerDevice {
   final bool bonded;
   final int? rssi;
   final bool isSosApp;
+  final int lastSeenMs;
 }
 
 class SosBeacon {
@@ -810,14 +812,14 @@ class SosService extends ChangeNotifier {
 
   String _buildSosText() {
     final base = _config.sosMessage.trim().isEmpty
-        ? 'KHẨN CẤP! Tôi cần cứu hộ ngay.'
+        ? 'KHAN CAP! Toi can cuu ho ngay.'
         : _config.sosMessage.trim();
     if (_lastLat != null && _lastLng != null) {
-      final lat = _lastLat!.toStringAsFixed(6);
-      final lng = _lastLng!.toStringAsFixed(6);
-      return '[SOS - ${_config.senderName}] $base\nToa do GPS: $lat, $lng\nBan do: https://maps.google.com/?q=$lat,$lng';
+      final lat = _lastLat!.toStringAsFixed(5);
+      final lng = _lastLng!.toStringAsFixed(5);
+      return '[SOS - ${_config.senderName}] $base\nGPS: $lat,$lng\nhttps://maps.google.com/?q=$lat,$lng';
     }
-    return '[SOS - ${_config.senderName}] $base\n(Chua lay duoc GPS)';
+    return '[SOS - ${_config.senderName}] $base';
   }
 
   Future<SosTriggerReport> triggerTwoLayerSos({
@@ -1666,6 +1668,20 @@ class SosService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void pruneStaleDiscoveredDevices() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final before = _discoveredDevices.length;
+    _discoveredDevices.removeWhere((d) {
+      final isConn = _connectedGroupAddresses.contains(d.address.toUpperCase()) ||
+          _connectedDeviceAddress?.toUpperCase() == d.address.toUpperCase();
+      if (isConn) return false;
+      return d.lastSeenMs > 0 && (now - d.lastSeenMs) > 18000;
+    });
+    if (_discoveredDevices.length != before) {
+      notifyListeners();
+    }
+  }
+
   void _handleIncomingBleEvent(dynamic event) {
     if (event is! Map) return;
     final kind = event['event']?.toString() ?? '';
@@ -1696,12 +1712,18 @@ class SosService extends ChangeNotifier {
         (d) => d.address.toUpperCase() == upAddr,
       );
       final old = idx >= 0 ? _discoveredDevices[idx] : null;
+      final isConn = _connectedGroupAddresses.contains(upAddr) ||
+          _connectedDeviceAddress?.toUpperCase() == upAddr;
+      if (!isConn && rssi == null && old == null) {
+        return;
+      }
       final dev = BluetoothPeerDevice(
         name: name,
         address: address,
         bonded: bonded || (old?.bonded == true),
         rssi: rssi ?? old?.rssi,
         isSosApp: true,
+        lastSeenMs: DateTime.now().millisecondsSinceEpoch,
       );
       if (idx >= 0) {
         _discoveredDevices[idx] = dev;
