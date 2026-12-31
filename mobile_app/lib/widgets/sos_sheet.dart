@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/sos_service.dart';
 import '../utils/image_utils.dart';
+import 'sos_radar_card.dart';
 import 'sos_satellite_map_page.dart';
 
 class SosVoiceState {
@@ -87,8 +88,10 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
   late final TextEditingController _msgCtrl;
 
   bool _triggering = false;
+  bool _sendingSms = false;
   bool _showContacts = false;
   String? _statusBanner;
+  Timer? _radarScanTimer;
 
   @override
   void initState() {
@@ -102,7 +105,14 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     unawaited(widget.sosService.checkHasNetwork());
     unawaited(widget.sosService.refreshLocation());
     unawaited(widget.sosService.enterSosGroupMode());
+    unawaited(widget.sosService.refreshFloatingOverlayStatus());
     unawaited(widget.sosService.syncBeaconsWithServer(widget.serverUrl));
+    _radarScanTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      final sos = widget.sosService;
+      if (!mounted || !sos.bleMeshActive || !sos.bluetoothEnabled) return;
+      if (sos.scanningDevices || sos.btCallState != BtCallState.idle) return;
+      unawaited(sos.scanBluetoothDevices());
+    });
   }
 
   void _onServiceChanged() {
@@ -111,6 +121,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
 
   @override
   void dispose() {
+    _radarScanTimer?.cancel();
     unawaited(widget.sosService.stopLiveSignalMonitor());
     widget.sosService.removeListener(_onServiceChanged);
     _bleInputCtrl.dispose();
@@ -177,7 +188,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     );
   }
 
-  Future<void> _saveContacts() async {
+  Future<void> _saveContacts({bool closeAfter = true}) async {
     final phones = _phonesCtrl.text
         .split(RegExp(r'[,;\n]+'))
         .map((e) => e.trim())
@@ -203,9 +214,201 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     );
     if (!mounted) return;
     setState(() {
-      _showContacts = false;
+      if (closeAfter) _showContacts = false;
       _statusBanner = 'Đã lưu danh bạ SOS (${phones.length} SĐT, ${emails.length} Gmail).';
     });
+  }
+
+  Future<void> _handleSendSmsToRelatives() async {
+    if (_sendingSms) return;
+    await _saveContacts(closeAfter: false);
+    if (widget.sosService.config.phones.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _showContacts = true;
+        _statusBanner = 'Hãy nhập ít nhất 1 số điện thoại người thân rồi bấm Gửi SMS qua SIM.';
+      });
+      return;
+    }
+    setState(() {
+      _sendingSms = true;
+      _statusBanner = 'Đang lấy tọa độ GPS và gửi tin nhắn SOS qua SIM...';
+    });
+    try {
+      final count = await widget.sosService.sendSosSmsToContacts();
+      if (!mounted) return;
+      setState(() {
+        _statusBanner = count > 0
+            ? 'Đã gửi tin nhắn SOS kèm tọa độ GPS qua SIM tới $count số người thân!'
+            : 'Chưa gửi được SMS — kiểm tra quyền SMS hoặc mở ứng dụng Tin nhắn mặc định.';
+      });
+    } finally {
+      if (mounted) setState(() => _sendingSms = false);
+    }
+  }
+
+  void _showSosMenuSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0E1525),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final sos = widget.sosService;
+          return SafeArea(
+            child: ValueListenableBuilder<SosVoiceState>(
+              valueListenable: widget.voiceState,
+              builder: (_, vs, _) => SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Menu công cụ SOS',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ListTile(
+                      leading: Icon(
+                        Icons.picture_in_picture_alt_rounded,
+                        color: sos.floatingOverlayActive ? const Color(0xFF10B981) : const Color(0xFF38BDF8),
+                      ),
+                      title: const Text(
+                        'Nút nổi SOS • PTK ngoài màn hình',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: const Text(
+                        'Chạy ngầm khi thoát app: nói PTK/Kiệt, quét BT, GPS, Morse',
+                        style: TextStyle(color: Colors.white60, fontSize: 11),
+                      ),
+                      trailing: Switch(
+                        value: sos.floatingOverlayActive,
+                        onChanged: (v) async {
+                          final ok = await sos.toggleFloatingSosOverlay(v);
+                          if (!ok && v && mounted) {
+                            setState(() {
+                              _statusBanner = 'Hãy bật quyền "Hiển thị trên ứng dụng khác" rồi gạt lại nút nổi SOS • PTK.';
+                            });
+                          }
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.campaign_rounded,
+                        color: sos.sirenActive ? const Color(0xFFEF4444) : Colors.white70,
+                      ),
+                      title: const Text('Còi hú khẩn cấp', style: TextStyle(color: Colors.white)),
+                      trailing: Switch(
+                        value: sos.sirenActive,
+                        onChanged: (v) async {
+                          await sos.setSiren(v);
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.flashlight_on_rounded,
+                        color: sos.morseActive ? const Color(0xFFF59E0B) : Colors.white70,
+                      ),
+                      title: const Text('Đèn Morse (...---...) thủ công', style: TextStyle(color: Colors.white)),
+                      trailing: Switch(
+                        value: sos.morseActive,
+                        onChanged: (v) async {
+                          if (v) widget.onBeforeMorseTorch();
+                          await sos.setMorseFlash(v);
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.bluetooth_searching_rounded,
+                        color: sos.bleMeshActive ? const Color(0xFF38BDF8) : Colors.white70,
+                      ),
+                      title: const Text('Bluetooth Mesh Offline', style: TextStyle(color: Colors.white)),
+                      trailing: Switch(
+                        value: sos.bleMeshActive,
+                        onChanged: (v) async {
+                          if (v) {
+                            await sos.startBleMesh();
+                          } else {
+                            await sos.stopBleMesh();
+                          }
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        vs.ptkWakeEnabled ? Icons.hearing_rounded : Icons.hearing_disabled_rounded,
+                        color: vs.ptkWakeEnabled ? const Color(0xFF38BDF8) : Colors.white70,
+                      ),
+                      title: const Text('Kêu PTK / Kiệt bằng giọng nói', style: TextStyle(color: Colors.white)),
+                      trailing: Switch(
+                        value: vs.ptkWakeEnabled,
+                        onChanged: (_) {
+                          widget.onTogglePtkWake();
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.mic_rounded,
+                        color: vs.activeListening ? const Color(0xFF10B981) : Colors.white70,
+                      ),
+                      title: Text(
+                        vs.activeListening ? 'Mic AI (Đang nghe...)' : 'Bật Mic AI ra lệnh',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.onToggleMic();
+                      },
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.contacts_rounded, color: Color(0xFF10B981)),
+                      title: Text(
+                        'Danh bạ người thân & SMS SIM (${sos.config.phones.length} SĐT)',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        setState(() => _showContacts = true);
+                      },
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.my_location_rounded, color: Color(0xFF38BDF8)),
+                      title: Text(
+                        sos.lastLat != null
+                            ? 'GPS: ${sos.lastLat!.toStringAsFixed(5)}, ${sos.lastLng!.toStringAsFixed(5)}'
+                            : 'Cập nhật tọa độ GPS',
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      trailing: const Text('Làm mới', style: TextStyle(color: Color(0xFF38BDF8))),
+                      onTap: () {
+                        unawaited(sos.refreshLocation());
+                        Navigator.of(ctx).pop();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _handleTriggerSos() async {
@@ -272,7 +475,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
         actions: [
           Center(
             child: Container(
-              margin: const EdgeInsets.only(right: 12),
+              margin: const EdgeInsets.only(right: 4),
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
               decoration: BoxDecoration(
                 color: sos.hasNetwork
@@ -281,7 +484,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
-                sos.hasNetwork ? 'Có mạng' : 'Offline • Tắt Cam',
+                sos.hasNetwork ? 'Có mạng' : 'Offline',
                 style: TextStyle(
                   color: sos.hasNetwork
                       ? const Color(0xFF34D399)
@@ -291,6 +494,11 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                 ),
               ),
             ),
+          ),
+          IconButton(
+            onPressed: _showSosMenuSheet,
+            icon: const Icon(Icons.menu_rounded, color: Colors.white),
+            tooltip: 'Menu công cụ SOS',
           ),
         ],
       ),
@@ -304,140 +512,75 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
               ValueListenableBuilder<SosVoiceState>(
                 valueListenable: widget.voiceState,
                 builder: (context, vs, _) {
-                  final isWake = vs.ptkWakeEnabled && vs.wakeListening;
-                  final wakeLabel = vs.ptkWakeEnabled
-                      ? (isWake ? 'PTK / Kiệt: Sẵn sàng' : 'Kêu PTK/Kiệt: Bật')
-                      : 'Kêu PTK/Kiệt: Tắt';
+                  if (!sos.sirenActive &&
+                      !sos.morseActive &&
+                      !vs.ptkWakeEnabled &&
+                      !vs.activeListening &&
+                      vs.question.isEmpty &&
+                      vs.answer.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
                   return Container(
                     margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
                       color: const Color(0xFF131B2E),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: vs.activeListening
-                            ? const Color(0xFF10B981)
-                            : (vs.ptkWakeEnabled
-                                ? const Color(0xFF38BDF8).withValues(alpha: 0.5)
-                                : Colors.white12),
-                      ),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white12),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
                           children: [
-                            Expanded(
-                              child: InkWell(
+                            if (sos.sirenActive)
+                              _SignalChip(
+                                icon: Icons.campaign_rounded,
+                                label: 'Tắt còi hú',
+                                active: true,
+                                activeColor: const Color(0xFFEF4444),
+                                onTap: () => sos.setSiren(false),
+                              ),
+                            if (sos.morseActive)
+                              _SignalChip(
+                                icon: Icons.flashlight_on_rounded,
+                                label: 'Tắt Morse',
+                                active: true,
+                                activeColor: const Color(0xFFF59E0B),
+                                onTap: () => sos.setMorseFlash(false),
+                              ),
+                            if (vs.ptkWakeEnabled)
+                              _SignalChip(
+                                icon: Icons.hearing_rounded,
+                                label: 'PTK/Kiệt: Bật',
+                                active: true,
+                                activeColor: const Color(0xFF38BDF8),
                                 onTap: widget.onTogglePtkWake,
-                                borderRadius: BorderRadius.circular(20),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: vs.ptkWakeEnabled
-                                        ? (isWake
-                                            ? const Color(0xFF0284C7)
-                                            : const Color(0xFF0F766E))
-                                        : const Color(0xFF1E293B),
-                                    borderRadius: BorderRadius.circular(20),
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(
-                                        vs.ptkWakeEnabled
-                                            ? Icons.hearing_rounded
-                                            : Icons.hearing_disabled_rounded,
-                                        color: isWake && vs.audioLevel > 0.04
-                                            ? const Color(0xFF4ADE80)
-                                            : Colors.white,
-                                        size: 16,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Flexible(
-                                        child: Text(
-                                          wakeLabel,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            InkWell(
-                              onTap: widget.onToggleMic,
-                              borderRadius: BorderRadius.circular(20),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: vs.activeListening
-                                      ? const Color(0xFFDC2626)
-                                      : const Color(0xFF10B981),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      vs.activeListening
-                                          ? Icons.stop_rounded
-                                          : Icons.mic_rounded,
-                                      color: Colors.white,
-                                      size: 16,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      vs.activeListening ? 'Đang nghe...' : 'Mic AI',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                            if (vs.activeListening)
+                              _SignalChip(
+                                icon: Icons.mic_rounded,
+                                label: 'Đang nghe Mic...',
+                                active: true,
+                                activeColor: const Color(0xFF10B981),
+                                onTap: widget.onToggleMic,
                               ),
-                            ),
                           ],
                         ),
-                        if (vs.question.isNotEmpty || vs.answer.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            vs.question.isNotEmpty ? 'Bạn: ${vs.question}' : '',
-                            style: const TextStyle(
-                              color: Color(0xFF7DD3FC),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (vs.answer.isNotEmpty)
-                            Text(
-                              vs.answer,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                              ),
-                            ),
-                        ] else if (vs.ptkWakeEnabled) ...[
+                        if (vs.question.isNotEmpty) ...[
                           const SizedBox(height: 6),
-                          const Text(
-                            'Gợi ý lệnh: "PTK bật còi", "Kiệt tắt còi", "bật morse", "quét bluetooth", "nhắn tin ...", "thoát sos"',
-                            style: TextStyle(color: Colors.white54, fontSize: 11),
+                          Text(
+                            'Bạn: ${vs.question}',
+                            style: const TextStyle(color: Color(0xFF7DD3FC), fontSize: 11.5),
                           ),
                         ],
+                        if (vs.answer.isNotEmpty)
+                          Text(
+                            vs.answer,
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                          ),
                       ],
                     ),
                   );
@@ -487,9 +630,38 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                 )
                               : const Icon(Icons.warning_amber_rounded),
                           label: const Text(
-                            'KÍCH HOẠT SOS KHẨN CẤP',
-                            style: TextStyle(fontWeight: FontWeight.w700),
+                            'KÍCH HOẠT SOS',
+                            style: TextStyle(fontWeight: FontWeight.w800),
                           ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton.icon(
+                        onPressed: _sendingSms ? null : _handleSendSmsToRelatives,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF059669),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 14,
+                            horizontal: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: _sendingSms
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.sms_rounded, size: 18),
+                        label: const Text(
+                          'Gửi SIM',
+                          style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
                       if (sos.sirenActive || sos.morseActive || sos.sosActive) ...[
@@ -501,14 +673,14 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(
                               vertical: 14,
-                              horizontal: 12,
+                              horizontal: 10,
                             ),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
                           ),
                           icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                          label: const Text('Tắt / An toàn'),
+                          label: const Text('An toàn'),
                         ),
                       ],
                     ],
@@ -695,82 +867,17 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _SignalChip(
-                        icon: Icons.campaign_rounded,
-                        label: sos.sirenActive ? 'Còi hú: BẬT' : 'Còi hú',
-                        active: sos.sirenActive,
-                        activeColor: const Color(0xFFEF4444),
-                        onTap: () => sos.setSiren(!sos.sirenActive),
-                      ),
-                      _SignalChip(
-                        icon: Icons.flashlight_on_rounded,
-                        label: sos.morseActive
-                            ? 'Morse (...---...): BẬT'
-                            : 'Đèn Morse',
-                        active: sos.morseActive,
-                        activeColor: const Color(0xFFF59E0B),
-                        onTap: () {
-                          if (!sos.morseActive) widget.onBeforeMorseTorch();
-                          unawaited(sos.setMorseFlash(!sos.morseActive));
-                        },
-                      ),
-                      _SignalChip(
-                        icon: Icons.bluetooth_searching_rounded,
-                        label: sos.bleMeshActive
-                            ? 'Bluetooth Mesh: BẬT'
-                            : 'Bluetooth Mesh',
-                        active: sos.bleMeshActive,
-                        activeColor: const Color(0xFF38BDF8),
-                        onTap: () => sos.bleMeshActive
-                            ? sos.stopBleMesh()
-                            : sos.startBleMesh(),
-                      ),
-                      _SignalChip(
-                        icon: Icons.contacts_rounded,
-                        label: 'Danh bạ (${sos.config.phones.length} SĐT / ${sos.config.emails.length} Mail)',
-                        active: _showContacts,
-                        activeColor: const Color(0xFF10B981),
-                        onTap: () =>
-                            setState(() => _showContacts = !_showContacts),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF172030),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.my_location_rounded,
-                          color: Color(0xFF38BDF8),
-                          size: 18,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            sos.lastLat != null && sos.lastLng != null
-                                ? 'GPS: ${sos.lastLat!.toStringAsFixed(5)}, ${sos.lastLng!.toStringAsFixed(5)}'
-                                : 'GPS: Chưa xác định (bấm làm mới)',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => sos.refreshLocation(),
-                          child: const Text('Cập nhật GPS'),
-                        ),
-                      ],
-                    ),
+                  SosRadarCard(
+                    peers: sos.discoveredDevices,
+                    peerDistances: {
+                      for (final m in sos.activePeerMetrics)
+                        if (m.distanceMeters != null) m.label: m.distanceMeters!,
+                    },
+                    connectedGroupNames: sos.connectedGroupNames,
+                    scanning: sos.scanningDevices,
+                    meshActive: sos.bleMeshActive,
+                    onScanNow: () => sos.scanBluetoothDevices(),
+                    onTapPeer: (peer) => sos.connectBluetoothDevice(peer),
                   ),
                   if (sos.pendingQueue.isNotEmpty) ...[
                     const SizedBox(height: 8),
@@ -829,15 +936,26 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text(
-                            'Danh bạ người thân & Cấu hình SOS',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                            ),
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  'Danh bạ người thân & Tin nhắn SIM SOS',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: () => setState(() => _showContacts = false),
+                                icon: const Icon(Icons.close, color: Colors.white54, size: 18),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 8),
-                          _darkField(_nameCtrl, 'Tên của bạn (hiện trên tin SOS)'),
+                          const SizedBox(height: 6),
+                          _darkField(_nameCtrl, 'Tên của bạn (người gửi tin SOS)'),
                           const SizedBox(height: 8),
                           _darkField(
                             _phonesCtrl,
@@ -845,24 +963,59 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                             keyboardType: TextInputType.phone,
                           ),
                           const SizedBox(height: 8),
+                          _darkField(_msgCtrl, 'Nội dung tin nhắn SOS'),
+                          const SizedBox(height: 8),
                           _darkField(
                             _emailsCtrl,
-                            'Gmail người thân nhận tọa độ & ảnh',
+                            'Gmail người thân (tùy chọn)',
                             keyboardType: TextInputType.emailAddress,
                           ),
                           const SizedBox(height: 8),
-                          _darkField(_msgCtrl, 'Nội dung tin nhắn SOS'),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0E131D),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              sos.lastLat != null && sos.lastLng != null
+                                  ? 'Tọa độ GPS tự động kèm theo: ${sos.lastLat!.toStringAsFixed(5)}, ${sos.lastLng!.toStringAsFixed(5)}'
+                                  : 'Tọa độ GPS: Đang lấy (sẽ tự đính kèm khi gửi)',
+                              style: const TextStyle(color: Color(0xFF7DD3FC), fontSize: 11.5),
+                            ),
+                          ),
                           const SizedBox(height: 10),
-                          ElevatedButton(
-                            onPressed: _saveContacts,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF10B981),
-                              foregroundColor: Colors.black,
-                            ),
-                            child: const Text(
-                              'Lưu danh bạ SOS',
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton(
+                                  onPressed: _saveContacts,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF334155),
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  child: const Text(
+                                    'Lưu danh bạ',
+                                    style: TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  onPressed: _sendingSms ? null : _handleSendSmsToRelatives,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF10B981),
+                                    foregroundColor: Colors.black,
+                                  ),
+                                  icon: const Icon(Icons.sms_rounded, size: 16),
+                                  label: const Text(
+                                    'Gửi SMS SIM',
+                                    style: TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),

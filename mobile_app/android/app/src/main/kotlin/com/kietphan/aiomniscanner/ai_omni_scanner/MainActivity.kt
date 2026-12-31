@@ -212,6 +212,46 @@ class MainActivity : FlutterActivity() {
             stopMorseFlash()
             result.success(true)
           }
+          "canDrawOverlays" -> {
+            val can = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+              android.provider.Settings.canDrawOverlays(this)
+            } else true
+            result.success(can)
+          }
+          "requestOverlayPermission" -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !android.provider.Settings.canDrawOverlays(this)) {
+              try {
+                val i = Intent(
+                  android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                  Uri.parse("package:$packageName"),
+                )
+                startActivity(i)
+              } catch (_: Exception) {}
+            }
+            result.success(true)
+          }
+          "isFloatingSosRunning" -> {
+            result.success(SosFloatingOverlayService.isRunning)
+          }
+          "startFloatingSosService" -> {
+            val can = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+              android.provider.Settings.canDrawOverlays(this)
+            } else true
+            if (!can) {
+              result.success(false)
+            } else {
+              val i = Intent(this, SosFloatingOverlayService::class.java)
+              ContextCompat.startForegroundService(this, i)
+              result.success(true)
+            }
+          }
+          "stopFloatingSosService" -> {
+            val i = Intent(this, SosFloatingOverlayService::class.java).apply {
+              action = SosFloatingOverlayService.ACTION_STOP
+            }
+            try { startService(i) } catch (_: Exception) {}
+            result.success(true)
+          }
           "startBluetoothMesh" -> {
             val payload = call.argument<String>("payload") ?: ""
             startBluetoothMesh(payload, result)
@@ -528,9 +568,20 @@ class MainActivity : FlutterActivity() {
     sirenRunning = true
     try {
       val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-      val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 0
-      if (am != null && maxVol > 0) {
-        am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+      if (am != null) {
+        if (!btVoiceCaptureRunning) {
+          try { am.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
+          @Suppress("DEPRECATION")
+          try { am.isSpeakerphoneOn = true } catch (_: Exception) {}
+        }
+        try {
+          val maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+          if (maxMusic > 0) am.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusic, 0)
+        } catch (_: Exception) {}
+        try {
+          val maxAlarm = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+          if (maxAlarm > 0) am.setStreamVolume(AudioManager.STREAM_ALARM, maxAlarm, 0)
+        } catch (_: Exception) {}
       }
     } catch (_: Exception) {}
 
@@ -545,8 +596,8 @@ class MainActivity : FlutterActivity() {
         AudioTrack.Builder()
           .setAudioAttributes(
             AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_ALARM)
-              .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+              .setUsage(AudioAttributes.USAGE_MEDIA)
+              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
               .build()
           )
           .setAudioFormat(
@@ -556,7 +607,7 @@ class MainActivity : FlutterActivity() {
               .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
               .build()
           )
-          .setBufferSizeInBytes(maxOf(minBuf, sampleRate / 2))
+          .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 2))
           .setTransferMode(AudioTrack.MODE_STREAM)
           .build()
       } catch (_: Exception) {
@@ -565,6 +616,7 @@ class MainActivity : FlutterActivity() {
       }
 
       try {
+        try { track.setVolume(1.0f) } catch (_: Exception) {}
         track.play()
         val chunk = ShortArray(1024)
         var phase = 0.0
@@ -579,7 +631,7 @@ class MainActivity : FlutterActivity() {
             phase += step
             if (phase > 2.0 * PI) phase -= 2.0 * PI
           }
-          track.write(chunk, 0, chunk.size)
+          track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
           tick++
         }
       } catch (_: Exception) {

@@ -1,5 +1,4 @@
-﻿import 'dart:async';
-import 'dart:math' as math;
+﻿import 'dart:math' as math;
 import 'dart:typed_data';
 
 export 'offline_wake_word_service_web.dart'
