@@ -94,13 +94,23 @@ namespace AiOmniSosPc
         private Border _mySosCodeCard;
         private TextBlock _mySosCodeText;
         private TextBlock _mySosPointXText;
+        private SosRadarControl _radarControl;
+        private bool _expandBeacons = false;
+        private Button _btnToggleBeacons;
         private StackPanel _beaconListStack;
         private TextBlock _beaconEmptyText;
         private Button _btnSyncBeacons;
         private Button _btnSiren;
         private Button _btnMeshToggle;
+        private Button _btnContactsToggle;
+        private Border _contactsCard;
+        private TextBox _cfgPhonesBox;
+        private TextBox _cfgEmailsBox;
+        private TextBox _cfgMsgBox;
         private TextBlock _gpsText;
         private Button _btnRefreshGps;
+        private Border _incomingAlertBanner;
+        private TextBlock _incomingAlertText;
 
         // UI Controls — Right Bluetooth Offline & Chat Panel
         private Button _btnScan;
@@ -386,7 +396,11 @@ namespace AiOmniSosPc
             _mySosCodeCard.Child = codeCol;
             leftStack.Children.Add(_mySosCodeCard);
 
-            // Saved SOS Beacons Card ("Điểm SOS đã lưu (X gốc & Y mới nhất)")
+            // Unified 4-ring Radar + Compass Control
+            _radarControl = new SosRadarControl();
+            leftStack.Children.Add(_radarControl);
+
+            // Saved SOS Beacons Card ("Điểm SOS đã lưu") — Collapsible 2 slots
             var beaconsCard = new Border
             {
                 Background = HexBrush("#0E1525"),
@@ -399,6 +413,7 @@ namespace AiOmniSosPc
             var beaconsCol = new StackPanel();
             var beaconsHdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
             beaconsHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            beaconsHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             beaconsHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var bTitleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -413,7 +428,7 @@ namespace AiOmniSosPc
             });
             bTitleRow.Children.Add(new TextBlock
             {
-                Text = "Điểm SOS đã lưu (X gốc & Y mới nhất)",
+                Text = "Điểm SOS đã lưu",
                 Foreground = Brushes.White,
                 FontWeight = FontWeights.Bold,
                 FontSize = 13,
@@ -421,10 +436,22 @@ namespace AiOmniSosPc
             });
             beaconsHdr.Children.Add(bTitleRow);
 
+            _btnToggleBeacons = MakeButton("Mở rộng", "#0F172A", "#7DD3FC", 84, 28);
+            _btnToggleBeacons.FontSize = 11;
+            _btnToggleBeacons.Visibility = Visibility.Collapsed;
+            _btnToggleBeacons.Margin = new Thickness(0, 0, 6, 0);
+            _btnToggleBeacons.Click += delegate
+            {
+                _expandBeacons = !_expandBeacons;
+                RefreshBeaconListUi();
+            };
+            Grid.SetColumn(_btnToggleBeacons, 1);
+            beaconsHdr.Children.Add(_btnToggleBeacons);
+
             _btnSyncBeacons = MakeButton("Đồng bộ", "#1E293B", "#CBD5E1", 76, 28);
             _btnSyncBeacons.FontSize = 11.5;
             _btnSyncBeacons.Click += delegate { FetchServerBeaconsAsync(false); };
-            Grid.SetColumn(_btnSyncBeacons, 1);
+            Grid.SetColumn(_btnSyncBeacons, 2);
             beaconsHdr.Children.Add(_btnSyncBeacons);
             beaconsCol.Children.Add(beaconsHdr);
 
@@ -446,19 +473,73 @@ namespace AiOmniSosPc
             beaconsCard.Child = beaconsCol;
             leftStack.Children.Add(beaconsCard);
 
-            // Quick Survival Tools Row ("Còi hú" + "Bluetooth Mesh: BẬT")
+            // Quick Survival Tools Row ("Còi hú" + "Bluetooth Mesh" + "Danh bạ SOS")
             var toolsRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            _btnSiren = MakeButton("Còi hú: TẮT", "#1E293B", "#E2E8F0", 130, 36);
+            _btnSiren = MakeButton("Còi hú: TẮT", "#1E293B", "#E2E8F0", 116, 36);
             _btnSiren.FontWeight = FontWeights.Bold;
-            _btnSiren.Margin = new Thickness(0, 0, 8, 0);
+            _btnSiren.Margin = new Thickness(0, 0, 6, 0);
             _btnSiren.Click += delegate { ToggleSiren(); };
             toolsRow.Children.Add(_btnSiren);
 
-            _btnMeshToggle = MakeButton("Bluetooth Mesh: BẬT", "#0C2D48", "#7DD3FC", 170, 36);
+            _btnMeshToggle = MakeButton("BT Mesh: BẬT", "#0C2D48", "#7DD3FC", 122, 36);
             _btnMeshToggle.FontWeight = FontWeights.Bold;
+            _btnMeshToggle.Margin = new Thickness(0, 0, 6, 0);
             _btnMeshToggle.Click += delegate { ToggleMesh(); };
             toolsRow.Children.Add(_btnMeshToggle);
+
+            _btnContactsToggle = MakeButton("Danh bạ SOS", "#064E3B", "#6EE7B7", 118, 36);
+            _btnContactsToggle.FontWeight = FontWeights.Bold;
+            _btnContactsToggle.Click += delegate
+            {
+                _contactsCard.Visibility = _contactsCard.Visibility == Visibility.Visible
+                    ? Visibility.Collapsed
+                    : Visibility.Visible;
+            };
+            toolsRow.Children.Add(_btnContactsToggle);
             leftStack.Children.Add(toolsRow);
+
+            // Contacts & Gmail SOS Card
+            _contactsCard = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = HexBrush("#131C31"),
+                BorderBrush = HexBrush("#10B981"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var cStack = new StackPanel();
+            cStack.Children.Add(new TextBlock
+            {
+                Text = "Danh bạ người thân & Gửi cảnh báo Gmail SOS",
+                Foreground = Brushes.White,
+                FontWeight = FontWeights.Bold,
+                FontSize = 12.5,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            cStack.Children.Add(new TextBlock { Text = "Gmail người thân (cách nhau dấu phẩy):", Foreground = HexBrush("#94A3B8"), FontSize = 11 });
+            _cfgEmailsBox = new TextBox { Background = HexBrush("#0E1525"), Foreground = Brushes.White, CaretBrush = Brushes.White, Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 3, 0, 6) };
+            cStack.Children.Add(_cfgEmailsBox);
+            cStack.Children.Add(new TextBlock { Text = "SĐT người thân:", Foreground = HexBrush("#94A3B8"), FontSize = 11 });
+            _cfgPhonesBox = new TextBox { Background = HexBrush("#0E1525"), Foreground = Brushes.White, CaretBrush = Brushes.White, Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 3, 0, 6) };
+            cStack.Children.Add(_cfgPhonesBox);
+            cStack.Children.Add(new TextBlock { Text = "Nội dung SOS:", Foreground = HexBrush("#94A3B8"), FontSize = 11 });
+            _cfgMsgBox = new TextBox { Text = "KHẨN CẤP! Cần cứu hộ ngay!", Background = HexBrush("#0E1525"), Foreground = Brushes.White, CaretBrush = Brushes.White, Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 3, 0, 8) };
+            cStack.Children.Add(_cfgMsgBox);
+            var cBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            var btnSaveCfg = MakeButton("Lưu danh bạ", "#334155", "#FFFFFF", 110, 30);
+            btnSaveCfg.Margin = new Thickness(0, 0, 8, 0);
+            btnSaveCfg.Click += delegate { SavePcContactsConfig(); AddSystemMessage("Đã lưu danh bạ SOS trên PC."); };
+            var btnSendGmail = MakeButton("Gửi Gmail SOS ngay", "#059669", "#FFFFFF", 146, 30);
+            btnSendGmail.FontWeight = FontWeights.Bold;
+            btnSendGmail.Click += delegate { SendGmailSosAlertAsync(); };
+            cBtns.Children.Add(btnSaveCfg);
+            cBtns.Children.Add(btnSendGmail);
+            cStack.Children.Add(cBtns);
+            _contactsCard.Child = cStack;
+            leftStack.Children.Add(_contactsCard);
+            LoadPcContactsConfig();
 
             // GPS Card ("GPS: ... | Cập nhật GPS")
             var gpsCard = new Border
@@ -695,7 +776,38 @@ namespace AiOmniSosPc
             var chatWrap = new Grid();
             Grid.SetRow(chatWrap, 4);
             chatWrap.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            chatWrap.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             chatWrap.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            _incomingAlertBanner = new Border
+            {
+                Visibility = Visibility.Collapsed,
+                Background = HexBrush("#0F172A"),
+                BorderBrush = HexBrush("#38BDF8"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            var alertGrid = new Grid();
+            alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            alertGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _incomingAlertText = new TextBlock
+            {
+                Foreground = HexBrush("#7DD3FC"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+            alertGrid.Children.Add(_incomingAlertText);
+            var btnDismissAlert = MakeButton("Đóng", "#1E293B", "#94A3B8", 54, 24);
+            btnDismissAlert.FontSize = 11;
+            btnDismissAlert.Click += delegate { _incomingAlertBanner.Visibility = Visibility.Collapsed; };
+            Grid.SetColumn(btnDismissAlert, 1);
+            alertGrid.Children.Add(btnDismissAlert);
+            _incomingAlertBanner.Child = alertGrid;
+            chatWrap.Children.Add(_incomingAlertBanner);
 
             _callBanner = new Border
             {
@@ -707,6 +819,7 @@ namespace AiOmniSosPc
                 Padding = new Thickness(10, 6, 10, 6),
                 Margin = new Thickness(0, 0, 0, 8)
             };
+            Grid.SetRow(_callBanner, 1);
             var callGrid = new Grid();
             callGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             callGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -741,7 +854,7 @@ namespace AiOmniSosPc
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(10)
             };
-            Grid.SetRow(chatBorder, 1);
+            Grid.SetRow(chatBorder, 2);
             _chatScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             _chatStack = new StackPanel();
             _chatScroll.Content = _chatStack;
@@ -992,7 +1105,18 @@ namespace AiOmniSosPc
             list.Sort((a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt));
             _beaconEmptyText.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            foreach (var b in list)
+            if (list.Count > 2)
+            {
+                _btnToggleBeacons.Visibility = Visibility.Visible;
+                _btnToggleBeacons.Content = _expandBeacons ? "Thu gọn" : ("Mở rộng (" + list.Count + ")");
+            }
+            else
+            {
+                _btnToggleBeacons.Visibility = Visibility.Collapsed;
+            }
+
+            var shownList = _expandBeacons ? list : list.GetRange(0, Math.Min(2, list.Count));
+            foreach (var b in shownList)
             {
                 bool active = b.Status == "active";
                 var card = new Border
@@ -1350,22 +1474,23 @@ namespace AiOmniSosPc
                 double? gpsDist = null;
                 if (_myLat.HasValue && _myLng.HasValue && primary.LastLat.HasValue && primary.LastLng.HasValue)
                 {
-                    gpsDist = SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, primary.LastLat.Value, primary.LastLng.Value);
+                    double d = SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, primary.LastLat.Value, primary.LastLng.Value);
+                    if (d <= 200.0) gpsDist = d;
                 }
 
                 int pct = primary.LastRssi.HasValue
                     ? SosDistanceHelper.SignalPercent(primary.LastRssi.Value)
-                    : (gpsDist.HasValue ? (gpsDist.Value <= 15 ? 85 : (gpsDist.Value <= 50 ? 60 : 35)) : 0);
+                    : (gpsDist.HasValue ? (gpsDist.Value <= 15 ? 85 : (gpsDist.Value <= 50 ? 60 : 35)) : 80);
                 string distText = primary.LastRssi.HasValue
                     ? ("~" + SosDistanceHelper.EstimateMeters(primary.LastRssi.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m")
                     : (gpsDist.HasValue
                         ? ("~" + gpsDist.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m")
-                        : "-- m");
+                        : "Trực tiếp");
                 string modeNote = primary.LastRssi.HasValue
                     ? ("Sóng: " + pct + "% (" + primary.LastRssi.Value + " dBm) • Bluetooth (Trực tiếp)")
                     : (gpsDist.HasValue
                         ? ("Sóng: " + pct + "% • Theo GPS")
-                        : "Đang chờ RSSI dBm từ điện thoại (Classic BT)...");
+                        : "Bluetooth RFCOMM trực tiếp (cập nhật v1.0.35 trên ĐT để hiện dBm)");
 
                 _meterTitleText.Text = primary.LastRssi.HasValue
                     ? ("Máy " + primary.Name + " • " + SosDistanceHelper.SignalLabel(primary.LastRssi.Value))
@@ -1376,14 +1501,29 @@ namespace AiOmniSosPc
                 _meterProgressFill.Background = HexBrush(pct >= 60 ? "#10B981" : (pct >= 30 ? "#F59E0B" : "#EF4444"));
 
                 _meterPeerPills.Children.Clear();
+                var radarTargets = new List<PcRadarTarget>();
                 foreach (var rp in rfcommPeers)
                 {
-                    string pDist = "-- m";
-                    if (rp.LastRssi.HasValue) pDist = "~" + SosDistanceHelper.EstimateMeters(rp.LastRssi.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                    double? rDist = null;
+                    string pDist = "Trực tiếp";
+                    if (rp.LastRssi.HasValue)
+                    {
+                        rDist = SosDistanceHelper.EstimateMeters(rp.LastRssi.Value);
+                        pDist = "~" + rDist.Value.ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                    }
                     else if (_myLat.HasValue && _myLng.HasValue && rp.LastLat.HasValue && rp.LastLng.HasValue)
-                        pDist = "~" + SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, rp.LastLat.Value, rp.LastLng.Value).ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                    {
+                        double gd = SosDistanceHelper.HaversineMeters(_myLat.Value, _myLng.Value, rp.LastLat.Value, rp.LastLng.Value);
+                        if (gd <= 200.0)
+                        {
+                            rDist = gd;
+                            pDist = "~" + gd.ToString("0.1", CultureInfo.InvariantCulture) + " m";
+                        }
+                    }
                     AddMeterPill(rp.Name + ": " + pDist);
+                    radarTargets.Add(new PcRadarTarget { Name = rp.Name, DistanceMeters = rDist, Connected = true, Alpha = 1.0 });
                 }
+                _radarControl.SetTargets(radarTargets);
                 return;
             }
 
@@ -1392,6 +1532,7 @@ namespace AiOmniSosPc
             _meterBigDistText.Text = "-- m";
             _meterProgressFill.Width = 0;
             _meterPeerPills.Children.Clear();
+            _radarControl.SetTargets(new List<PcRadarTarget>());
         }
 
         private void AddMeterPill(string text)
@@ -1834,12 +1975,116 @@ namespace AiOmniSosPc
         {
             _closing = true;
             try { if (_uiTimer != null) _uiTimer.Stop(); } catch { }
+            try { if (_radarControl != null) _radarControl.Stop(); } catch { }
             SosSirenPlayer.Stop();
             StopBleWatcher();
             _voice.Dispose();
             DisconnectPeer(null);
             try { if (_rfcommProvider != null) _rfcommProvider.StopAdvertising(); } catch { }
             try { if (_listener != null) _listener.Dispose(); } catch { }
+        }
+
+        private string GetPcConfigPath()
+        {
+            string dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "AiOmniSosPc"
+            );
+            Directory.CreateDirectory(dir);
+            return System.IO.Path.Combine(dir, "config.json");
+        }
+
+        private void LoadPcContactsConfig()
+        {
+            try
+            {
+                string p = GetPcConfigPath();
+                if (!File.Exists(p)) return;
+                var ser = new JavaScriptSerializer();
+                var d = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(p, Encoding.UTF8));
+                if (d == null) return;
+                if (d.ContainsKey("emails")) _cfgEmailsBox.Text = Convert.ToString(d["emails"]);
+                if (d.ContainsKey("phones")) _cfgPhonesBox.Text = Convert.ToString(d["phones"]);
+                if (d.ContainsKey("msg")) _cfgMsgBox.Text = Convert.ToString(d["msg"]);
+            }
+            catch { }
+        }
+
+        private void SavePcContactsConfig()
+        {
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                var d = new Dictionary<string, object>
+                {
+                    { "emails", (_cfgEmailsBox.Text ?? "").Trim() },
+                    { "phones", (_cfgPhonesBox.Text ?? "").Trim() },
+                    { "msg", (_cfgMsgBox.Text ?? "").Trim() }
+                };
+                File.WriteAllText(GetPcConfigPath(), ser.Serialize(d), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void SendGmailSosAlertAsync()
+        {
+            SavePcContactsConfig();
+            string rawEmails = (_cfgEmailsBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(rawEmails))
+            {
+                AddSystemMessage("Hãy nhập Gmail người thân trước khi bấm Gửi Gmail SOS.");
+                return;
+            }
+            var emails = new List<string>();
+            foreach (var part in rawEmails.Split(',', ';'))
+            {
+                string t = part.Trim();
+                if (!string.IsNullOrEmpty(t)) emails.Add(t);
+            }
+            var phones = new List<string>();
+            foreach (var part in (_cfgPhonesBox.Text ?? "").Split(',', ';'))
+            {
+                string t = part.Trim();
+                if (!string.IsNullOrEmpty(t)) phones.Add(t);
+            }
+            string msg = (_cfgMsgBox.Text ?? "KHẨN CẤP! Cần cứu hộ ngay!").Trim();
+            AddSystemMessage("Đang gửi cảnh báo Gmail SOS kèm tọa độ PC...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    using (var wc = new WebClient { Encoding = Encoding.UTF8 })
+                    {
+                        wc.Headers[HttpRequestHeader.ContentType] = "application/json";
+                        var payload = new Dictionary<string, object>
+                        {
+                            { "senderName", Environment.MachineName },
+                            { "emails", emails },
+                            { "phones", phones },
+                            { "message", msg },
+                            { "lat", _myLat },
+                            { "lng", _myLng }
+                        };
+                        var ser = new JavaScriptSerializer();
+                        wc.UploadString("https://ai-nhan-dien-ptk.onrender.com/api/sos-alert", "POST", ser.Serialize(payload));
+                    }
+                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Đã gửi Gmail SOS tới " + string.Join(", ", emails.ToArray()) + "!"); }));
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { AddSystemMessage("Lỗi gửi Gmail SOS: " + ex.Message); }));
+                }
+            });
+        }
+
+        private void ShowIncomingAlertBanner(string text, bool isSos)
+        {
+            _incomingAlertBanner.Background = HexBrush(isSos ? "#450A0A" : "#0F172A");
+            _incomingAlertBanner.BorderBrush = HexBrush(isSos ? "#EF4444" : "#38BDF8");
+            _incomingAlertText.Foreground = HexBrush(isSos ? "#FCA5A5" : "#7DD3FC");
+            _incomingAlertText.Text = (isSos ? "⚠ SOS: " : "🔔 Tin mới: ") + text;
+            _incomingAlertBanner.Visibility = Visibility.Visible;
         }
 
         // ================= AUDIO / PHOTO / JSON PACKET HANDLING =================
@@ -2271,6 +2516,11 @@ namespace AiOmniSosPc
                     try { if (isSos) SystemSounds.Hand.Play(); else SystemSounds.Asterisk.Play(); } catch { }
                 }
                 if (isSos && string.IsNullOrEmpty(msg)) msg = "TÍN HIỆU SOS KHẨN CẤP!";
+                if (!string.Equals(sender, "SOS", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(sender, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
+                {
+                    ShowIncomingAlertBanner(sender + ": " + msg, isSos);
+                }
                 AddBubble(sender, msg, false, isSos, lat ?? ox, lng ?? oy, null);
             }
             catch
