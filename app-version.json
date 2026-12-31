@@ -1,8 +1,8 @@
 {
-  "versionCode": 31,
-  "versionName": "1.0.30",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.30/app-release.apk",
-  "releaseNotes": "Lọc chuẩn thiết bị Bluetooth app SOS (bỏ tên ảo & thiết bị lạ), tự động cập nhật mã SOS thời gian thực kèm giờ nhận và số mét, và thêm Bản đồ Vệ tinh 3D ngay trong app.",
+  "versionCode": 32,
+  "versionName": "1.0.31",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.31/app-release.apk",
+  "releaseNotes": "Truyền chỉ số sóng thật (dBm) & tọa độ GPS từ điện thoại sang app PC mỗi giây qua Bluetooth RFCOMM để PC đo chính xác phần trăm sóng và số mét thực tế (~X.X m).",
   "forceUpdate": false,
   "features": {
     "natureMode": {
