@@ -42,14 +42,22 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelUuid
 import android.telephony.SmsManager
 import android.util.Base64
+import android.view.View
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -107,6 +115,8 @@ class MainActivity : FlutterActivity() {
   private var rfcommServerSocket: BluetoothServerSocket? = null
   private val rfcommPeers = java.util.concurrent.ConcurrentHashMap<String, RfcommPeer>()
   private val nearbyAutoCandidates = java.util.concurrent.ConcurrentHashMap<String, Long>()
+  private val verifiedSosAddresses = java.util.concurrent.ConcurrentHashMap<String, Long>()
+  private val sdpFetchCooldownMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private val autoConnectCooldownMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   @Volatile private var autoGroupRunning = false
   private var autoGroupThread: Thread? = null
@@ -125,6 +135,11 @@ class MainActivity : FlutterActivity() {
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+
+    flutterEngine.platformViewsController.registry.registerViewFactory(
+      "ai_omni_3d_satellite_map",
+      SosSatelliteMapViewFactory(),
+    )
 
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ai_omni_scanner/system")
       .setMethodCallHandler { call, result ->
@@ -1004,6 +1019,56 @@ class MainActivity : FlutterActivity() {
     }
   }
 
+  private fun isKnownSosStationLabel(name: String?): Boolean {
+    val u = (name ?: "").trim().uppercase()
+    return u == "SOS" || u == "ADMIN-PC" || u == "ADMIN" || u == "MAY TINH PC" || u == "SOS PC"
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun deviceHasSosServiceUuid(device: BluetoothDevice): Boolean {
+    return try {
+      device.uuids?.any { it.uuid == RFCOMM_UUID } == true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun emitIfSosAppDevice(device: BluetoothDevice, rssi: Int?) {
+    val addr = (device.address ?: "").uppercase()
+    if (addr.isEmpty()) return
+    val name = try { device.name?.takeIf { it.isNotBlank() } ?: addr } catch (_: Exception) { addr }
+    val isConnected = rfcommPeers[addr]?.socket?.isConnected == true
+    val isVerified = isConnected ||
+      isKnownSosStationLabel(name) ||
+      verifiedSosAddresses.containsKey(addr) ||
+      deviceHasSosServiceUuid(device)
+
+    if (isVerified) {
+      verifiedSosAddresses[addr] = System.currentTimeMillis()
+      emitSosEvent(
+        hashMapOf(
+          "event" to "bt_device",
+          "name" to name,
+          "address" to device.address,
+          "bonded" to (try { device.bondState == BluetoothDevice.BOND_BONDED } catch (_: Exception) { false }),
+          "isSosApp" to true,
+          if (rssi != null) "rssi" to rssi else "rssi" to null,
+        )
+      )
+      return
+    }
+
+    val now = System.currentTimeMillis()
+    val lastSdp = sdpFetchCooldownMs[addr] ?: 0L
+    if (now - lastSdp >= 20_000L) {
+      sdpFetchCooldownMs[addr] = now
+      try {
+        device.fetchUuidsWithSdp()
+      } catch (_: Exception) {}
+    }
+  }
+
   @SuppressLint("MissingPermission")
   private fun scanBluetoothDevices(result: MethodChannel.Result) {
     val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -1023,14 +1088,7 @@ class MainActivity : FlutterActivity() {
     stopBluetoothDiscovery()
     try {
       for (dev in adapter.bondedDevices.orEmpty()) {
-        emitSosEvent(
-          hashMapOf(
-            "event" to "bt_device",
-            "name" to (dev.name?.takeIf { it.isNotBlank() } ?: dev.address),
-            "address" to dev.address,
-            "bonded" to true,
-          )
-        )
+        emitIfSosAppDevice(dev, null)
       }
     } catch (_: Exception) {}
 
@@ -1046,15 +1104,32 @@ class MainActivity : FlutterActivity() {
             }
             if (device != null) {
               val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
-              emitSosEvent(
-                hashMapOf(
-                  "event" to "bt_device",
-                  "name" to (device.name?.takeIf { it.isNotBlank() } ?: device.address),
-                  "address" to device.address,
-                  "bonded" to (device.bondState == BluetoothDevice.BOND_BONDED),
-                  if (rssi != Short.MIN_VALUE.toInt()) "rssi" to rssi else "rssi" to null,
-                )
+              emitIfSosAppDevice(
+                device,
+                if (rssi != Short.MIN_VALUE.toInt()) rssi else null,
               )
+            }
+          }
+          BluetoothDevice.ACTION_UUID -> {
+            val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+              intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+              @Suppress("DEPRECATION")
+              intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+            }
+            val rawUuids = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+              intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID, ParcelUuid::class.java)
+            } else {
+              @Suppress("DEPRECATION")
+              intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID)
+            }
+            if (device != null && rawUuids != null) {
+              val hasSos = rawUuids.any { (it as? ParcelUuid)?.uuid == RFCOMM_UUID }
+              if (hasSos) {
+                val addr = (device.address ?: "").uppercase()
+                if (addr.isNotEmpty()) verifiedSosAddresses[addr] = System.currentTimeMillis()
+                emitIfSosAppDevice(device, null)
+              }
             }
           }
           BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
@@ -1066,6 +1141,7 @@ class MainActivity : FlutterActivity() {
     discoveryReceiver = receiver
     val filter = IntentFilter().apply {
       addAction(BluetoothDevice.ACTION_FOUND)
+      addAction(BluetoothDevice.ACTION_UUID)
       addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1391,23 +1467,6 @@ class MainActivity : FlutterActivity() {
 
     val now = System.currentTimeMillis()
     lastBlePacketAtMs = now
-    if (peerAddr.isNotEmpty()) {
-      nearbyAutoCandidates[peerAddr.uppercase()] = now
-      val lastDevEmit = bleSeenDevicesMs[peerAddr] ?: 0L
-      if (now - lastDevEmit >= 1200L) {
-        bleSeenDevicesMs[peerAddr] = now
-        emitSosEvent(
-          hashMapOf(
-            "event" to "bt_device",
-            "name" to (peerName ?: "AI Omni SOS"),
-            "address" to peerAddr,
-            "bonded" to false,
-            "rssi" to rssi,
-            "isSosApp" to true,
-          )
-        )
-      }
-    }
     if (now - lastBleRssiEmitMs >= 80L) {
       lastBleRssiEmitMs = now
       emitSosEvent(
@@ -1602,5 +1661,160 @@ class MainActivity : FlutterActivity() {
     stopMorseFlash()
     stopBluetoothMesh()
     super.onDestroy()
+  }
+}
+
+class SosSatelliteMapViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+  override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+    @Suppress("UNCHECKED_CAST")
+    val params = args as? Map<String, Any?> ?: emptyMap()
+    return SosSatelliteMapView(context, params)
+  }
+}
+
+class SosSatelliteMapView(
+  context: Context,
+  params: Map<String, Any?>,
+) : PlatformView {
+  private val webView: WebView = WebView(context)
+
+  init {
+    webView.settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      allowFileAccess = true
+      mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+    }
+    webView.webViewClient = WebViewClient()
+
+    val ox = (params["originLat"] as? Number)?.toDouble() ?: 13.05154
+    val oy = (params["originLng"] as? Number)?.toDouble() ?: 109.26345
+    val cx = (params["currentLat"] as? Number)?.toDouble()
+    val cy = (params["currentLng"] as? Number)?.toDouble()
+    val myLat = (params["myLat"] as? Number)?.toDouble()
+    val myLng = (params["myLng"] as? Number)?.toDouble()
+    val sosCode = (params["sosCode"]?.toString() ?: "SOS").replace("'", "")
+    val senderName = (params["senderName"]?.toString() ?: "Đồng đội").replace("'", "")
+
+    val html = """
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet"/>
+<style>
+  html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#090E17;font-family:sans-serif;overflow:hidden}
+  .ctrl{position:absolute;top:10px;right:10px;z-index:10;display:flex;flex-direction:column;gap:6px}
+  .btn{background:rgba(15,23,42,.9);color:#fff;border:1px solid rgba(56,189,248,.6);border-radius:8px;padding:7px 10px;font-size:12px;font-weight:700}
+  .btn-red{border-color:#EF4444;color:#FCA5A5}
+  #offlineFallback{display:none;position:absolute;inset:0;background:#090E17;color:#e2e8f0;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:24px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="ctrl">
+  <button class="btn btn-red" onclick="flyX()">Về Điểm X</button>
+  <button class="btn" onclick="toggle3D()">3D / 2D</button>
+  <button class="btn" onclick="flyMe()">Vị trí tôi</button>
+</div>
+<div id="offlineFallback">
+  <div style="font-size:18px;font-weight:800;color:#FCA5A5;margin-bottom:8px">Chế độ Offline Radar</div>
+  <div style="font-size:14px;margin-bottom:6px">Mã: $sosCode • $senderName</div>
+  <div style="font-size:13px;color:#7DD3FC">Điểm X gốc: $ox, $oy</div>
+  <div style="font-size:12px;color:#94A3B8;margin-top:8px">Cần có mạng 1 lần để tải ảnh vệ tinh 3D khu vực này.</div>
+</div>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script>
+const ox=$ox, oy=$oy;
+const cx=${cx ?: "null"}, cy=${cy ?: "null"};
+const myLat=${myLat ?: "null"}, myLng=${myLng ?: "null"};
+let is3D = true;
+let map = null;
+function init() {
+  if (typeof maplibregl === 'undefined') {
+    document.getElementById('offlineFallback').style.display = 'flex';
+    return;
+  }
+  map = new maplibregl.Map({
+    container: 'map',
+    center: [oy, ox],
+    zoom: 16.2,
+    pitch: 58,
+    bearing: -15,
+    antialias: true,
+    style: {
+      version: 8,
+      sources: {
+        esriSat: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          maxzoom: 19
+        },
+        esriLabels: {
+          type: 'raster',
+          tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          maxzoom: 19
+        },
+        terrainDem: {
+          type: 'raster-dem',
+          tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{y}/{x}.png'],
+          encoding: 'terrarium',
+          tileSize: 256,
+          maxzoom: 14
+        }
+      },
+      layers: [
+        { id: 'sat', type: 'raster', source: 'esriSat' },
+        { id: 'labels', type: 'raster', source: 'esriLabels' }
+      ],
+      terrain: { source: 'terrainDem', exaggeration: 1.5 }
+    }
+  });
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-left');
+
+  const mkX = new maplibregl.Marker({ color: '#EF4444' })
+    .setLngLat([oy, ox])
+    .setPopup(new maplibregl.Popup().setHTML('<b>$sosCode • Điểm X gốc</b><br/>$senderName'))
+    .addTo(map);
+  mkX.togglePopup();
+
+  if (cx !== null && cy !== null && (Math.abs(cx - ox) > 0.00005 || Math.abs(cy - oy) > 0.00005)) {
+    new maplibregl.Marker({ color: '#F59E0B' })
+      .setLngLat([cy, cx])
+      .setPopup(new maplibregl.Popup().setHTML('<b>Vị trí Y mới nhất</b>'))
+      .addTo(map);
+  }
+  if (myLat !== null && myLng !== null) {
+    new maplibregl.Marker({ color: '#38BDF8' })
+      .setLngLat([myLng, myLat])
+      .setPopup(new maplibregl.Popup().setHTML('<b>Vị trí của bạn</b>'))
+      .addTo(map);
+  }
+}
+function flyX(){ if(map) map.flyTo({ center:[oy, ox], zoom:16.5, pitch: is3D?58:0 }); }
+function flyMe(){ if(map && myLat!==null) map.flyTo({ center:[myLng, myLat], zoom:16.5, pitch: is3D?58:0 }); }
+function toggle3D(){
+  if(!map) return;
+  is3D = !is3D;
+  map.setTerrain(is3D ? { source: 'terrainDem', exaggeration: 1.5 } : null);
+  map.easeTo({ pitch: is3D ? 58 : 0 });
+}
+window.addEventListener('load', init);
+setTimeout(() => { if (!map) document.getElementById('offlineFallback').style.display = 'flex'; }, 4000);
+</script>
+</body>
+</html>
+    """.trimIndent()
+
+    webView.loadDataWithBaseURL("https://ai-omni-map.local/", html, "text/html", "utf-8", null)
+  }
+
+  override fun getView(): View = webView
+
+  override fun dispose() {
+    try { webView.destroy() } catch (_: Exception) {}
   }
 }

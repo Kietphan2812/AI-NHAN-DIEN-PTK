@@ -722,5 +722,18 @@ void main() {
     expect(b.originLng, closeTo(109.26345, 1e-5));
     expect(b.currentLat, closeTo(13.06111, 1e-5));
     expect(b.currentLng, closeTo(109.27111, 1e-5));
+    expect(b.distanceMeters, isNotNull);
+
+    // Non-app Bluetooth accessories (BRAVIA TV, TWS earbuds) must be filtered out!
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_device',
+      'name': 'BRAVIA 2K GB ATV3',
+      'address': '11:22:33:44:55:66',
+      'isSosApp': false,
+    });
+    expect(
+      sos.discoveredDevices.any((d) => d.name.contains('BRAVIA')),
+      isFalse,
+    );
   });
 }

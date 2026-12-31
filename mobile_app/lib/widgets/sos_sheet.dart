@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/sos_service.dart';
 import '../utils/image_utils.dart';
+import 'sos_satellite_map_page.dart';
 
 class SosVoiceState {
   const SosVoiceState({
@@ -595,6 +596,11 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                 b.currentLat != null &&
                                 ((b.originLat! - b.currentLat!).abs() > 0.0001 ||
                                     (b.originLng! - b.currentLng!).abs() > 0.0001);
+                            final dt = DateTime.fromMillisecondsSinceEpoch(b.currentTimestampMs);
+                            final timeTag = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
+                            final distTag = b.distanceMeters != null
+                                ? ' • Cách ${formatDistanceMeters(b.distanceMeters!)}'
+                                : '';
                             return Container(
                               margin: const EdgeInsets.only(top: 6),
                               padding: const EdgeInsets.all(8),
@@ -625,6 +631,14 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                             fontWeight: FontWeight.w800,
                                           ),
                                         ),
+                                        Text(
+                                          'Nhận lúc $timeTag$distTag',
+                                          style: const TextStyle(
+                                            color: Color(0xFF34D399),
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
                                         if (b.originLat != null && b.originLng != null)
                                           Text(
                                             'Điểm X gốc: ${b.originLat!.toStringAsFixed(5)}, ${b.originLng!.toStringAsFixed(5)}',
@@ -646,10 +660,16 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                   ),
                                   if (b.originLat != null && b.originLng != null)
                                     ElevatedButton(
-                                      onPressed: () => sos.openMapForCoords(
-                                        b.originLat!,
-                                        b.originLng!,
-                                      ),
+                                      onPressed: () {
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) => SosSatelliteMapPage(
+                                              sosService: sos,
+                                              beacon: b,
+                                            ),
+                                          ),
+                                        );
+                                      },
                                       style: ElevatedButton.styleFrom(
                                         backgroundColor: const Color(0xFF0284C7),
                                         foregroundColor: Colors.white,
@@ -660,7 +680,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                         minimumSize: const Size(0, 28),
                                       ),
                                       child: const Text(
-                                        'Tìm X',
+                                        'Bản đồ 3D',
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w700,

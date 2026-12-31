@@ -293,6 +293,8 @@ class SosBeacon {
     this.status = 'active',
     this.source = 'local',
     this.syncedToServer = false,
+    this.lastRssi,
+    this.distanceMeters,
   });
 
   final String sosCode;
@@ -308,6 +310,8 @@ class SosBeacon {
   final String status;
   final String source;
   final bool syncedToServer;
+  final int? lastRssi;
+  final double? distanceMeters;
 
   SosBeacon mergeIncoming({
     String? senderName,
@@ -322,6 +326,8 @@ class SosBeacon {
     String? status,
     String? source,
     bool? syncedToServer,
+    int? lastRssi,
+    double? distanceMeters,
   }) {
     // Always preserve locked Point X (originLat / originLng) once recorded!
     return SosBeacon(
@@ -344,6 +350,8 @@ class SosBeacon {
       status: status ?? this.status,
       source: source ?? this.source,
       syncedToServer: syncedToServer ?? this.syncedToServer,
+      lastRssi: lastRssi ?? this.lastRssi,
+      distanceMeters: distanceMeters ?? this.distanceMeters,
     );
   }
 
@@ -361,6 +369,8 @@ class SosBeacon {
         'status': status,
         'source': source,
         'syncedToServer': syncedToServer,
+        if (lastRssi != null) 'lastRssi': lastRssi,
+        if (distanceMeters != null) 'distanceMeters': distanceMeters,
       };
 
   factory SosBeacon.fromJson(Map<String, dynamic> json) {
@@ -379,6 +389,8 @@ class SosBeacon {
       status: (json['status'] ?? 'active').toString(),
       source: (json['source'] ?? 'server').toString(),
       syncedToServer: json['syncedToServer'] == true,
+      lastRssi: (json['lastRssi'] as num?)?.toInt(),
+      distanceMeters: (json['distanceMeters'] as num?)?.toDouble(),
     );
   }
 }
@@ -687,6 +699,8 @@ class SosService extends ChangeNotifier {
         status: incoming.status,
         source: incoming.source,
         syncedToServer: incoming.syncedToServer,
+        lastRssi: incoming.lastRssi,
+        distanceMeters: incoming.distanceMeters,
       );
       _savedBeacons.removeAt(idx);
       _savedBeacons.insert(0, merged);
@@ -1565,22 +1579,23 @@ class SosService extends ChangeNotifier {
       final name = event['name']?.toString() ?? address;
       final bonded = event['bonded'] == true;
       final rssi = (event['rssi'] as num?)?.toInt();
+      final upAddr = address.toUpperCase();
+      final isSosPeer = event['isSosApp'] == true ||
+          isSosStationName(name) ||
+          _connectedGroupAddresses.contains(upAddr);
+      if (!isSosPeer) {
+        return;
+      }
       final idx = _discoveredDevices.indexWhere(
-        (d) => d.address.toUpperCase() == address.toUpperCase(),
+        (d) => d.address.toUpperCase() == upAddr,
       );
       final old = idx >= 0 ? _discoveredDevices[idx] : null;
-      final isSosPeer = event['isSosApp'] == true ||
-          (old?.isSosApp == true) ||
-          isSosStationName(name) ||
-          _connectedGroupAddresses.contains(address.toUpperCase());
       final dev = BluetoothPeerDevice(
-        name: (name == 'AI Omni SOS' && old != null && old.name != 'AI Omni SOS')
-            ? old.name
-            : name,
+        name: name,
         address: address,
         bonded: bonded || (old?.bonded == true),
         rssi: rssi ?? old?.rssi,
-        isSosApp: isSosPeer,
+        isSosApp: true,
       );
       if (idx >= 0) {
         _discoveredDevices[idx] = dev;
@@ -1789,6 +1804,16 @@ class SosService extends ChangeNotifier {
         final code = incomingCode.isNotEmpty
             ? incomingCode
             : 'SOS-${sender.hashCode.abs().toRadixString(36).toUpperCase().padLeft(4, '0')}';
+        double? distM;
+        final tLat = ox ?? lat;
+        final tLng = oy ?? lng;
+        if (_lastLat != null && _lastLng != null && tLat != null && tLng != null) {
+          final g = distanceMetersBetweenGps(_lastLat!, _lastLng!, tLat, tLng);
+          if (g >= 20.0) distM = g;
+        }
+        if (distM == null && rssi != null && kind != 'bt_msg') {
+          distM = estimateDistanceMetersFromRssi(rssi);
+        }
         _upsertBeaconLocal(
           SosBeacon(
             sosCode: code,
@@ -1803,9 +1828,12 @@ class SosService extends ChangeNotifier {
             status: 'active',
             source: 'bluetooth',
             syncedToServer: false,
+            lastRssi: (rssi != null && kind != 'bt_msg') ? rssi : null,
+            distanceMeters: distM,
           ),
         );
         unawaited(_saveBeaconsPrefs());
+        notifyListeners();
       }
 
       _updatePeerMetrics(
