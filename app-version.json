@@ -1,8 +1,8 @@
 {
-  "versionCode": 30,
-  "versionName": "1.0.29",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.29/app-release.apk",
-  "releaseNotes": "Thêm Mã SOS duy nhất (SOS-XXXXXX) & khóa cố định Điểm X gốc (không bị mất khi di chuyển sang Y), tự lưu qua Bluetooth Mesh Offline và đồng bộ danh sách Điểm SOS trên Server Render.",
+  "versionCode": 31,
+  "versionName": "1.0.30",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.30/app-release.apk",
+  "releaseNotes": "Lọc chuẩn thiết bị Bluetooth app SOS (bỏ tên ảo & thiết bị lạ), tự động cập nhật mã SOS thời gian thực kèm giờ nhận và số mét, và thêm Bản đồ Vệ tinh 3D ngay trong app.",
   "forceUpdate": false,
   "features": {
     "natureMode": {
