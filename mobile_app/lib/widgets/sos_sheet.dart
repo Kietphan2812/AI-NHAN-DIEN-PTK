@@ -90,6 +90,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
   bool _triggering = false;
   bool _sendingSms = false;
   bool _showContacts = false;
+  bool _expandBeacons = false;
   String? _statusBanner;
   Timer? _radarScanTimer;
 
@@ -105,6 +106,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     unawaited(widget.sosService.checkHasNetwork());
     unawaited(widget.sosService.refreshLocation());
     unawaited(widget.sosService.enterSosGroupMode());
+    unawaited(widget.sosService.startCompass());
     unawaited(widget.sosService.refreshFloatingOverlayStatus());
     unawaited(widget.sosService.syncBeaconsWithServer(widget.serverUrl));
     _radarScanTimer = Timer.periodic(const Duration(seconds: 12), (_) {
@@ -122,6 +124,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
   @override
   void dispose() {
     _radarScanTimer?.cancel();
+    unawaited(widget.sosService.stopCompass());
     unawaited(widget.sosService.stopLiveSignalMonitor());
     widget.sosService.removeListener(_onServiceChanged);
     _bleInputCtrl.dispose();
@@ -730,7 +733,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                             const SizedBox(width: 6),
                             const Expanded(
                               child: Text(
-                                'Điểm SOS đã lưu (X gốc & Y mới nhất)',
+                                'Điểm SOS đã lưu',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 12.5,
@@ -738,10 +741,33 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                 ),
                               ),
                             ),
+                            if (sos.savedBeacons.length > 2)
+                              TextButton(
+                                onPressed: () =>
+                                    setState(() => _expandBeacons = !_expandBeacons),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                ),
+                                child: Text(
+                                  _expandBeacons
+                                      ? 'Thu gọn'
+                                      : 'Mở rộng (${sos.savedBeacons.length})',
+                                  style: const TextStyle(
+                                    color: Color(0xFF7DD3FC),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
                             TextButton.icon(
                               onPressed: sos.syncingBeacons
                                   ? null
                                   : () => sos.syncBeaconsWithServer(widget.serverUrl),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                              ),
                               icon: sos.syncingBeacons
                                   ? const SizedBox(
                                       width: 12,
@@ -757,12 +783,15 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                           const Padding(
                             padding: EdgeInsets.only(top: 4, bottom: 2),
                             child: Text(
-                              'Chưa có điểm SOS nào. Khi bấm SOS (hoặc nhận qua Bluetooth / Server), điểm X gốc sẽ được khóa vĩnh viễn tại đây.',
+                              'Chưa có điểm SOS nào. Khi bấm SOS (hoặc nhận qua Bluetooth / Server), điểm X gốc sẽ tự hiện lên 2 ô đầu tiên.',
                               style: TextStyle(color: Colors.white54, fontSize: 11),
                             ),
                           )
                         else
-                          ...sos.savedBeacons.take(5).map((b) {
+                          ...(_expandBeacons
+                                  ? sos.savedBeacons
+                                  : sos.savedBeacons.take(2))
+                              .map((b) {
                             final isAct = b.status == 'active';
                             final hasMoved = b.originLat != null &&
                                 b.currentLat != null &&
@@ -879,6 +908,8 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                     onScanNow: () => sos.scanBluetoothDevices(),
                     onTapPeer: (peer) => sos.connectBluetoothDevice(peer),
                   ),
+                  const SizedBox(height: 10),
+                  SosCompassCard(headingDegrees: sos.compassHeading),
                   if (sos.pendingQueue.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Container(
@@ -1827,13 +1858,16 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                                       if ((dM == null || dM < 12) && m.rssi != null) {
                                         dM = estimateDistanceMetersFromRssi(m.rssi!);
                                       }
+                                      final dt = DateTime.fromMillisecondsSinceEpoch(m.timestampMs);
+                                      final timeStr =
+                                          '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
                                       final distTag = dM != null ? ' • ${formatDistanceMeters(dM)}' : '';
                                       final rssiTag = m.rssi != null ? ' (${m.rssi} dBm)' : '';
                                       final relayTag = m.relayHops > 0
                                           ? ' • Chuyển tiếp ${m.relayHops} chặng'
                                           : '';
                                       return Text(
-                                        '${m.sender}$distTag$rssiTag$relayTag',
+                                        '${m.sender} • $timeStr$distTag$rssiTag$relayTag',
                                         style: TextStyle(
                                           color: m.isSos
                                               ? const Color(0xFFFCA5A5)

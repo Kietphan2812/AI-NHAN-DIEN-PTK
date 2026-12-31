@@ -443,6 +443,9 @@ class SosService extends ChangeNotifier {
   bool _floatingOverlayActive = false;
   bool get floatingOverlayActive => _floatingOverlayActive;
 
+  double? _compassHeading;
+  double? get compassHeading => _compassHeading;
+
   bool _bleMeshActive = false;
   bool get bleMeshActive => _bleMeshActive;
 
@@ -977,6 +980,18 @@ class SosService extends ChangeNotifier {
     }
   }
 
+  Future<void> startCompass() async {
+    try {
+      await _channel.invokeMethod<bool>('startCompass');
+    } catch (_) {}
+  }
+
+  Future<void> stopCompass() async {
+    try {
+      await _channel.invokeMethod<bool>('stopCompass');
+    } catch (_) {}
+  }
+
   Future<void> refreshFloatingOverlayStatus() async {
     try {
       final running = await _channel.invokeMethod<bool>('isFloatingSosRunning');
@@ -1118,6 +1133,7 @@ class SosService extends ChangeNotifier {
               if (b.sosCode.isNotEmpty) _upsertBeaconLocal(b);
             }
           }
+          _savedBeacons.sort((a, b) => b.currentTimestampMs.compareTo(a.currentTimestampMs));
           await _saveBeaconsPrefs();
         }
       }
@@ -1653,6 +1669,15 @@ class SosService extends ChangeNotifier {
   void _handleIncomingBleEvent(dynamic event) {
     if (event is! Map) return;
     final kind = event['event']?.toString() ?? '';
+
+    if (kind == 'compass_heading') {
+      final h = (event['heading'] as num?)?.toDouble();
+      if (h != null) {
+        _compassHeading = h;
+        notifyListeners();
+      }
+      return;
+    }
 
     if (kind == 'bt_device') {
       final address = event['address']?.toString() ?? '';

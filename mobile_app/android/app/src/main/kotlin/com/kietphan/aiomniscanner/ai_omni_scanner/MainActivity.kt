@@ -24,6 +24,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.Location
@@ -34,7 +41,12 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.RingtoneManager
+import androidx.core.app.NotificationCompat
+import java.io.File
+import java.io.FileOutputStream
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -295,6 +307,14 @@ class MainActivity : FlutterActivity() {
             stopLiveSignalMonitor()
             result.success(true)
           }
+          "startCompass" -> {
+            startCompass()
+            result.success(true)
+          }
+          "stopCompass" -> {
+            stopCompass()
+            result.success(true)
+          }
           "startBtVoiceCapture" -> {
             val sender = call.argument<String>("sender")?.trim() ?: "Điện thoại"
             result.success(startBtVoiceCapture(sender))
@@ -509,36 +529,99 @@ class MainActivity : FlutterActivity() {
   }
 
   private fun sendDirectSms(phone: String, message: String, result: MethodChannel.Result) {
-    if (phone.isEmpty() || message.isEmpty()) {
+    val cleanPhone = phone.trim()
+    if (cleanPhone.isEmpty() || message.isEmpty()) {
       result.success(false)
       return
     }
+    val airplaneOn = try {
+      android.provider.Settings.Global.getInt(
+        contentResolver,
+        android.provider.Settings.Global.AIRPLANE_MODE_ON,
+        0,
+      ) != 0
+    } catch (_: Exception) {
+      false
+    }
+    if (airplaneOn) {
+      result.success(false)
+      return
+    }
+
+    fun openMessagesAppFallback() {
+      try {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$cleanPhone")).apply {
+          putExtra("sms_body", message)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+        result.success(true)
+      } catch (_: Exception) {
+        result.success(false)
+      }
+    }
+
     if (hasPermission(Manifest.permission.SEND_SMS)) {
       try {
+        val subId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId()
+        } else {
+          -1
+        }
         val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-          getSystemService(SmsManager::class.java)
+          val base = getSystemService(SmsManager::class.java)
+          if (subId > 0) base?.createForSubscriptionId(subId) ?: base else base
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && subId > 0) {
+          @Suppress("DEPRECATION")
+          SmsManager.getSmsManagerForSubscriptionId(subId)
         } else {
           @Suppress("DEPRECATION")
           SmsManager.getDefault()
         }
+
         if (smsManager != null) {
           val parts = smsManager.divideMessage(message)
-          smsManager.sendMultipartTextMessage(phone, null, parts, null, null)
-          result.success(true)
+          val action = "com.kietphan.aiomniscanner.SMS_SENT_${System.currentTimeMillis()}"
+          var replied = false
+          var sentReceiver: BroadcastReceiver? = null
+          val finishSms = { ok: Boolean ->
+            if (!replied) {
+              replied = true
+              sentReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
+              if (ok) {
+                result.success(true)
+              } else {
+                openMessagesAppFallback()
+              }
+            }
+          }
+          sentReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+              finishSms(resultCode == android.app.Activity.RESULT_OK)
+            }
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(sentReceiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+          } else {
+            registerReceiver(sentReceiver, IntentFilter(action))
+          }
+          val sentPi = PendingIntent.getBroadcast(
+            this,
+            (System.currentTimeMillis() and 0xFFFF).toInt(),
+            Intent(action).setPackage(packageName),
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          val sentList = ArrayList<PendingIntent>(parts.size)
+          for (i in parts.indices) {
+            sentList.add(sentPi)
+          }
+          smsManager.sendMultipartTextMessage(cleanPhone, null, parts, sentList, null)
+          mainHandler.postDelayed({ finishSms(false) }, 4500L)
           return
         }
       } catch (_: Exception) {}
     }
-    try {
-      val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone")).apply {
-        putExtra("sms_body", message)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
-      startActivity(intent)
-      result.success(true)
-    } catch (_: Exception) {
-      result.success(false)
-    }
+    openMessagesAppFallback()
   }
 
   @SuppressLint("MissingPermission")
@@ -563,6 +646,53 @@ class MainActivity : FlutterActivity() {
     }
   }
 
+  private var sirenMediaPlayer: MediaPlayer? = null
+
+  private fun buildSirenWavFile(): File {
+    val file = File(cacheDir, "sos_siren_v2.wav")
+    if (file.exists() && file.length() > 1000L) return file
+    val sampleRate = 16000
+    val durationMs = 1200
+    val sampleCount = sampleRate * durationMs / 1000
+    val dataBytes = sampleCount * 2
+    FileOutputStream(file).use { fos ->
+      fun writeIntLe(v: Int) {
+        fos.write(v and 0xFF)
+        fos.write((v shr 8) and 0xFF)
+        fos.write((v shr 16) and 0xFF)
+        fos.write((v shr 24) and 0xFF)
+      }
+      fun writeShortLe(v: Int) {
+        fos.write(v and 0xFF)
+        fos.write((v shr 8) and 0xFF)
+      }
+      fos.write("RIFF".toByteArray())
+      writeIntLe(36 + dataBytes)
+      fos.write("WAVE".toByteArray())
+      fos.write("fmt ".toByteArray())
+      writeIntLe(16)
+      writeShortLe(1)
+      writeShortLe(1)
+      writeIntLe(sampleRate)
+      writeIntLe(sampleRate * 2)
+      writeShortLe(2)
+      writeShortLe(16)
+      fos.write("data".toByteArray())
+      writeIntLe(dataBytes)
+      val buf = ByteArray(dataBytes)
+      for (i in 0 until sampleCount) {
+        val t = i.toDouble() / sampleRate
+        val sweep = 0.5 - 0.5 * kotlin.math.cos(2.0 * PI * t / 1.2)
+        val freq = 750.0 + 820.0 * sweep
+        val s = (sin(2.0 * PI * freq * t) * 30000.0).toInt().toShort()
+        buf[i * 2] = (s.toInt() and 0xFF).toByte()
+        buf[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+      }
+      fos.write(buf)
+    }
+    return file
+  }
+
   private fun startSiren() {
     if (sirenRunning) return
     sirenRunning = true
@@ -585,67 +715,33 @@ class MainActivity : FlutterActivity() {
       }
     } catch (_: Exception) {}
 
-    sirenThread = thread(isDaemon = true, name = "SosSiren") {
-      val sampleRate = 22050
-      val minBuf = AudioTrack.getMinBufferSize(
-        sampleRate,
-        AudioFormat.CHANNEL_OUT_MONO,
-        AudioFormat.ENCODING_PCM_16BIT,
-      )
-      val track = try {
-        AudioTrack.Builder()
-          .setAudioAttributes(
-            AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_MEDIA)
-              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-              .build()
-          )
-          .setAudioFormat(
-            AudioFormat.Builder()
-              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-              .setSampleRate(sampleRate)
-              .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-              .build()
-          )
-          .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 2))
-          .setTransferMode(AudioTrack.MODE_STREAM)
+    try {
+      val wav = buildSirenWavFile()
+      val mp = MediaPlayer()
+      mp.setAudioAttributes(
+        AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_MEDIA)
+          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
           .build()
-      } catch (_: Exception) {
-        sirenRunning = false
-        return@thread
-      }
-
-      try {
-        try { track.setVolume(1.0f) } catch (_: Exception) {}
-        track.play()
-        val chunk = ShortArray(1024)
-        var phase = 0.0
-        var tick = 0
-        while (sirenRunning) {
-          // Two-tone urgent emergency sweep 880 Hz <-> 1720 Hz
-          val phaseCycle = (tick % 30) / 30.0
-          val freq = if (phaseCycle < 0.5) 880.0 + (phaseCycle * 2.0) * 840.0 else 1720.0 - ((phaseCycle - 0.5) * 2.0) * 840.0
-          val step = 2.0 * PI * freq / sampleRate
-          for (i in chunk.indices) {
-            chunk[i] = (sin(phase) * 32000.0).toInt().toShort()
-            phase += step
-            if (phase > 2.0 * PI) phase -= 2.0 * PI
-          }
-          track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
-          tick++
-        }
-      } catch (_: Exception) {
-      } finally {
-        try {
-          track.stop()
-          track.release()
-        } catch (_: Exception) {}
-      }
+      )
+      mp.setDataSource(wav.absolutePath)
+      mp.isLooping = true
+      mp.setVolume(1.0f, 1.0f)
+      mp.prepare()
+      mp.start()
+      sirenMediaPlayer = mp
+    } catch (_: Exception) {
+      sirenRunning = false
     }
   }
 
   private fun stopSiren() {
     sirenRunning = false
+    try {
+      sirenMediaPlayer?.stop()
+      sirenMediaPlayer?.release()
+    } catch (_: Exception) {}
+    sirenMediaPlayer = null
     try { sirenThread?.interrupt() } catch (_: Exception) {}
     sirenThread = null
   }
@@ -1004,6 +1100,7 @@ class MainActivity : FlutterActivity() {
                 }
               } catch (_: Exception) {}
             }
+            showIncomingBtPopup(trimmed)
             emitSosEvent(
               hashMapOf(
                 "event" to "bt_msg",
@@ -1782,7 +1879,151 @@ class MainActivity : FlutterActivity() {
     advertiseCallback = null
   }
 
+  private var sensorManager: SensorManager? = null
+  private var compassListener: SensorEventListener? = null
+  private var lastCompassEmitMs = 0L
+  private var lastCompassDeg = -999.0
+  private val accelReading = FloatArray(3)
+  private val magnetReading = FloatArray(3)
+  private var hasAccel = false
+  private var hasMagnet = false
+
+  private fun startCompass() {
+    if (compassListener != null) return
+    val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+    sensorManager = sm
+    val listener = object : SensorEventListener {
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+      override fun onSensorChanged(event: SensorEvent) {
+        var deg: Double? = null
+        if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+          val rotMat = FloatArray(9)
+          val ori = FloatArray(3)
+          SensorManager.getRotationMatrixFromVector(rotMat, event.values)
+          SensorManager.getOrientation(rotMat, ori)
+          deg = (Math.toDegrees(ori[0].toDouble()) + 360.0) % 360.0
+        } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+          System.arraycopy(event.values, 0, accelReading, 0, 3)
+          hasAccel = true
+        } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
+          System.arraycopy(event.values, 0, magnetReading, 0, 3)
+          hasMagnet = true
+        }
+        if (deg == null && hasAccel && hasMagnet) {
+          val rMat = FloatArray(9)
+          val iMat = FloatArray(9)
+          val ori = FloatArray(3)
+          if (SensorManager.getRotationMatrix(rMat, iMat, accelReading, magnetReading)) {
+            SensorManager.getOrientation(rMat, ori)
+            deg = (Math.toDegrees(ori[0].toDouble()) + 360.0) % 360.0
+          }
+        }
+        if (deg != null) {
+          val now = System.currentTimeMillis()
+          if (now - lastCompassEmitMs >= 100L && kotlin.math.abs(deg - lastCompassDeg) >= 1.2) {
+            lastCompassEmitMs = now
+            lastCompassDeg = deg
+            emitSosEvent(hashMapOf("event" to "compass_heading", "heading" to deg))
+          }
+        }
+      }
+    }
+    compassListener = listener
+    val rotSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    if (rotSensor != null) {
+      sm.registerListener(listener, rotSensor, SensorManager.SENSOR_DELAY_UI)
+    } else {
+      sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+        sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI)
+      }
+      sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
+        sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI)
+      }
+    }
+  }
+
+  private fun stopCompass() {
+    compassListener?.let {
+      try { sensorManager?.unregisterListener(it) } catch (_: Exception) {}
+    }
+    compassListener = null
+  }
+
+  private var lastBtPopupMs = 0L
+
+  private fun showIncomingBtPopup(raw: String) {
+    if (raw.contains("\"p\":1") || raw.contains("\"tp\":\"aud\"") || raw.contains("\"tp\": \"aud\"")) return
+    try {
+      val obj = JSONObject(raw)
+      if (obj.optInt("p", 0) == 1) return
+      val tp = obj.optString("tp", "")
+      if (tp == "aud" || tp == "call_end") return
+      if (tp == "img" && obj.optInt("idx", 0) != 0) return
+
+      val now = System.currentTimeMillis()
+      if (tp != "call_req" && now - lastBtPopupMs < 1200L) return
+      lastBtPopupMs = now
+
+      val sender = obj.optString("n", "Đồng đội")
+      val isCall = tp == "call_req"
+      val isSos = obj.optInt("s", 0) == 1
+      val title = when {
+        isCall -> "Cuộc gọi Bluetooth đến"
+        isSos -> "SOS KHẨN CẤP từ $sender"
+        else -> "Tin nhắn Bluetooth từ $sender"
+      }
+      val body = when {
+        isCall -> "$sender đang gọi thoại Bluetooth cho bạn"
+        tp == "img" -> "$sender đã gửi một hình ảnh qua Bluetooth"
+        else -> obj.optString("m", "").ifBlank { "Tín hiệu SOS mới" }
+      }
+
+      // Play sound immediately
+      try {
+        val uri = RingtoneManager.getDefaultUri(
+          if (isCall) RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION
+        )
+        RingtoneManager.getRingtone(applicationContext, uri)?.play()
+      } catch (_: Exception) {}
+
+      // Show high-priority heads-up floating notification
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      val chId = "ai_omni_bt_heads_up_v1"
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val ch = NotificationChannel(
+          chId,
+          "Tin nhắn & Cuộc gọi Bluetooth SOS",
+          NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+          enableVibration(true)
+        }
+        nm.createNotificationChannel(ch)
+      }
+      val openIntent = Intent(this, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      }
+      val pi = PendingIntent.getActivity(
+        this,
+        331,
+        openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      val notif = NotificationCompat.Builder(this, chId)
+        .setSmallIcon(R.mipmap.ic_launcher)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setPriority(NotificationCompat.PRIORITY_MAX)
+        .setCategory(if (isCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
+        .setDefaults(NotificationCompat.DEFAULT_ALL)
+        .setAutoCancel(true)
+        .setContentIntent(pi)
+        .build()
+      nm.notify(if (isCall) 4102 else 4101, notif)
+    } catch (_: Exception) {}
+  }
+
   override fun onDestroy() {
+    stopCompass()
     stopSiren()
     stopMorseFlash()
     stopBluetoothMesh()

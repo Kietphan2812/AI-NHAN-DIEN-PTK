@@ -318,17 +318,20 @@ class _BluetoothRadarPainter extends CustomPainter {
         Paint()..color = const Color(0xFFEF4444),
       );
 
+      final distLabel = t.distanceMeters != null
+          ? ' (${formatDistanceMeters(t.distanceMeters!)})'
+          : '';
       final tp = TextPainter(
         text: TextSpan(
-          text: t.name,
+          text: '${t.name}$distLabel',
           style: const TextStyle(
             color: Color(0xFFFECACA),
-            fontSize: 10,
+            fontSize: 9.5,
             fontWeight: FontWeight.w700,
           ),
         ),
         textDirection: TextDirection.ltr,
-      )..layout(maxWidth: 74);
+      )..layout(maxWidth: 96);
       final tx = (pt.dx - tp.width / 2).clamp(4.0, size.width - tp.width - 4);
       final ty = (pt.dy + 9).clamp(4.0, size.height - tp.height - 2);
       tp.paint(canvas, Offset(tx, ty));
@@ -337,4 +340,207 @@ class _BluetoothRadarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BluetoothRadarPainter oldDelegate) => true;
+}
+
+/// La bàn phương hướng Đông - Tây - Nam - Bắc chạy liên tục, chi tiết từng độ.
+class SosCompassCard extends StatelessWidget {
+  const SosCompassCard({
+    super.key,
+    required this.headingDegrees,
+  });
+
+  final double? headingDegrees;
+
+  static String directionNameVi(double deg) {
+    final d = (deg % 360 + 360) % 360;
+    if (d >= 337.5 || d < 22.5) return 'Bắc (N)';
+    if (d < 67.5) return 'Đông Bắc (NE)';
+    if (d < 112.5) return 'Đông (E)';
+    if (d < 157.5) return 'Đông Nam (SE)';
+    if (d < 202.5) return 'Nam (S)';
+    if (d < 247.5) return 'Tây Nam (SW)';
+    if (d < 292.5) return 'Tây (W)';
+    return 'Tây Bắc (NW)';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final deg = headingDegrees ?? 0.0;
+    final dirLabel = headingDegrees != null
+        ? directionNameVi(deg)
+        : 'Đang đọc cảm biến...';
+    final degText = headingDegrees != null ? '${deg.round()}°' : '--°';
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E1525),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 122,
+            height: 122,
+            child: CustomPaint(
+              painter: _CompassDialPainter(headingDegrees: deg),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.explore_rounded, color: Color(0xFF38BDF8), size: 17),
+                    SizedBox(width: 6),
+                    Text(
+                      'La bàn sinh tồn',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  degText,
+                  style: const TextStyle(
+                    color: Color(0xFF7DD3FC),
+                    fontSize: 28,
+                    fontWeight: FontWeight.w900,
+                    height: 1.0,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Hướng: $dirLabel',
+                  style: const TextStyle(
+                    color: Color(0xFF34D399),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Bắc (Đỏ) • Đông • Nam • Tây\nCập nhật liên tục theo góc xoay máy',
+                  style: TextStyle(color: Colors.white54, fontSize: 10.5),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompassDialPainter extends CustomPainter {
+  _CompassDialPainter({required this.headingDegrees});
+
+  final double headingDegrees;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = math.min(size.width, size.height) / 2 - 4;
+
+    canvas.drawCircle(c, r, Paint()..color = const Color(0xFF07111E));
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..color = const Color(0xFF334155)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+
+    // Fixed top lubber line
+    canvas.drawLine(
+      Offset(c.dx, c.dy - r - 2),
+      Offset(c.dx, c.dy - r + 10),
+      Paint()
+        ..color = const Color(0xFFEF4444)
+        ..strokeWidth = 2.5,
+    );
+
+    canvas.save();
+    canvas.translate(c.dx, c.dy);
+    canvas.rotate(-headingDegrees * math.pi / 180.0);
+
+    // Degree ticks every 15 degrees
+    for (var a = 0; a < 360; a += 15) {
+      final rad = (a - 90) * math.pi / 180.0;
+      final isMajor = a % 90 == 0;
+      final isMid = a % 45 == 0;
+      final inner = r - (isMajor ? 10 : (isMid ? 7 : 4));
+      canvas.drawLine(
+        Offset(math.cos(rad) * inner, math.sin(rad) * inner),
+        Offset(math.cos(rad) * r, math.sin(rad) * r),
+        Paint()
+          ..color = isMajor ? Colors.white : Colors.white38
+          ..strokeWidth = isMajor ? 2 : 1,
+      );
+    }
+
+    // North (Red) and South (Blue/White) needle
+    final northPath = Path()
+      ..moveTo(0, -r + 18)
+      ..lineTo(-5, 0)
+      ..lineTo(5, 0)
+      ..close();
+    canvas.drawPath(northPath, Paint()..color = const Color(0xFFEF4444));
+
+    final southPath = Path()
+      ..moveTo(0, r - 18)
+      ..lineTo(-5, 0)
+      ..lineTo(5, 0)
+      ..close();
+    canvas.drawPath(southPath, Paint()..color = const Color(0xFF94A3B8));
+
+    const labels = <int, List<dynamic>>{
+      0: ['B', Color(0xFFEF4444), 11.5],
+      45: ['ĐB', Color(0xFF94A3B8), 8.5],
+      90: ['Đ', Color(0xFF7DD3FC), 11.0],
+      135: ['ĐN', Color(0xFF94A3B8), 8.5],
+      180: ['N', Color(0xFFE2E8F0), 11.0],
+      225: ['TN', Color(0xFF94A3B8), 8.5],
+      270: ['T', Color(0xFF7DD3FC), 11.0],
+      315: ['TB', Color(0xFF94A3B8), 8.5],
+    };
+
+    for (final entry in labels.entries) {
+      final rad = (entry.key - 90) * math.pi / 180.0;
+      final lr = r - 18;
+      final tp = TextPainter(
+        text: TextSpan(
+          text: entry.value[0] as String,
+          style: TextStyle(
+            color: entry.value[1] as Color,
+            fontSize: entry.value[2] as double,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(
+        canvas,
+        Offset(
+          math.cos(rad) * lr - tp.width / 2,
+          math.sin(rad) * lr - tp.height / 2,
+        ),
+      );
+    }
+
+    canvas.restore();
+    canvas.drawCircle(c, 4, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CompassDialPainter oldDelegate) =>
+      (oldDelegate.headingDegrees - headingDegrees).abs() >= 0.5;
 }
