@@ -6,7 +6,6 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:google_mlkit_object_detection/google_mlkit_object_detection.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -601,10 +600,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           camDesc,
           ctrl.value.deviceOrientation,
         ) ??
-        InputImageRotation.rotation90deg;
-    final isPortraitRot =
-        rotation == InputImageRotation.rotation90deg ||
-        rotation == InputImageRotation.rotation270deg;
+        90;
+    final isPortraitRot = rotation == 90 || rotation == 270;
     final uprightSize = isPortraitRot
         ? Size(camImage.height.toDouble(), camImage.width.toDouble())
         : Size(camImage.width.toDouble(), camImage.height.toDouble());
@@ -630,7 +627,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
           nv21Bytes: nv21,
           width: camImage.width,
           height: camImage.height,
-          rotation: rotation,
+          rotationDegrees: rotation,
           isFrontCamera: camDesc.lensDirection == CameraLensDirection.front,
         );
         if (localItems != null &&
@@ -679,7 +676,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
 
     try {
       final isStudy = _domain == ScanDomain.study;
-      final rotDeg = rotation.rawValue;
+      final rotDeg = rotation;
       final encoded = await encodeNv21FrameToJpeg(
         Nv21EncodeTask(
           nv21Bytes: nv21Copy,

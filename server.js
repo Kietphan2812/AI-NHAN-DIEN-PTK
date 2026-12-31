@@ -1858,7 +1858,14 @@ ${styleInstruction}`;
 
 function serveStaticFile(reqPath, res) {
   const pathOnly = (reqPath || '/').split('?')[0] || '/';
-  const cleanPath = pathOnly === '/' ? '/index.html' : pathOnly;
+  if (pathOnly === '/app') {
+    res.writeHead(302, { Location: '/app/' });
+    res.end();
+    return;
+  }
+  const cleanPath = pathOnly === '/'
+    ? '/index.html'
+    : (pathOnly === '/app/' ? '/app/index.html' : pathOnly);
   const resolvedPath = path.resolve(PUBLIC_DIR, `.${cleanPath}`);
   if (resolvedPath !== PUBLIC_DIR && !resolvedPath.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });

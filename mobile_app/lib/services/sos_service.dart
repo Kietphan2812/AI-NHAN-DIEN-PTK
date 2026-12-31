@@ -78,7 +78,7 @@ class SosContactConfig {
     this.sosMessage = 'KHẨN CẤP! Tôi đang gặp nguy hiểm và cần cứu hộ ngay.',
     this.autoCallFirst = true,
     this.autoSiren = true,
-    this.autoMorseFlash = true,
+    this.autoMorseFlash = false,
     this.autoBleMesh = true,
   });
 
@@ -439,6 +439,9 @@ class SosService extends ChangeNotifier {
 
   bool _morseActive = false;
   bool get morseActive => _morseActive;
+
+  bool _floatingOverlayActive = false;
+  bool get floatingOverlayActive => _floatingOverlayActive;
 
   bool _bleMeshActive = false;
   bool get bleMeshActive => _bleMeshActive;
@@ -856,10 +859,7 @@ class SosService extends ChangeNotifier {
     if (_config.autoSiren) {
       await setSiren(true);
     }
-    if (_config.autoMorseFlash) {
-      onBeforeMorseTorch?.call();
-      await setMorseFlash(true);
-    }
+    // Đèn Morse chỉ bật thủ công theo yêu cầu người dùng, không tự bật khi bấm kích hoạt SOS.
     if (_config.autoBleMesh) {
       await startBleMesh(isSosBeacon: true);
     }
@@ -975,6 +975,57 @@ class SosService extends ChangeNotifier {
       debugPrint('SOS post alert error: $e');
       return false;
     }
+  }
+
+  Future<void> refreshFloatingOverlayStatus() async {
+    try {
+      final running = await _channel.invokeMethod<bool>('isFloatingSosRunning');
+      _floatingOverlayActive = running == true;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<bool> toggleFloatingSosOverlay(bool enable) async {
+    try {
+      if (!enable) {
+        await _channel.invokeMethod<bool>('stopFloatingSosService');
+        _floatingOverlayActive = false;
+        notifyListeners();
+        return true;
+      }
+      await requestPermissions();
+      final can = await _channel.invokeMethod<bool>('canDrawOverlays') == true;
+      if (!can) {
+        await _channel.invokeMethod<bool>('requestOverlayPermission');
+        return false;
+      }
+      final ok = await _channel.invokeMethod<bool>('startFloatingSosService') == true;
+      _floatingOverlayActive = ok;
+      notifyListeners();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<int> sendSosSmsToContacts() async {
+    if (_config.phones.isEmpty) return 0;
+    await requestPermissions();
+    if (_lastLat == null || _lastLng == null) {
+      await refreshLocation();
+    }
+    final smsBody = _buildSosText();
+    var sent = 0;
+    for (final phone in _config.phones) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('sendDirectSms', {
+          'phone': phone,
+          'message': smsBody,
+        });
+        if (ok == true) sent++;
+      } catch (_) {}
+    }
+    return sent;
   }
 
   Future<int> flushPendingQueue(String serverUrl) async {
