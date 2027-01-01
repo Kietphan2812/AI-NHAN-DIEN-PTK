@@ -1,0 +1,76 @@
+name: Build Windows Desktop (.exe)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'mobile_app/lib/**'
+      - 'mobile_app/windows/**'
+      - 'mobile_app/pubspec.*'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.4'
+          channel: 'stable'
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: mobile_app
+        run: flutter pub get
+
+      - name: Run Flutter tests
+        working-directory: mobile_app
+        run: flutter test --no-pub
+
+      - name: Build Windows Release (.exe)
+        working-directory: mobile_app
+        run: flutter build windows --release --no-pub
+
+      - name: Package portable Windows zip
+        shell: pwsh
+        run: |
+          $relDir = if (Test-Path "mobile_app\build\windows\x64\runner\Release") {
+            "mobile_app\build\windows\x64\runner\Release"
+          } else {
+            "mobile_app\build\windows\runner\Release"
+          }
+          Write-Host "Packaging from $relDir"
+          Get-ChildItem $relDir | Select-Object Name, Length
+          New-Item -ItemType Directory -Force -Path "dist_win" | Out-Null
+          Compress-Archive -Path "$relDir\*" -DestinationPath "dist_win\AI-Omni-Scanner-Windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Omni-Scanner-Windows-x64
+          path: dist_win/AI-Omni-Scanner-Windows-x64.zip
+
+      - name: Publish Windows Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-desktop
+          name: AI Omni Scanner (Windows Desktop .exe)
+          make_latest: 'false'
+          body: |
+            ## AI Omni Scanner — Windows Desktop (.exe)
+            Bản ứng dụng Windows độc lập chạy trực tiếp code Dart Flutter + Bluetooth Classic RFCOMM / WinMM Thoại / Còi hú tích hợp sẵn (không cần mở trình duyệt hay app phụ).
+
+            ### Cách dùng
+            1. Tải file `AI-Omni-Scanner-Windows-x64.zip` bên dưới và **giải nén toàn bộ vào 1 thư mục** (không chạy trực tiếp bên trong file `.zip`).
+            2. Chạy file `ai_omni_scanner.exe`.
+            3. Tắt Wi-Fi trên PC hay điện thoại vẫn dùng được Radar, quét thiết bị SOS, đo số mét, nhắn tin và gọi thoại Bluetooth bình thường.
+          files: dist_win/AI-Omni-Scanner-Windows-x64.zip

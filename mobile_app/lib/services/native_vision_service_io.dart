@@ -178,6 +178,8 @@ class NativeVisionService {
 
   Future<void> dispose() async {
     _closed = true;
-    await _detector.close();
+    try {
+      await _detector.close();
+    } catch (_) {}
   }
 }

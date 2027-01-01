@@ -148,10 +148,37 @@ class _SosSatelliteMapPageState extends State<SosSatelliteMapPage> {
                     creationParams: params,
                     creationParamsCodec: const StandardMessageCodec(),
                   )
-                : const Center(
-                    child: Text(
-                      'Bản đồ Vệ tinh 3D chỉ hỗ trợ trên Android.',
-                      style: TextStyle(color: Colors.white70),
+                : Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.satellite_alt_rounded,
+                            color: Color(0xFF38BDF8),
+                            size: 48,
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Trên PC Windows, bấm nút dưới đây để mở bản đồ vệ tinh tại vị trí SOS bằng trình duyệt.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.white70, fontSize: 13.5),
+                          ),
+                          if ((ox != null && oy != null) || (cx != null && cy != null)) ...[
+                            const SizedBox(height: 14),
+                            FilledButton.icon(
+                              onPressed: () {
+                                final lat = ox ?? cx!;
+                                final lng = oy ?? cy!;
+                                unawaited(widget.sosService.openMapForCoords(lat, lng));
+                              },
+                              icon: const Icon(Icons.map_rounded),
+                              label: const Text('Mở Bản đồ Vệ tinh ngoài'),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
           ),

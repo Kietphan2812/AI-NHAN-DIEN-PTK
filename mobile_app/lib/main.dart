@@ -30,16 +30,20 @@ class AiOmniScannerApp extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFF02050C),
       ),
       builder: (context, child) {
-        if (!kIsWeb || child == null) return child ?? const SizedBox.shrink();
+        final isFramedDesktop =
+            kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
+        if (!isFramedDesktop || child == null) {
+          return child ?? const SizedBox.shrink();
+        }
         return LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth <= 520) return child;
+            if (constraints.maxWidth <= 560) return child;
             return Container(
               color: const Color(0xFF050914),
               alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Container(
-                width: 430,
+                width: 460,
                 height: constraints.maxHeight - 24 > 860
                     ? 860
                     : constraints.maxHeight - 24,

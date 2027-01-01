@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -225,6 +226,7 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
   }
 
   Future<void> _checkAppUpdate({required bool silent}) async {
+    if (silent && defaultTargetPlatform == TargetPlatform.windows) return;
     try {
       final check = await _updateService.checkForUpdate(_settings.serverUrl);
       if (!mounted) return;
@@ -380,6 +382,15 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       await _startCamera(_cameras[_cameraIdx]);
     } catch (e) {
       if (!mounted) return;
+      if (e is MissingPluginException &&
+          defaultTargetPlatform == TargetPlatform.windows) {
+        setState(() {
+          _cameraInitializing = false;
+          _cameraError =
+              'Chế độ PC: Chọn "Ảnh" để quét hoặc bấm nút "SOS" ở góc trên để mở Radar & Bluetooth.';
+        });
+        return;
+      }
       setState(() {
         _cameraInitializing = false;
         _cameraError = 'Không mở được camera: $e';
