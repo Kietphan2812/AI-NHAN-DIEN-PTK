@@ -88,15 +88,15 @@ class _SosRadarCardState extends State<SosRadarCard>
         (n) => n.toLowerCase() == p.name.toLowerCase(),
       );
       final ageMs = p.lastSeenMs > 0 ? (now - p.lastSeenMs) : 0;
-      if (!isConn && p.lastSeenMs > 0 && ageMs > 18000) continue;
+      if (!isConn && p.lastSeenMs > 0 && ageMs > 30000) continue;
 
       final dist = p.rssi != null
           ? estimateDistanceMetersFromRssi(p.rssi!)
           : widget.peerDistances[p.name];
 
       double alpha = 1.0;
-      if (!isConn && ageMs > 8000) {
-        alpha = (1.0 - (ageMs - 8000) / 10000.0).clamp(0.18, 1.0);
+      if (!isConn && ageMs > 16000) {
+        alpha = (1.0 - (ageMs - 16000) / 14000.0).clamp(0.18, 1.0);
       } else if (dist != null && dist > 35) {
         alpha = (1.0 - (dist - 35) / 60.0).clamp(0.30, 1.0);
       }
@@ -383,17 +383,16 @@ class _UnifiedRadarCompassPainter extends CustomPainter {
     }
     canvas.restore();
 
-    // Inner Radar background & static grid
+    // Inner Radar background & static grid (solid dark emerald avoids Windows shader glare)
     canvas.drawCircle(
       center,
       radarR,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            const Color(0xFF064E3B).withValues(alpha: 0.32),
-            const Color(0xFF07131E),
-          ],
-        ).createShader(Rect.fromCircle(center: center, radius: radarR)),
+      Paint()..color = const Color(0xFF071722),
+    );
+    canvas.drawCircle(
+      center,
+      radarR * 0.55,
+      Paint()..color = const Color(0xFF092324),
     );
     final gridPaint = Paint()
       ..color = const Color(0xFF10B981).withValues(alpha: 0.22)

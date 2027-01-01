@@ -1,8 +1,8 @@
 {
-  "versionCode": 36,
-  "versionName": "1.0.35",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.35/app-release.apk",
-  "releaseNotes": "Gửi SMS SIM tự động 1 chạm không nhảy app Tin nhắn, bỏ thiết bị Bluetooth ảo khi tắt máy, Radar 4 vòng tỏa từ tâm gộp chung La bàn Đông-Tây-Nam-Bắc và sửa thông báo nổi chỉ hiện phía máy nhận.",
+  "versionCode": 37,
+  "versionName": "1.0.36",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.36/app-release.apk",
+  "releaseNotes": "Ưu tiên số mét theo sóng Bluetooth thay cho GPS IP PC, hết chập chờn danh sách Bluetooth trên cả điện thoại và PC, chỉ hiện máy đang mở trang SOS + bật Bluetooth và sửa màu Radar trên Windows.",
   "forceUpdate": false,
   "features": {
     "natureMode": {

@@ -128,15 +128,18 @@ class MainActivity : FlutterActivity() {
   private val rfcommPeers = java.util.concurrent.ConcurrentHashMap<String, RfcommPeer>()
   private val nearbyAutoCandidates = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private val verifiedSosAddresses = java.util.concurrent.ConcurrentHashMap<String, Long>()
+  private val lastScanRssi = java.util.concurrent.ConcurrentHashMap<String, Int>()
   private val sdpFetchCooldownMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   private val autoConnectCooldownMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
   @Volatile private var autoGroupRunning = false
   private var autoGroupThread: Thread? = null
   private var autoGroupReceiver: BroadcastReceiver? = null
   private var discoveryReceiver: BroadcastReceiver? = null
+  private var btStateReceiver: BroadcastReceiver? = null
   private var scanTimeoutRunnable: Runnable? = null
   private val pendingSdpVerify = java.util.concurrent.ConcurrentHashMap<String, BluetoothDevice>()
   private var liveMonitorRunning = false
+  private var resumeMonitorAfterScan = false
   private var liveMonitorAddress: String = ""
   private var liveMonitorReceiver: BroadcastReceiver? = null
   private var liveMonitorPending: Runnable? = null
@@ -186,6 +189,8 @@ class MainActivity : FlutterActivity() {
           sosEventSink = null
         }
       })
+
+    registerBtStateReceiver()
 
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.kietphan.aiomniscanner/sos")
       .setMethodCallHandler { call, result ->
@@ -1231,15 +1236,18 @@ class MainActivity : FlutterActivity() {
   private fun emitIfSosAppDevice(device: BluetoothDevice, rssi: Int?) {
     val addr = (device.address ?: "").uppercase()
     if (addr.isEmpty()) return
+    if (rssi != null) {
+      lastScanRssi[addr] = rssi
+    }
+    val effectiveRssi = rssi ?: lastScanRssi[addr]
     val name = try { device.name?.takeIf { it.isNotBlank() } ?: addr } catch (_: Exception) { addr }
     val isConnected = rfcommPeers[addr]?.socket?.isConnected == true
-    val isVerified = isConnected ||
-      isKnownSosStationLabel(name) ||
-      verifiedSosAddresses.containsKey(addr) ||
-      deviceHasSosServiceUuid(device)
+    val now = System.currentTimeMillis()
+    val verifiedAt = verifiedSosAddresses[addr]
+    val isRecentlyVerified = verifiedAt != null && (now - verifiedAt <= 28_000L)
 
-    if (isVerified) {
-      verifiedSosAddresses[addr] = System.currentTimeMillis()
+    if (isConnected || isRecentlyVerified) {
+      if (isConnected) verifiedSosAddresses[addr] = now
       pendingSdpVerify.remove(addr)
       emitSosEvent(
         hashMapOf(
@@ -1248,9 +1256,13 @@ class MainActivity : FlutterActivity() {
           "address" to device.address,
           "bonded" to (try { device.bondState == BluetoothDevice.BOND_BONDED } catch (_: Exception) { false }),
           "isSosApp" to true,
-          if (rssi != null) "rssi" to rssi else "rssi" to null,
+          if (effectiveRssi != null) "rssi" to effectiveRssi else "rssi" to null,
         )
       )
+      // Gently re-verify SDP if older than 12s so peers that exited SOS app disappear cleanly.
+      if (!isConnected && (verifiedAt == null || now - verifiedAt > 12_000L) && !isNonSosAccessoryClass(device)) {
+        pendingSdpVerify[addr] = device
+      }
       return
     }
 
@@ -1261,30 +1273,40 @@ class MainActivity : FlutterActivity() {
 
   @SuppressLint("MissingPermission")
   private fun verifyPendingSosDevicesAsync(adapter: BluetoothAdapter) {
-    if (pendingSdpVerify.isEmpty()) return
+    if (pendingSdpVerify.isEmpty()) {
+      if (resumeMonitorAfterScan && meshActive && discoveryReceiver == null) {
+        resumeMonitorAfterScan = false
+        mainHandler.post { startLiveSignalMonitor(liveMonitorAddress) }
+      }
+      return
+    }
     val snapshot = pendingSdpVerify.values.toList()
     pendingSdpVerify.clear()
     thread(isDaemon = true, name = "SosSdpVerify") {
       try {
         if (adapter.isDiscovering) adapter.cancelDiscovery()
       } catch (_: Exception) {}
-      Thread.sleep(250)
+      Thread.sleep(200)
       for (dev in snapshot) {
         val addr = (dev.address ?: "").uppercase()
         if (addr.isEmpty()) continue
-        if (verifiedSosAddresses.containsKey(addr) || deviceHasSosServiceUuid(dev)) {
+        if (rfcommPeers[addr]?.socket?.isConnected == true) {
           emitIfSosAppDevice(dev, null)
           continue
         }
         val now = System.currentTimeMillis()
         val lastSdp = sdpFetchCooldownMs[addr] ?: 0L
-        if (now - lastSdp >= 15_000L) {
+        if (now - lastSdp >= 9_000L) {
           sdpFetchCooldownMs[addr] = now
           try {
             dev.fetchUuidsWithSdp()
-            Thread.sleep(450)
+            Thread.sleep(420)
           } catch (_: Exception) {}
         }
+      }
+      if (resumeMonitorAfterScan && meshActive && discoveryReceiver == null) {
+        resumeMonitorAfterScan = false
+        mainHandler.post { startLiveSignalMonitor(liveMonitorAddress) }
       }
     }
   }
@@ -1305,6 +1327,7 @@ class MainActivity : FlutterActivity() {
       return
     }
 
+    resumeMonitorAfterScan = liveMonitorRunning || resumeMonitorAfterScan
     stopLiveSignalMonitor()
     stopBluetoothDiscovery()
     pendingSdpVerify.clear()
@@ -1351,11 +1374,20 @@ class MainActivity : FlutterActivity() {
               intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID)
             }
             if (device != null && rawUuids != null) {
+              val addr = (device.address ?: "").uppercase()
               val hasSos = rawUuids.any { (it as? ParcelUuid)?.uuid == RFCOMM_UUID }
               if (hasSos) {
-                val addr = (device.address ?: "").uppercase()
                 if (addr.isNotEmpty()) verifiedSosAddresses[addr] = System.currentTimeMillis()
                 emitIfSosAppDevice(device, null)
+              } else if (addr.isNotEmpty() && rfcommPeers[addr]?.socket?.isConnected != true) {
+                if (verifiedSosAddresses.remove(addr) != null) {
+                  emitSosEvent(
+                    hashMapOf(
+                      "event" to "bt_device_lost",
+                      "address" to device.address,
+                    )
+                  )
+                }
               }
             }
           }
@@ -2078,7 +2110,40 @@ class MainActivity : FlutterActivity() {
     } catch (_: Exception) {}
   }
 
+  private fun registerBtStateReceiver() {
+    if (btStateReceiver != null) return
+    val rec = object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+        val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+        if (state == BluetoothAdapter.STATE_ON) {
+          emitSosEvent(hashMapOf("event" to "bt_state", "enabled" to true))
+        } else if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+          verifiedSosAddresses.clear()
+          lastScanRssi.clear()
+          stopBluetoothMesh()
+          emitSosEvent(hashMapOf("event" to "bt_state", "enabled" to false))
+        }
+      }
+    }
+    btStateReceiver = rec
+    try {
+      val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(rec, filter, Context.RECEIVER_EXPORTED)
+      } else {
+        registerReceiver(rec, filter)
+      }
+    } catch (_: Exception) {
+      btStateReceiver = null
+    }
+  }
+
   override fun onDestroy() {
+    btStateReceiver?.let {
+      try { unregisterReceiver(it) } catch (_: Exception) {}
+    }
+    btStateReceiver = null
     stopCompass()
     stopSiren()
     stopMorseFlash()

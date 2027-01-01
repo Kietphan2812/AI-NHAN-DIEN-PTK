@@ -309,6 +309,9 @@ class SosWindowsController {
           return nullptr;
         });
     events_channel_->SetStreamHandler(std::move(handler));
+
+    last_radio_ready_ = IsBluetoothRadioReady();
+    bt_watch_thread_ = std::thread([this]() { BluetoothWatcherLoop(); });
   }
 
   ~SosWindowsController() {
@@ -332,6 +335,9 @@ class SosWindowsController {
     StopBtVoiceCapture();
     StopBtAudioPlayer();
     StopBluetoothMesh();
+    if (bt_watch_thread_.joinable()) {
+      bt_watch_thread_.join();
+    }
     if (scan_thread_.joinable()) {
       scan_thread_.join();
     }
@@ -475,11 +481,13 @@ class SosWindowsController {
       return;
     }
     if (m == "startBluetoothMesh") {
+      wanted_mesh_ = true;
       bool ok = StartBluetoothMesh();
       result->Success(flutter::EncodableValue(ok));
       return;
     }
     if (m == "stopBluetoothMesh") {
+      wanted_mesh_ = false;
       StopBluetoothMesh();
       result->Success(flutter::EncodableValue(true));
       return;
@@ -684,7 +692,7 @@ class SosWindowsController {
         flutter::EncodableMap map;
         map[flutter::EncodableValue("lat")] = flutter::EncodableValue(lat);
         map[flutter::EncodableValue("lng")] = flutter::EncodableValue(lng);
-        map[flutter::EncodableValue("accuracy")] = flutter::EncodableValue(800.0);
+        map[flutter::EncodableValue("accuracy")] = flutter::EncodableValue(5000.0);
         map[flutter::EncodableValue("timestamp")] = flutter::EncodableValue(NowMillis());
         res->Success(flutter::EncodableValue(std::move(map)));
       });
@@ -833,6 +841,35 @@ class SosWindowsController {
     return found;
   }
 
+  void BluetoothWatcherLoop() {
+    while (!shutting_down_.load()) {
+      for (int i = 0; i < 15 && !shutting_down_.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+      if (shutting_down_.load()) break;
+
+      bool ready = IsBluetoothRadioReady();
+      bool prev = last_radio_ready_.exchange(ready);
+      if (ready != prev) {
+        flutter::EncodableMap ev;
+        ev[flutter::EncodableValue("event")] = flutter::EncodableValue("bt_state");
+        ev[flutter::EncodableValue("enabled")] = flutter::EncodableValue(ready);
+        EmitEvent(std::move(ev));
+
+        if (!ready) {
+          StopBluetoothMesh();
+          std::lock_guard<std::mutex> lock(cache_mu_);
+          miss_counts_.clear();
+          known_ports_.clear();
+        } else if (wanted_mesh_.load()) {
+          if (StartBluetoothMesh()) {
+            TriggerScanAsync(auto_group_.load());
+          }
+        }
+      }
+    }
+  }
+
   void TriggerScanAsync(bool auto_connect) {
     if (scanning_.exchange(true)) return;
     if (scan_thread_.joinable()) {
@@ -840,19 +877,36 @@ class SosWindowsController {
     }
     scan_thread_ = std::thread([this, auto_connect]() {
       EnsureWsa();
-      std::map<std::string, bool> emitted;
+      if (!IsBluetoothRadioReady()) {
+        flutter::EncodableMap done;
+        done[flutter::EncodableValue("event")] = flutter::EncodableValue("bt_scan_done");
+        EmitEvent(std::move(done));
+        scanning_ = false;
+        return;
+      }
+
+      struct Candidate {
+        BTH_ADDR bt_addr = 0;
+        std::string addr;
+        std::string name;
+        bool bonded = false;
+      };
+      std::map<std::string, Candidate> candidates;
+      std::map<std::string, bool> seen_sos_this_scan;
 
       // Re-emit currently connected peers right away so UI stays synced.
       {
         std::lock_guard<std::mutex> lock(peers_mu_);
         for (const auto& p : peers_) {
           if (!p->alive.load()) continue;
-          emitted[p->address] = true;
+          seen_sos_this_scan[p->address] = true;
           int r = p->last_rssi.load();
           EmitBtDevice(p->name, p->address, true, r < 0 ? r : 0);
         }
       }
 
+      // Collect all candidates first, then close inquiry handle BEFORE SDP queries
+      // so Windows Bluetooth stack does not drop SDP while inquiry is active.
       for (int pass = 0; pass < 2 && !shutting_down_.load(); ++pass) {
         bool inquiry = (pass == 1);
         BLUETOOTH_DEVICE_SEARCH_PARAMS sp = {};
@@ -877,31 +931,75 @@ class SosWindowsController {
             continue;
           }
           std::string addr = FormatBthAddr(info.Address.ullLong);
-          if (emitted.count(addr)) continue;
+          if (seen_sos_this_scan.count(addr) || candidates.count(addr)) continue;
 
-          std::string dev_name = info.szName[0] != L'\0'
+          Candidate c;
+          c.bt_addr = info.Address.ullLong;
+          c.addr = addr;
+          c.name = info.szName[0] != L'\0'
               ? WideToUtf8(std::wstring(info.szName))
               : addr;
-
-          ULONG port = 0;
-          if (!QuerySosRfcommPort(info.Address.ullLong, &port)) {
-            continue;
-          }
-
-          {
-            std::lock_guard<std::mutex> lock(cache_mu_);
-            known_ports_[addr] = port;
-            known_names_[addr] = dev_name;
-          }
-          emitted[addr] = true;
-          EmitBtDevice(dev_name, addr, info.fRemembered == TRUE, 0);
-
-          if (auto_connect && !IsAddressConnected(addr)) {
-            ConnectByBthAddr(info.Address.ullLong, port, addr, dev_name);
-          }
+          c.bonded = (info.fRemembered == TRUE);
+          candidates[addr] = std::move(c);
         } while (::BluetoothFindNextDevice(hFind, &info));
 
         ::BluetoothFindDeviceClose(hFind);
+      }
+
+      if (!candidates.empty() && !shutting_down_.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+
+      for (const auto& kv : candidates) {
+        if (shutting_down_.load()) break;
+        const Candidate& c = kv.second;
+        ULONG port = 0;
+        bool has_sos = QuerySosRfcommPort(c.bt_addr, &port);
+        if (!has_sos && !shutting_down_.load()) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(120));
+          has_sos = QuerySosRfcommPort(c.bt_addr, &port);
+        }
+        if (!has_sos) continue;
+
+        {
+          std::lock_guard<std::mutex> lock(cache_mu_);
+          known_ports_[c.addr] = port;
+          known_names_[c.addr] = c.name;
+          miss_counts_[c.addr] = 0;
+        }
+        seen_sos_this_scan[c.addr] = true;
+        EmitBtDevice(c.name, c.addr, c.bonded, 0);
+
+        if (auto_connect && !IsAddressConnected(c.addr)) {
+          ConnectByBthAddr(c.bt_addr, port, c.addr, c.name);
+        }
+      }
+
+      // 2-miss hysteresis: remove only when genuinely out of range / SOS app closed twice in a row.
+      std::vector<std::string> lost_addrs;
+      {
+        std::lock_guard<std::mutex> lock(cache_mu_);
+        for (auto it = miss_counts_.begin(); it != miss_counts_.end();) {
+          if (seen_sos_this_scan.count(it->first) || IsAddressConnected(it->first)) {
+            it->second = 0;
+            ++it;
+          } else {
+            it->second += 1;
+            if (it->second >= 2) {
+              lost_addrs.push_back(it->first);
+              known_ports_.erase(it->first);
+              it = miss_counts_.erase(it);
+            } else {
+              ++it;
+            }
+          }
+        }
+      }
+      for (const auto& lost : lost_addrs) {
+        flutter::EncodableMap lev;
+        lev[flutter::EncodableValue("event")] = flutter::EncodableValue("bt_device_lost");
+        lev[flutter::EncodableValue("address")] = flutter::EncodableValue(lost);
+        EmitEvent(std::move(lev));
       }
 
       flutter::EncodableMap done;
@@ -1381,15 +1479,19 @@ class SosWindowsController {
   std::thread loc_thread_;
 
   std::atomic<bool> mesh_active_{false};
+  std::atomic<bool> wanted_mesh_{false};
   std::atomic<bool> auto_group_{false};
+  std::atomic<bool> last_radio_ready_{false};
   std::atomic<bool> scanning_{false};
   std::atomic<SOCKET> listen_sock_{INVALID_SOCKET};
   std::thread accept_thread_;
   std::thread scan_thread_;
+  std::thread bt_watch_thread_;
 
   std::mutex cache_mu_;
   std::map<std::string, ULONG> known_ports_;
   std::map<std::string, std::string> known_names_;
+  std::map<std::string, int> miss_counts_;
 
   std::mutex peers_mu_;
   std::vector<std::shared_ptr<PeerConn>> peers_;

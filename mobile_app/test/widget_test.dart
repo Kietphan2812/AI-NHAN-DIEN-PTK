@@ -675,6 +675,26 @@ void main() {
     expect(sos.peerDistanceSource, contains('Bluetooth'));
     expect(sos.peerDistanceMeters, greaterThan(5.0));
     expect(sos.activePeerMetrics.any((p) => p.label == 'realme a25'), isTrue);
+
+    // Coarse PC IP location (~151km away, accuracy 5000m) must NEVER override live RSSI!
+    sos.setLocationForTest(11.9, 108.4, accuracy: 5000.0);
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_signal_rssi',
+      'rssi': -82,
+      'name': 'realme a25',
+    });
+    sos.handleIncomingBleEventForTest({
+      'raw': jsonEncode({
+        'n': 'realme a25',
+        'p': 1,
+        'la': 13.05154,
+        'ln': 109.26345,
+        't': 1235,
+      }),
+      'rssi': -82,
+    });
+    expect(sos.peerDistanceSource, contains('Bluetooth'));
+    expect(sos.peerDistanceMeters, lessThan(20.0));
   });
 
   test('SosBeacon locks origin Point X permanently while updating Point Y', () {
@@ -735,5 +755,39 @@ void main() {
       sos.discoveredDevices.any((d) => d.name.contains('BRAVIA')),
       isFalse,
     );
+
+    // Verified SOS peer without immediate RSSI must still appear and stay stable until lost/off.
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_device',
+      'name': 'realme a25',
+      'address': 'AA:BB:CC:DD:EE:01',
+      'isSosApp': true,
+    });
+    expect(
+      sos.discoveredDevices.any((d) => d.name == 'realme a25'),
+      isTrue,
+    );
+
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_device_lost',
+      'address': 'AA:BB:CC:DD:EE:01',
+    });
+    expect(
+      sos.discoveredDevices.any((d) => d.name == 'realme a25'),
+      isFalse,
+    );
+
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_device',
+      'name': 'realme a25',
+      'address': 'AA:BB:CC:DD:EE:01',
+      'isSosApp': true,
+    });
+    sos.handleIncomingBleEventForTest({
+      'event': 'bt_state',
+      'enabled': false,
+    });
+    expect(sos.bluetoothEnabled, isFalse);
+    expect(sos.discoveredDevices, isEmpty);
   });
 }

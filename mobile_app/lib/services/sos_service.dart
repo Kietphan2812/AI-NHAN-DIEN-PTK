@@ -1336,9 +1336,10 @@ class SosService extends ChangeNotifier {
       _handleIncomingBleEvent(event);
 
   @visibleForTesting
-  void setLocationForTest(double lat, double lng) {
+  void setLocationForTest(double lat, double lng, {double? accuracy}) {
     _lastLat = lat;
     _lastLng = lng;
+    if (accuracy != null) _lastAccuracy = accuracy;
   }
 
   void _rememberMeshId(String id) {
@@ -1766,7 +1767,6 @@ class SosService extends ChangeNotifier {
       return ok;
     }
     await requestPermissions();
-    _discoveredDevices.clear();
     _scanningDevices = true;
     _scanSafetyTimer?.cancel();
     _scanSafetyTimer = Timer(const Duration(seconds: 9), () {
@@ -1845,14 +1845,49 @@ class SosService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _touchDiscoveredDevice({
+    String? address,
+    String? name,
+    int? rssi,
+  }) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final upAddr = (address ?? '').trim().toUpperCase();
+    final cleanName = (name ?? '').trim();
+    for (var i = 0; i < _discoveredDevices.length; i++) {
+      final d = _discoveredDevices[i];
+      final matchAddr = upAddr.isNotEmpty && d.address.toUpperCase() == upAddr;
+      final matchName = cleanName.isNotEmpty &&
+          cleanName != 'BLE Mesh' &&
+          cleanName != 'Bluetooth' &&
+          d.name.toLowerCase() == cleanName.toLowerCase();
+      if (matchAddr || matchName) {
+        _discoveredDevices[i] = BluetoothPeerDevice(
+          name: d.name,
+          address: d.address,
+          bonded: d.bonded,
+          rssi: rssi ?? d.rssi,
+          isSosApp: true,
+          lastSeenMs: now,
+        );
+      }
+    }
+  }
+
   void pruneStaleDiscoveredDevices() {
+    if (!_bluetoothEnabled) {
+      if (_discoveredDevices.isNotEmpty) {
+        _discoveredDevices.clear();
+        notifyListeners();
+      }
+      return;
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     final before = _discoveredDevices.length;
     _discoveredDevices.removeWhere((d) {
       final isConn = _connectedGroupAddresses.contains(d.address.toUpperCase()) ||
           _connectedDeviceAddress?.toUpperCase() == d.address.toUpperCase();
       if (isConn) return false;
-      return d.lastSeenMs > 0 && (now - d.lastSeenMs) > 18000;
+      return d.lastSeenMs > 0 && (now - d.lastSeenMs) > 30000;
     });
     if (_discoveredDevices.length != before) {
       notifyListeners();
@@ -1872,6 +1907,48 @@ class SosService extends ChangeNotifier {
       return;
     }
 
+    if (kind == 'bt_state') {
+      final enabled = event['enabled'] == true;
+      if (_bluetoothEnabled != enabled) {
+        _bluetoothEnabled = enabled;
+        if (!enabled) {
+          _bleMeshActive = false;
+          _scanningDevices = false;
+          _discoveredDevices.clear();
+          _connectedGroupNames.clear();
+          _connectedGroupAddresses.clear();
+          _connectedDeviceName = null;
+          _connectedDeviceAddress = null;
+          _peerMetricsMap.clear();
+          _btCallState = BtCallState.idle;
+          _btCallPeerName = null;
+          _pttSpeaking = false;
+          _blePingTimer?.cancel();
+          _blePingTimer = null;
+        } else {
+          unawaited(enterSosGroupMode());
+        }
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (kind == 'bt_device_lost') {
+      final upAddr = (event['address']?.toString() ?? '').toUpperCase();
+      if (upAddr.isNotEmpty) {
+        final isConn = _connectedGroupAddresses.contains(upAddr) ||
+            _connectedDeviceAddress?.toUpperCase() == upAddr;
+        if (!isConn) {
+          final before = _discoveredDevices.length;
+          _discoveredDevices.removeWhere((d) => d.address.toUpperCase() == upAddr);
+          if (_discoveredDevices.length != before) {
+            notifyListeners();
+          }
+        }
+      }
+      return;
+    }
+
     if (kind == 'bt_device') {
       final address = event['address']?.toString() ?? '';
       if (address.isEmpty) return;
@@ -1880,7 +1957,6 @@ class SosService extends ChangeNotifier {
       final rssi = (event['rssi'] as num?)?.toInt();
       final upAddr = address.toUpperCase();
       final isSosPeer = event['isSosApp'] == true ||
-          isSosStationName(name) ||
           _connectedGroupAddresses.contains(upAddr);
       if (!isSosPeer) {
         return;
@@ -1889,11 +1965,6 @@ class SosService extends ChangeNotifier {
         (d) => d.address.toUpperCase() == upAddr,
       );
       final old = idx >= 0 ? _discoveredDevices[idx] : null;
-      final isConn = _connectedGroupAddresses.contains(upAddr) ||
-          _connectedDeviceAddress?.toUpperCase() == upAddr;
-      if (!isConn && rssi == null && old == null) {
-        return;
-      }
       final dev = BluetoothPeerDevice(
         name: name,
         address: address,
@@ -1935,6 +2006,8 @@ class SosService extends ChangeNotifier {
       final rssi = (event['rssi'] as num?)?.toInt();
       if (rssi != null) {
         final label = event['name']?.toString() ?? _connectedDeviceName ?? 'Bluetooth';
+        final addr = event['address']?.toString();
+        _touchDiscoveredDevice(address: addr, name: label, rssi: rssi);
         _updatePeerMetrics(sender: label, rssi: rssi, isRssiEstimate: true);
         _maybeSendRssiTelemetry(rssi);
         notifyListeners();
@@ -1948,6 +2021,26 @@ class SosService extends ChangeNotifier {
       final addr = event['address']?.toString();
       _connectedDeviceName = name;
       _connectedDeviceAddress = addr;
+      if (addr != null && addr.isNotEmpty) {
+        final up = addr.toUpperCase();
+        final idx = _discoveredDevices.indexWhere(
+          (d) => d.address.toUpperCase() == up,
+        );
+        if (idx >= 0) {
+          _touchDiscoveredDevice(address: addr, name: name);
+        } else {
+          _discoveredDevices.insert(
+            0,
+            BluetoothPeerDevice(
+              name: name,
+              address: addr,
+              bonded: true,
+              isSosApp: true,
+              lastSeenMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
+        }
+      }
       final rawNames = event['groupNames'];
       if (rawNames is List && rawNames.isNotEmpty) {
         _connectedGroupNames
@@ -2115,9 +2208,14 @@ class SosService extends ChangeNotifier {
         double? distM;
         final tLat = ox ?? lat;
         final tLng = oy ?? lng;
-        if (_lastLat != null && _lastLng != null && tLat != null && tLng != null) {
+        final localAccurate = _lastAccuracy == null || _lastAccuracy! <= 150.0;
+        if (localAccurate &&
+            _lastLat != null &&
+            _lastLng != null &&
+            tLat != null &&
+            tLng != null) {
           final g = distanceMetersBetweenGps(_lastLat!, _lastLng!, tLat, tLng);
-          if (g >= 20.0) distM = g;
+          if (g >= 20.0 && g <= 250.0) distM = g;
         }
         if (distM == null && rssi != null && kind != 'bt_msg') {
           distM = estimateDistanceMetersFromRssi(rssi);
@@ -2232,9 +2330,18 @@ class SosService extends ChangeNotifier {
     }
     _peerLastSeenMs = now;
 
+    final localAccurate = _lastAccuracy == null || _lastAccuracy! <= 150.0;
     double? gpsDist;
-    if (_lastLat != null && _lastLng != null && peerLat != null && peerLng != null) {
-      gpsDist = distanceMetersBetweenGps(_lastLat!, _lastLng!, peerLat, peerLng);
+    if (localAccurate &&
+        _lastLat != null &&
+        _lastLng != null &&
+        peerLat != null &&
+        peerLng != null) {
+      final d = distanceMetersBetweenGps(_lastLat!, _lastLng!, peerLat, peerLng);
+      // Only trust GPS for Bluetooth peers when both sides are plausibly in range (20m..250m)
+      if (d >= 20.0 && d <= 250.0) {
+        gpsDist = d;
+      }
     }
 
     if (rssi != null && isRssiEstimate) {
@@ -2246,13 +2353,13 @@ class SosService extends ChangeNotifier {
       _peerSignalRssi = rssi;
     }
 
-    // Never let stale indoor GPS (< 20m) override Bluetooth RSSI movement!
-    if (gpsDist != null && gpsDist >= 20.0) {
-      _peerDistanceMeters = gpsDist;
-      _peerDistanceSource = 'GPS';
-    } else if (_peerSignalRssi != null) {
+    // Prefer live Bluetooth RSSI whenever available; ignore stale indoor GPS or coarse IP location.
+    if (_peerSignalRssi != null) {
       _peerDistanceMeters = estimateDistanceMetersFromRssi(_peerSignalRssi!);
       _peerDistanceSource = 'Bluetooth (Liên tục)';
+    } else if (gpsDist != null) {
+      _peerDistanceMeters = gpsDist;
+      _peerDistanceSource = 'GPS';
     }
 
     final mapKey = isGenericBle
@@ -2267,12 +2374,12 @@ class SosService extends ChangeNotifier {
     }
     double? snapDist = oldSnap?.distanceMeters;
     String? snapSrc = oldSnap?.source;
-    if (gpsDist != null && gpsDist >= 20.0) {
-      snapDist = gpsDist;
-      snapSrc = 'GPS';
-    } else if (snapRssi != null) {
+    if (snapRssi != null) {
       snapDist = estimateDistanceMetersFromRssi(snapRssi);
       snapSrc = 'Bluetooth';
+    } else if (gpsDist != null) {
+      snapDist = gpsDist;
+      snapSrc = 'GPS';
     }
     _peerMetricsMap[mapKey] = PeerSignalSnapshot(
       key: mapKey,

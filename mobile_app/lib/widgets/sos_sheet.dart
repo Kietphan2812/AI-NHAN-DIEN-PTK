@@ -109,11 +109,19 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
     unawaited(widget.sosService.startCompass());
     unawaited(widget.sosService.refreshFloatingOverlayStatus());
     unawaited(widget.sosService.syncBeaconsWithServer(widget.serverUrl));
-    _radarScanTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+    _radarScanTimer = Timer.periodic(const Duration(seconds: 11), (_) {
       final sos = widget.sosService;
       if (!mounted) return;
+      if (!sos.bluetoothEnabled) {
+        unawaited(sos.checkBluetoothEnabled().then((on) {
+          if (on && mounted) {
+            unawaited(sos.enterSosGroupMode());
+          }
+        }));
+        return;
+      }
       sos.pruneStaleDiscoveredDevices();
-      if (!sos.bleMeshActive || !sos.bluetoothEnabled) return;
+      if (!sos.bleMeshActive) return;
       if (sos.scanningDevices || sos.btCallState != BtCallState.idle) return;
       unawaited(sos.scanBluetoothDevices());
     });
