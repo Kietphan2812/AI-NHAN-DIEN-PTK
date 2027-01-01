@@ -1059,13 +1059,42 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                       margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF0E1525),
+                        color: sos.pcBridgeConnected
+                            ? const Color(0xFF064E3B).withValues(alpha: 0.45)
+                            : const Color(0xFF0E1525),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFF1E293B)),
+                        border: Border.all(
+                          color: sos.pcBridgeConnected
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFF59E0B),
+                        ),
                       ),
-                      child: const Text(
-                        'Chế độ Web: Đồng bộ Điểm SOS, Kích hoạt SOS, Camera AI, Chọn vùng & Giọng nói hoạt động trực tuyến. Để test Bluetooth Offline với điện thoại tắt Wi-Fi/4G, hãy dùng app PC (AI Omni SOS PC.exe).',
-                        style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.35),
+                      child: Row(
+                        children: [
+                          Icon(
+                            sos.pcBridgeConnected
+                                ? Icons.bluetooth_connected_rounded
+                                : Icons.link_off_rounded,
+                            color: sos.pcBridgeConnected
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFFFBBF24),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              sos.pcBridgeConnected
+                                  ? 'Đã nối cầu Bluetooth PC (127.0.0.1:8765) — Có thể test Bluetooth với điện thoại tắt Wi-Fi/4G ngay trên Web!'
+                                  : 'Để dùng Bluetooth trên Web: hãy mở AI Omni SOS PC.exe trên máy tính rồi bấm Nối lại.',
+                              style: const TextStyle(color: Colors.white, fontSize: 11.5, height: 1.35),
+                            ),
+                          ),
+                          if (!sos.pcBridgeConnected)
+                            TextButton(
+                              onPressed: () => sos.probePcBridge(),
+                              child: const Text('Nối lại'),
+                            ),
+                        ],
                       ),
                     )
                   else if (!sos.bluetoothEnabled)

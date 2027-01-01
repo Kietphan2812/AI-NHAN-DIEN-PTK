@@ -139,6 +139,10 @@ namespace AiOmniSosPc
         private readonly List<BtDeviceItem> _devices = new List<BtDeviceItem>();
         private readonly Dictionary<string, BtDeviceItem> _bleSosDevices = new Dictionary<string, BtDeviceItem>();
         private readonly Dictionary<string, SosBeaconItem> _beacons = new Dictionary<string, SosBeaconItem>();
+        private readonly List<BridgeEventItem> _bridgeEvents = new List<BridgeEventItem>();
+        private readonly object _bridgeLock = new object();
+        private long _nextBridgeEventId = 1;
+        private PcLocalBridge _bridge;
         private DispatcherTimer _uiTimer;
 
         public MainWindow()
@@ -154,6 +158,7 @@ namespace AiOmniSosPc
             BuildUi();
             Loaded += delegate
             {
+                StartLocalBridge();
                 StartBluetoothAsync();
                 StartBleWatcher();
                 RefreshPcGpsAsync(true);
@@ -303,6 +308,22 @@ namespace AiOmniSosPc
             };
             _statusBadge.Child = _statusBadgeText;
             rightHeader.Children.Add(_statusBadge);
+
+            var btnOpenDartApp = MakeButton("Mở App Web (Dart)", "#0284C7", "#FFFFFF", 134, 32);
+            btnOpenDartApp.FontWeight = FontWeights.Bold;
+            btnOpenDartApp.Margin = new Thickness(0, 0, 8, 0);
+            btnOpenDartApp.Click += delegate
+            {
+                try
+                {
+                    string edge = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+                    string url = "https://ai-nhan-dien-ptk.onrender.com/app/";
+                    if (File.Exists(edge)) Process.Start(edge, "--app=\"" + url + "\" --window-size=470,900");
+                    else Process.Start(url);
+                }
+                catch { }
+            };
+            rightHeader.Children.Add(btnOpenDartApp);
 
             var btnSettings = MakeButton("Cài đặt BT", "#1E293B", "#E2E8F0", 90, 32);
             btnSettings.Click += delegate { try { Process.Start("ms-settings:bluetooth"); } catch { } };
@@ -1974,6 +1995,7 @@ namespace AiOmniSosPc
         private void ShutdownAll()
         {
             _closing = true;
+            try { if (_bridge != null) _bridge.Stop(); } catch { }
             try { if (_uiTimer != null) _uiTimer.Stop(); } catch { }
             try { if (_radarControl != null) _radarControl.Stop(); } catch { }
             SosSirenPlayer.Stop();
@@ -1982,6 +2004,127 @@ namespace AiOmniSosPc
             DisconnectPeer(null);
             try { if (_rfcommProvider != null) _rfcommProvider.StopAdvertising(); } catch { }
             try { if (_listener != null) _listener.Dispose(); } catch { }
+        }
+
+        private void StartLocalBridge()
+        {
+            _bridge = new PcLocalBridge(
+                BuildBridgeStateJson,
+                delegate { Dispatcher.BeginInvoke(new Action(TriggerScan)); },
+                delegate(string addr)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        foreach (var d in _devices)
+                        {
+                            if (string.Equals(d.Address, addr, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(d.Name, addr, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(d.Id, addr, StringComparison.OrdinalIgnoreCase))
+                            {
+                                ConnectSpecificDevice(d);
+                                break;
+                            }
+                        }
+                    }));
+                },
+                delegate { Dispatcher.BeginInvoke(new Action(delegate { DisconnectPeer("Đã ngắt từ Web."); })); },
+                delegate(string payload) { ThreadPool.QueueUserWorkItem(delegate { WriteRawLineSync(payload); }); },
+                delegate(bool en)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (en) SosSirenPlayer.Start();
+                        else SosSirenPlayer.Stop();
+                        UpdateSirenUi();
+                    }));
+                },
+                delegate { Dispatcher.BeginInvoke(new Action(ActivateSosEmergency)); }
+            );
+            _bridge.Start();
+        }
+
+        private string BuildBridgeStateJson(long sinceId)
+        {
+            var devList = new List<Dictionary<string, object>>();
+            var connNames = new List<string>();
+            var connAddrs = new List<string>();
+            var peerRssiByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            lock (_sockLock)
+            {
+                foreach (var p in _peers)
+                {
+                    connNames.Add(p.Name);
+                    if (!string.IsNullOrEmpty(p.Address)) connAddrs.Add(p.Address);
+                    if (p.LastRssi.HasValue) peerRssiByName[p.Name] = p.LastRssi.Value;
+                }
+            }
+
+            foreach (var d in new List<BtDeviceItem>(_devices))
+            {
+                int? r = peerRssiByName.ContainsKey(d.Name) ? (int?)peerRssiByName[d.Name] : (d.Rssi < 0 ? (int?)d.Rssi : null);
+                devList.Add(new Dictionary<string, object>
+                {
+                    { "name", d.Name },
+                    { "address", string.IsNullOrEmpty(d.Address) ? d.Id : d.Address },
+                    { "bonded", d.Paired },
+                    { "rssi", r },
+                    { "isSosApp", true }
+                });
+            }
+
+            var beaconList = new List<Dictionary<string, object>>();
+            foreach (var b in new List<SosBeaconItem>(_beacons.Values))
+            {
+                beaconList.Add(new Dictionary<string, object>
+                {
+                    { "sosCode", b.SosCode },
+                    { "senderName", b.SenderName },
+                    { "source", "bluetooth" },
+                    { "originLat", b.OriginLat },
+                    { "originLng", b.OriginLng },
+                    { "currentLat", b.CurrentLat },
+                    { "currentLng", b.CurrentLng },
+                    { "status", b.Status },
+                    { "lastRssi", b.LastRssi },
+                    { "distanceMeters", b.DistanceMeters },
+                    { "currentTimestampMs", new DateTimeOffset(b.UpdatedAt.ToUniversalTime()).ToUnixTimeMilliseconds() }
+                });
+            }
+
+            var evtList = new List<Dictionary<string, object>>();
+            lock (_bridgeLock)
+            {
+                foreach (var e in _bridgeEvents)
+                {
+                    if (e.Id > sinceId)
+                    {
+                        evtList.Add(new Dictionary<string, object>
+                        {
+                            { "id", e.Id },
+                            { "raw", e.Raw },
+                            { "rssi", e.Rssi },
+                            { "receivedAt", e.ReceivedAt }
+                        });
+                    }
+                }
+            }
+
+            var root = new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "pcName", Environment.MachineName },
+                { "bluetoothEnabled", true },
+                { "sirenActive", SosSirenPlayer.IsPlaying },
+                { "lat", _myLat },
+                { "lng", _myLng },
+                { "connectedNames", connNames },
+                { "connectedAddresses", connAddrs },
+                { "devices", devList },
+                { "beacons", beaconList },
+                { "events", evtList }
+            };
+            return new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 }.Serialize(root);
         }
 
         private string GetPcConfigPath()
@@ -2105,6 +2248,17 @@ namespace AiOmniSosPc
                 }
                 catch { }
                 return;
+            }
+            lock (_bridgeLock)
+            {
+                _bridgeEvents.Add(new BridgeEventItem
+                {
+                    Id = _nextBridgeEventId++,
+                    Raw = line,
+                    Rssi = null,
+                    ReceivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                });
+                if (_bridgeEvents.Count > 120) _bridgeEvents.RemoveAt(0);
             }
             Dispatcher.BeginInvoke(new Action(delegate { HandleIncomingBtJson(line); }));
         }

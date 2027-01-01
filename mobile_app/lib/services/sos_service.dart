@@ -448,6 +448,122 @@ class SosService extends ChangeNotifier {
   double? _compassHeading;
   double? get compassHeading => _compassHeading;
 
+  static const String _pcBridgeBase = 'http://127.0.0.1:8765';
+  bool _pcBridgeConnected = false;
+  bool get pcBridgeConnected => _pcBridgeConnected;
+  Timer? _pcBridgeTimer;
+  int _lastBridgeEventId = 0;
+
+  Future<bool> _postBridgeAction(String path, [Map<String, dynamic>? body]) async {
+    if (!kIsWeb) return false;
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$_pcBridgeBase$path'),
+            headers: {'Content-Type': 'application/json'},
+            body: body != null ? jsonEncode(body) : '{}',
+          )
+          .timeout(const Duration(seconds: 3));
+      return resp.statusCode >= 200 && resp.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> probePcBridge() async {
+    if (!kIsWeb) return false;
+    try {
+      final resp = await http
+          .get(Uri.parse('$_pcBridgeBase/api/bt/state?since=$_lastBridgeEventId'))
+          .timeout(const Duration(milliseconds: 1400));
+      if (resp.statusCode != 200) return false;
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      if (data['ok'] != true) return false;
+
+      _pcBridgeConnected = true;
+      _bluetoothEnabled = true;
+      _bleMeshActive = true;
+      _sirenActive = data['sirenActive'] == true;
+
+      if (_lastLat == null && data['lat'] != null && data['lng'] != null) {
+        _lastLat = (data['lat'] as num).toDouble();
+        _lastLng = (data['lng'] as num).toDouble();
+      }
+
+      final names = (data['connectedNames'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+      final addrs = (data['connectedAddresses'] as List?)?.map((e) => e.toString().toUpperCase()).toList() ?? const [];
+      _connectedGroupNames
+        ..clear()
+        ..addAll(names);
+      _connectedGroupAddresses
+        ..clear()
+        ..addAll(addrs);
+      _connectedDeviceName = names.isNotEmpty ? names.first : null;
+      _connectedDeviceAddress = addrs.isNotEmpty ? addrs.first : null;
+
+      final devs = data['devices'] as List? ?? const [];
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      _discoveredDevices.clear();
+      for (final d in devs) {
+        if (d is Map) {
+          final devName = (d['name'] ?? '').toString();
+          final devAddr = (d['address'] ?? '').toString();
+          final rssi = (d['rssi'] as num?)?.toInt();
+          _discoveredDevices.add(
+            BluetoothPeerDevice(
+              name: devName,
+              address: devAddr,
+              bonded: d['bonded'] == true,
+              rssi: rssi,
+              isSosApp: true,
+              lastSeenMs: nowMs,
+            ),
+          );
+          if (rssi != null && names.contains(devName)) {
+            _updatePeerMetrics(sender: devName, rssi: rssi, isRssiEstimate: true);
+          }
+        }
+      }
+
+      final bList = data['beacons'] as List? ?? const [];
+      for (final b in bList) {
+        if (b is Map<String, dynamic>) {
+          _upsertBeaconLocal(SosBeacon.fromJson(b));
+        }
+      }
+
+      final evts = data['events'] as List? ?? const [];
+      for (final e in evts) {
+        if (e is Map) {
+          final id = (e['id'] as num?)?.toInt() ?? 0;
+          if (id > _lastBridgeEventId) _lastBridgeEventId = id;
+          _handleIncomingBleEvent({
+            'event': 'bt_msg',
+            'raw': e['raw']?.toString() ?? '',
+            'rssi': e['rssi'],
+            'receivedAt': e['receivedAt'],
+          });
+        }
+      }
+      notifyListeners();
+      return true;
+    } catch (_) {
+      if (_pcBridgeConnected) {
+        _pcBridgeConnected = false;
+        notifyListeners();
+      }
+      return false;
+    }
+  }
+
+  void _startPcBridgePolling() {
+    if (!kIsWeb) return;
+    _pcBridgeTimer?.cancel();
+    _pcBridgeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      unawaited(probePcBridge());
+    });
+  }
+
   bool _bleMeshActive = false;
   bool get bleMeshActive => _bleMeshActive;
 
@@ -1180,6 +1296,12 @@ class SosService extends ChangeNotifier {
   }
 
   Future<void> setSiren(bool enable) async {
+    if (kIsWeb) {
+      await _postBridgeAction('/api/bt/siren', {'enable': enable});
+      _sirenActive = enable;
+      notifyListeners();
+      return;
+    }
     try {
       await _channel.invokeMethod(enable ? 'startSiren' : 'stopSiren');
       _sirenActive = enable;
@@ -1249,6 +1371,14 @@ class SosService extends ChangeNotifier {
   }
 
   Future<bool> startBleMesh({bool isSosBeacon = false}) async {
+    if (kIsWeb) {
+      final ok = await probePcBridge();
+      if (ok) {
+        _startPcBridgePolling();
+        if (isSosBeacon) await _postBridgeAction('/api/bt/sos');
+      }
+      return ok;
+    }
     await requestPermissions();
     final payload = _encodeBlePacket(
       text: isSosBeacon ? 'SOS! Can cuu ho!' : 'San sang ket noi',
@@ -1272,6 +1402,9 @@ class SosService extends ChangeNotifier {
   }
 
   Future<bool> checkBluetoothEnabled() async {
+    if (kIsWeb) {
+      return await probePcBridge();
+    }
     try {
       final enabled = await _channel.invokeMethod<bool>('isBluetoothEnabled');
       _bluetoothEnabled = enabled == true;
@@ -1283,6 +1416,9 @@ class SosService extends ChangeNotifier {
   }
 
   Future<bool> ensureBluetoothEnabled() async {
+    if (kIsWeb) {
+      return await probePcBridge();
+    }
     if (await checkBluetoothEnabled()) return true;
     try {
       final enabled =
@@ -1296,6 +1432,11 @@ class SosService extends ChangeNotifier {
   }
 
   Future<void> enterSosGroupMode() async {
+    if (kIsWeb) {
+      await probePcBridge();
+      _startPcBridgePolling();
+      return;
+    }
     await requestPermissions();
     final btOn = await ensureBluetoothEnabled();
     if (!btOn) {
@@ -1395,10 +1536,12 @@ class SosService extends ChangeNotifier {
     }
     final payload = _encodeBlePacket(text: trimmed, isSos: isSos);
     try {
-      final ok = await _channel.invokeMethod<bool>(
-        'sendBluetoothMessage',
-        {'payload': payload},
-      );
+      final ok = kIsWeb
+          ? await _postBridgeAction('/api/bt/send', {'payload': payload})
+          : await _channel.invokeMethod<bool>(
+              'sendBluetoothMessage',
+              {'payload': payload},
+            );
       _bleMessages.insert(
         0,
         BleMeshMessage(
@@ -1603,6 +1746,16 @@ class SosService extends ChangeNotifier {
   Timer? _scanSafetyTimer;
 
   Future<bool> scanBluetoothDevices() async {
+    if (kIsWeb) {
+      _scanningDevices = true;
+      notifyListeners();
+      final ok = await _postBridgeAction('/api/bt/scan');
+      Timer(const Duration(seconds: 4), () {
+        _scanningDevices = false;
+        notifyListeners();
+      });
+      return ok;
+    }
     await requestPermissions();
     _discoveredDevices.clear();
     _scanningDevices = true;
@@ -1635,6 +1788,12 @@ class SosService extends ChangeNotifier {
     if (_connectingDevice) return false;
     _connectingDevice = true;
     notifyListeners();
+    if (kIsWeb) {
+      final ok = await _postBridgeAction('/api/bt/connect', {'address': peer.address});
+      _connectingDevice = false;
+      notifyListeners();
+      return ok;
+    }
     try {
       final ok = await _channel.invokeMethod<bool>(
         'connectBluetoothDevice',
@@ -1663,9 +1822,13 @@ class SosService extends ChangeNotifier {
   }
 
   Future<void> disconnectBluetoothDevice() async {
-    try {
-      await _channel.invokeMethod('disconnectBluetoothDevice');
-    } catch (_) {}
+    if (kIsWeb) {
+      await _postBridgeAction('/api/bt/disconnect');
+    } else {
+      try {
+        await _channel.invokeMethod('disconnectBluetoothDevice');
+      } catch (_) {}
+    }
     _connectedDeviceName = null;
     _connectedDeviceAddress = null;
     _connectedGroupNames.clear();
@@ -2127,6 +2290,7 @@ class SosService extends ChangeNotifier {
     _flushTimer?.cancel();
     _blePingTimer?.cancel();
     _gpsRefreshTimer?.cancel();
+    _pcBridgeTimer?.cancel();
     super.dispose();
   }
 }
