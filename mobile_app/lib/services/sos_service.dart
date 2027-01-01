@@ -64,6 +64,23 @@ double distanceMetersBetweenGps(
   return earthRadiusM * c;
 }
 
+/// Computes true-North bearing (0..360 deg, 0=North, 90=East) from point 1 to point 2.
+double bearingDegreesBetweenGps(
+  double lat1,
+  double lng1,
+  double lat2,
+  double lng2,
+) {
+  final phi1 = lat1 * math.pi / 180.0;
+  final phi2 = lat2 * math.pi / 180.0;
+  final dLambda = (lng2 - lng1) * math.pi / 180.0;
+  final y = math.sin(dLambda) * math.cos(phi2);
+  final x = math.cos(phi1) * math.sin(phi2) -
+      math.sin(phi1) * math.cos(phi2) * math.cos(dLambda);
+  final deg = math.atan2(y, x) * 180.0 / math.pi;
+  return (deg + 360.0) % 360.0;
+}
+
 String formatDistanceMeters(double meters) {
   if (meters < 10) return '~${meters.toStringAsFixed(1)} m';
   if (meters < 1000) return '~${meters.round()} m';
@@ -405,6 +422,7 @@ class PeerSignalSnapshot {
     this.rssi,
     this.distanceMeters,
     this.source,
+    this.bearingDegrees,
     this.isStation = false,
   });
 
@@ -413,6 +431,7 @@ class PeerSignalSnapshot {
   final int? rssi;
   final double? distanceMeters;
   final String? source;
+  final double? bearingDegrees;
   final int lastSeenMs;
   final bool isStation;
 }
@@ -647,7 +666,7 @@ class SosService extends ChangeNotifier {
   void _maybeSendRssiTelemetry(int rssi) {
     if (!_bleMeshActive || _connectedDeviceName == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastTelemetrySentMs < 900) return;
+    if (now - _lastTelemetrySentMs < 450) return;
     _lastTelemetrySentMs = now;
     final pkt = jsonEncode({
       'n': _config.senderName,
@@ -1466,10 +1485,17 @@ class SosService extends ChangeNotifier {
   void _startBlePingTimer() {
     _blePingTimer?.cancel();
     _blePingTick = 0;
-    _blePingTimer = Timer.periodic(const Duration(milliseconds: 280), (_) {
+    final isWinDesktop = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final period = isWinDesktop
+        ? const Duration(seconds: 3)
+        : const Duration(milliseconds: 280);
+    _blePingTimer = Timer.periodic(period, (_) {
       if (!_bleMeshActive) return;
+      if (isWinDesktop && _connectedDeviceName == null && activeOwnBeacon == null) {
+        return;
+      }
       _blePingTick++;
-      final bleOnly = (_blePingTick % 8) != 0;
+      final bleOnly = isWinDesktop ? false : (_blePingTick % 8) != 0;
       final own = (_blePingTick % 4 == 0) ? activeOwnBeacon : null;
       final ping = jsonEncode(<String, dynamic>{
         'n': _config.senderName.length > 16
@@ -1502,7 +1528,7 @@ class SosService extends ChangeNotifier {
   Future<void> startLiveSignalMonitor() async {
     _liveSignalMonitoring = true;
     _gpsRefreshTimer?.cancel();
-    _gpsRefreshTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _gpsRefreshTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       unawaited(refreshLocation());
     });
     if (_connectedDeviceAddress != null && _connectedDeviceAddress!.isNotEmpty) {
@@ -2332,15 +2358,19 @@ class SosService extends ChangeNotifier {
 
     final localAccurate = _lastAccuracy == null || _lastAccuracy! <= 150.0;
     double? gpsDist;
+    double? gpsBearing;
     if (localAccurate &&
         _lastLat != null &&
         _lastLng != null &&
         peerLat != null &&
         peerLng != null) {
       final d = distanceMetersBetweenGps(_lastLat!, _lastLng!, peerLat, peerLng);
-      // Only trust GPS for Bluetooth peers when both sides are plausibly in range (20m..250m)
-      if (d >= 20.0 && d <= 250.0) {
+      // Only trust GPS for peers when both sides are plausibly in range (20m..500m)
+      if (d >= 20.0 && d <= 500.0) {
         gpsDist = d;
+      }
+      if (d >= 12.0 && d <= 5000.0) {
+        gpsBearing = bearingDegreesBetweenGps(_lastLat!, _lastLng!, peerLat, peerLng);
       }
     }
 
@@ -2387,6 +2417,7 @@ class SosService extends ChangeNotifier {
       rssi: snapRssi,
       distanceMeters: snapDist,
       source: snapSrc,
+      bearingDegrees: gpsBearing ?? oldSnap?.bearingDegrees,
       lastSeenMs: now,
       isStation: isSosStationName(cleanSender),
     );

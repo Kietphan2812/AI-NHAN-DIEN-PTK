@@ -1,8 +1,8 @@
 {
-  "versionCode": 37,
-  "versionName": "1.0.36",
-  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.36/app-release.apk",
-  "releaseNotes": "Ưu tiên số mét theo sóng Bluetooth thay cho GPS IP PC, hết chập chờn danh sách Bluetooth trên cả điện thoại và PC, chỉ hiện máy đang mở trang SOS + bật Bluetooth và sửa màu Radar trên Windows.",
+  "versionCode": 38,
+  "versionName": "1.0.37",
+  "apkUrl": "https://github.com/Kietphan2812/AI-NHAN-DIEN-PTK/releases/download/v1.0.37/app-release.apk",
+  "releaseNotes": "Radar tự thu phóng vòng 10m theo khoảng cách xa dần, chấm đỏ di chuyển mượt (giảm delay), định hướng thật bằng GPS+La bàn ngoài trời và tối ưu mượt app PC .exe không lag.",
   "forceUpdate": false,
   "features": {
     "natureMode": {

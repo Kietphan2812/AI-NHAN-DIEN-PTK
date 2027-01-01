@@ -317,7 +317,8 @@ class _ScannerScreenState extends State<ScannerScreen> with WidgetsBindingObserv
       fastMode: prefs.getBool(_prefFastMode) ?? true,
     );
     final loadedDomain = ScanDomain.fromId(prefs.getString(_prefDomain));
-    final loadedPtkWake = prefs.getBool(_prefPtkWake) ?? true;
+    final loadedPtkWake =
+        prefs.getBool(_prefPtkWake) ?? (defaultTargetPlatform != TargetPlatform.windows);
     final rawHist = prefs.getStringList(_prefHistory) ?? const [];
     final parsedHist = <ScanHistoryEntry>[];
     for (final s in rawHist) {

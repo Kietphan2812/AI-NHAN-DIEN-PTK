@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -311,6 +312,7 @@ class SosWindowsController {
     events_channel_->SetStreamHandler(std::move(handler));
 
     last_radio_ready_ = IsBluetoothRadioReady();
+    send_thread_ = std::thread([this]() { SendWorkerLoop(); });
     bt_watch_thread_ = std::thread([this]() { BluetoothWatcherLoop(); });
   }
 
@@ -331,10 +333,14 @@ class SosWindowsController {
 
   void Shutdown() {
     if (shutting_down_.exchange(true)) return;
+    send_cv_.notify_all();
     StopSiren();
     StopBtVoiceCapture();
     StopBtAudioPlayer();
     StopBluetoothMesh();
+    if (send_thread_.joinable()) {
+      send_thread_.join();
+    }
     if (bt_watch_thread_.joinable()) {
       bt_watch_thread_.join();
     }
@@ -528,11 +534,10 @@ class SosWindowsController {
       std::string payload = GetArgString(call, "payload");
       bool bleOnly = GetArgBool(call, "bleOnly", false);
       if (m == "sendBluetoothMessage" && bleOnly) {
-        // Only send RFCOMM keepalives when requested; BLE-only pings are no-ops without BLE hardware.
         result->Success(flutter::EncodableValue(HasAnyPeer()));
         return;
       }
-      bool ok = SendRfcommLine(payload);
+      bool ok = EnqueueRfcommSend(payload);
       result->Success(flutter::EncodableValue(ok));
       return;
     }
@@ -1164,6 +1169,15 @@ class SosWindowsController {
 
     double ping_flag = 0.0;
     bool is_ping = ExtractJsonNumberField(line, "p", &ping_flag) && ping_flag == 1.0;
+    if (is_ping) {
+      std::string code_field;
+      double sos_flag = 0.0;
+      bool has_beacon = ExtractJsonStringField(line, "c", &code_field) ||
+                        (ExtractJsonNumberField(line, "s", &sos_flag) && sos_flag == 1.0);
+      if (!has_beacon) {
+        return;
+      }
+    }
     if (!is_ping && !siren_playing_.load() && !voice_capturing_.load()) {
       ::MessageBeep(MB_OK);
     }
@@ -1253,6 +1267,37 @@ class SosWindowsController {
     ev[flutter::EncodableValue("groupNames")] = flutter::EncodableValue(std::move(names));
     ev[flutter::EncodableValue("groupAddresses")] = flutter::EncodableValue(std::move(addrs));
     EmitEvent(std::move(ev));
+  }
+
+  bool EnqueueRfcommSend(const std::string& payload) {
+    if (shutting_down_.load() || !HasAnyPeer()) return false;
+    {
+      std::lock_guard<std::mutex> lock(send_mu_);
+      if (send_queue_.size() >= 64) {
+        send_queue_.pop_front();
+      }
+      send_queue_.push_back(payload);
+    }
+    send_cv_.notify_one();
+    return true;
+  }
+
+  void SendWorkerLoop() {
+    while (true) {
+      std::string next_payload;
+      {
+        std::unique_lock<std::mutex> lock(send_mu_);
+        send_cv_.wait(lock, [this]() {
+          return shutting_down_.load() || !send_queue_.empty();
+        });
+        if (shutting_down_.load() && send_queue_.empty()) break;
+        next_payload = std::move(send_queue_.front());
+        send_queue_.pop_front();
+      }
+      if (!shutting_down_.load()) {
+        SendRfcommLine(next_payload);
+      }
+    }
   }
 
   bool SendRfcommLine(const std::string& payload) {
@@ -1495,6 +1540,11 @@ class SosWindowsController {
 
   std::mutex peers_mu_;
   std::vector<std::shared_ptr<PeerConn>> peers_;
+
+  std::mutex send_mu_;
+  std::condition_variable send_cv_;
+  std::deque<std::string> send_queue_;
+  std::thread send_thread_;
 
   std::atomic<bool> voice_capturing_{false};
   HWAVEIN voice_in_handle_ = nullptr;

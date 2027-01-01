@@ -789,5 +789,24 @@ void main() {
     });
     expect(sos.bluetoothEnabled, isFalse);
     expect(sos.discoveredDevices, isEmpty);
+
+    // Bearing calculation & outdoor GPS direction vs coarse IP
+    expect(bearingDegreesBetweenGps(13.0, 109.0, 13.01, 109.0), closeTo(0.0, 1.0));
+    expect(bearingDegreesBetweenGps(13.0, 109.0, 13.0, 109.01), closeTo(90.0, 1.0));
+    sos.handleIncomingBleEventForTest({'event': 'bt_state', 'enabled': true});
+    sos.setLocationForTest(13.0000, 109.0000, accuracy: 8.0);
+    sos.handleIncomingBleEventForTest({
+      'raw': jsonEncode({
+        'n': 'AIPHONE50',
+        'p': 1,
+        'la': 13.0005,
+        'ln': 109.0000,
+        't': 1236,
+      }),
+      'rssi': -80,
+    });
+    final peerSnap = sos.activePeerMetrics.firstWhere((e) => e.label == 'AIPHONE50');
+    expect(peerSnap.bearingDegrees, isNotNull);
+    expect(peerSnap.bearingDegrees!, closeTo(0.0, 2.0));
   });
 }

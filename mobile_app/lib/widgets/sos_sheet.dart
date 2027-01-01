@@ -93,6 +93,7 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
   bool _expandBeacons = false;
   String? _statusBanner;
   Timer? _radarScanTimer;
+  int _radarScanTick = 0;
 
   @override
   void initState() {
@@ -123,6 +124,13 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
       sos.pruneStaleDiscoveredDevices();
       if (!sos.bleMeshActive) return;
       if (sos.scanningDevices || sos.btCallState != BtCallState.idle) return;
+      _radarScanTick++;
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.windows &&
+          sos.connectedGroupNames.isNotEmpty &&
+          (_radarScanTick % 2) != 0) {
+        return;
+      }
       unawaited(sos.scanBluetoothDevices());
     });
   }
@@ -911,6 +919,10 @@ class _SosSheetBodyState extends State<_SosSheetBody> {
                     peerDistances: {
                       for (final m in sos.activePeerMetrics)
                         if (m.distanceMeters != null) m.label: m.distanceMeters!,
+                    },
+                    peerBearings: {
+                      for (final m in sos.activePeerMetrics)
+                        if (m.bearingDegrees != null) m.label: m.bearingDegrees!,
                     },
                     connectedGroupNames: sos.connectedGroupNames,
                     scanning: sos.scanningDevices,
