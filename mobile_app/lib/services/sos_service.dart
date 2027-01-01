@@ -875,9 +875,18 @@ class SosService extends ChangeNotifier {
 
   Future<bool> checkHasNetwork() async {
     if (kIsWeb) {
-      _hasNetwork = true;
+      try {
+        final base = (_activeServerUrl ?? 'https://ai-nhan-dien-ptk.onrender.com').trim();
+        final clean = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
+        final resp = await http
+            .get(Uri.parse('$clean/api/health'))
+            .timeout(const Duration(seconds: 2));
+        _hasNetwork = resp.statusCode >= 200 && resp.statusCode < 500;
+      } catch (_) {
+        _hasNetwork = false;
+      }
       notifyListeners();
-      return true;
+      return _hasNetwork;
     }
     try {
       final ok = await _channel.invokeMethod<bool>('hasNetwork');

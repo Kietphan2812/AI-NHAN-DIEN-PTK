@@ -2251,13 +2251,18 @@ namespace AiOmniSosPc
                 catch { }
                 return;
             }
+            int? peerRssi = null;
+            lock (_sockLock)
+            {
+                if (_peers.Count > 0 && _peers[0].LastRssi.HasValue) peerRssi = _peers[0].LastRssi;
+            }
             lock (_bridgeLock)
             {
                 _bridgeEvents.Add(new BridgeEventItem
                 {
                     Id = _nextBridgeEventId++,
                     Raw = line,
-                    Rssi = null,
+                    Rssi = peerRssi,
                     ReceivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                 });
                 if (_bridgeEvents.Count > 120) _bridgeEvents.RemoveAt(0);
