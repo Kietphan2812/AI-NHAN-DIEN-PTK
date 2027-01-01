@@ -91,6 +91,33 @@ namespace AiOmniSosPc
             res.Headers["Access-Control-Allow-Headers"] = "Content-Type";
         }
 
+        private static string ResolveWebAppDir()
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string rel = Path.GetFullPath(Path.Combine(baseDir, @"..\public\app"));
+            if (Directory.Exists(rel)) return rel;
+            string hard = @"D:\AI NHAN DIEN PTK\public\app";
+            if (Directory.Exists(hard)) return hard;
+            return null;
+        }
+
+        private static string GetMimeType(string ext)
+        {
+            switch ((ext ?? "").ToLowerInvariant())
+            {
+                case ".html": return "text/html; charset=utf-8";
+                case ".js": return "application/javascript; charset=utf-8";
+                case ".json": return "application/json; charset=utf-8";
+                case ".css": return "text/css; charset=utf-8";
+                case ".png": return "image/png";
+                case ".wasm": return "application/wasm";
+                case ".ttf": return "font/ttf";
+                case ".otf": return "font/otf";
+                case ".svg": return "image/svg+xml";
+                default: return "application/octet-stream";
+            }
+        }
+
         private void HandleRequest(HttpListenerContext ctx)
         {
             var req = ctx.Request;
@@ -154,6 +181,37 @@ namespace AiOmniSosPc
                 else if (path == "/api/bt/sos")
                 {
                     _onTriggerSos();
+                }
+                else if (path == "/" || path == "/app" || path.StartsWith("/app/"))
+                {
+                    if (path == "/" || path == "/app")
+                    {
+                        res.StatusCode = 302;
+                        res.Headers["Location"] = "/app/";
+                        res.Close();
+                        return;
+                    }
+                    string webRoot = ResolveWebAppDir();
+                    if (webRoot == null)
+                    {
+                        res.StatusCode = 404;
+                        respJson = "{\"ok\":false,\"error\":\"Khong tim thay thu muc public/app\"}";
+                    }
+                    else
+                    {
+                        string sub = path == "/app/" ? "index.html" : path.Substring("/app/".Length).TrimStart('/');
+                        string full = Path.GetFullPath(Path.Combine(webRoot, sub.Replace('/', Path.DirectorySeparatorChar)));
+                        if (!full.StartsWith(webRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+                        {
+                            full = Path.Combine(webRoot, "index.html");
+                        }
+                        byte[] fileBytes = File.ReadAllBytes(full);
+                        res.ContentType = GetMimeType(Path.GetExtension(full));
+                        res.ContentLength64 = fileBytes.Length;
+                        res.OutputStream.Write(fileBytes, 0, fileBytes.Length);
+                        res.OutputStream.Close();
+                        return;
+                    }
                 }
                 else
                 {

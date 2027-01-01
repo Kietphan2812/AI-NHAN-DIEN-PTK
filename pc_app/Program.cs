@@ -316,9 +316,11 @@ namespace AiOmniSosPc
             {
                 try
                 {
+                    string url = "http://127.0.0.1:8765/app/";
                     string edge = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
-                    string url = "https://ai-nhan-dien-ptk.onrender.com/app/";
-                    if (File.Exists(edge)) Process.Start(edge, "--app=\"" + url + "\" --window-size=470,900");
+                    string chrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+                    if (File.Exists(chrome)) Process.Start(chrome, "--app=\"" + url + "\" --window-size=470,900");
+                    else if (File.Exists(edge)) Process.Start(edge, "--app=\"" + url + "\" --window-size=470,900");
                     else Process.Start(url);
                 }
                 catch { }
