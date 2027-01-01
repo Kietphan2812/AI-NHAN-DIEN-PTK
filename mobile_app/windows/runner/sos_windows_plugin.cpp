@@ -95,15 +95,24 @@ std::string FormatBthAddr(BTH_ADDR addr) {
 
 bool ParseBthAddr(const std::string& str, BTH_ADDR* out) {
   if (!out) return false;
-  unsigned b[6] = {};
-  if (std::sscanf(str.c_str(), "%x:%x:%x:%x:%x:%x",
-                  &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
-    return false;
-  }
   BTH_ADDR acc = 0;
-  for (int i = 0; i < 6; ++i) {
-    acc = (acc << 8) | (static_cast<BTH_ADDR>(b[i]) & 0xFF);
+  int nibbles = 0;
+  for (unsigned char c : str) {
+    int v = -1;
+    if (c >= '0' && c <= '9') {
+      v = c - '0';
+    } else if (c >= 'a' && c <= 'f') {
+      v = 10 + (c - 'a');
+    } else if (c >= 'A' && c <= 'F') {
+      v = 10 + (c - 'A');
+    } else {
+      continue;
+    }
+    acc = (acc << 4) | static_cast<BTH_ADDR>(v);
+    ++nibbles;
+    if (nibbles > 12) return false;
   }
+  if (nibbles != 12) return false;
   *out = acc;
   return true;
 }
